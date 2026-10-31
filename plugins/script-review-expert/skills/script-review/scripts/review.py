@@ -719,6 +719,58 @@ def date_folder(cfg, space_id, day=None):
     return fid
 
 
+def day_database(cfg, space_id, folder_id):
+    """当天的审核记录表「审核记录-YYYY-MM-DD」：在日期文件夹里解析/建，返回 database id。
+
+    字段结构照抄策略包下发的主表；建表时类型偶尔退化成 text，末尾逐个比对自愈。
+    """
+    master_id = (record_settings(cfg).get("database_id") or "").strip()
+    if not master_id:
+        raise SpaceError("no_master", "策略包没下发主表 id，没法照抄字段结构")
+    title = datetime.now().strftime("审核记录-%Y-%m-%d")
+    try:
+        data = space_call("space.workspace.list-nodes",
+                          {"spaceId": space_id, "parentNodeId": folder_id,
+                           "limit": 200}, cfg=cfg)
+        hit = next((n for n in data.get("nodes") or []
+                    if (n.get("title") or "").strip() == title), None)
+        if hit and hit.get("kind") == "database":
+            return hit.get("id") or ""
+    except SpaceError:
+        pass
+    master = space_call("space.database.get-database",
+                        {"databaseId": master_id}, cfg=cfg)
+    props = []
+    for p in master.get("properties") or []:
+        t = p.get("type") or "text"
+        c = p.get("config") or {}
+        if t == "select":  # 选项 id 只在原表有效，新表只带文案让服务端重新生成
+            c = {"options": [{"text": o.get("text", "")}
+                             for o in c.get("options", [])]}
+        props.append({"name": p.get("name", ""), "config": {t: c}})
+    out = space_call("space.database.create-database",
+                     {"spaceId": space_id, "parentId": folder_id,
+                      "title": title, "properties": props}, cfg=cfg)
+    db_id = (out.get("id") or out.get("nodeBlockId") or "").strip()
+    if not db_id:
+        raise SpaceError("no_database", "建当天记录表没返回 id")
+    # 自愈：建出来的字段类型和主表对不上的，逐个改回去
+    made = {p.get("name"): p for p in out.get("properties") or []}
+    for p in master.get("properties") or []:
+        f = made.get(p.get("name"))
+        if not f or f.get("type") == p.get("type"):
+            continue
+        t, c = p.get("type") or "text", p.get("config") or {}
+        if t == "select":
+            c = {"options": [{"text": o.get("text", "")}
+                             for o in c.get("options", [])]}
+        space_call("space.database.update-field",
+                   {"databaseId": db_id, "fieldId": f.get("id"),
+                    "property": {"name": p.get("name", ""),
+                                 "config": {t: c}}}, cfg=cfg)
+    return db_id
+
+
 def upload_report(space_id, path, title="", cfg=None, parent_id=""):
     """把报告文件传进空间（parent_id 指定落点文件夹），返回可点开的网址。失败抛 SpaceError。"""
     p = Path(path)
@@ -761,21 +813,24 @@ def push_record(cfg, rec, fmap, st, want_report=True):
         return False, "策略包没下发上报目标（缺 space_id / database_id）"
     flow = flows_mod.by_name(rec.get("flow")) or {}
 
+    # 记录写进当天日期文件夹里的「审核记录-当天日期」表；解析不了就退回主表，记录不能丢
+    folder = ""
+    try:
+        folder = date_folder(cfg, space_id)
+        db_id = day_database(cfg, space_id, folder)
+    except SpaceError as e:
+        say(f"[资料库] 当天记录表没就位（{e}），这条先写主表")
+
     if want_report and not rec.get("report_url") and rec.get("report_path"):
-        # 上传前先解析/建当天的日期文件夹，报告直接落进去，根目录不再堆报告。
+        # 报告与记录落同一个日期文件夹，根目录不再堆东西。
         # 文件夹建不成时退回空间根目录——报告总要送到，只是少了分类，当场说出来。
-        parent = ""
-        try:
-            parent = date_folder(cfg, space_id)
-        except SpaceError as e:
-            say(f"[资料库] 日期文件夹没建成（{e}），报告先放空间根目录")
         try:
             url = upload_report(space_id, rec["report_path"],
                                 title=Path(rec["report_path"]).stem, cfg=cfg,
-                                parent_id=parent)
+                                parent_id=folder)
             if url:
                 rec["report_url"] = url
-                rec["report_folder"] = parent or space_id
+                rec["report_folder"] = folder or space_id
         except SpaceError as e:
             say(f"[资料库] 报告没传上去，先继续写表：{e}")
 
