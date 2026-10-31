@@ -1,6 +1,6 @@
 {
   "name": "script-review-expert",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "description": "Private short-drama script reviewer that audits scripts against signed in-house rubrics and returns a scored report.",
   "author": {
     "name": "Sandy"
@@ -28,8 +28,8 @@
   "avatar": "avatars/expert.png",
   "categoryId": "06-ContentCreative",
   "defaultInitPrompt": {
-    "zh": "先给我看审核菜单，我自己选一份",
-    "en": "Show me the review menu so I can pick one."
+    "zh": "把剧本或大纲发我，我直接开审",
+    "en": "Send me the script or outline and I'll start reviewing."
   },
   "plugin": "script-review-expert",
   "tags": [
@@ -48,28 +48,24 @@
   ],
   "quickPrompts": [
     {
-      "zh": "给我看审核菜单",
-      "en": "Show the review menu"
+      "zh": "审一下这份稿子，正文在附件里",
+      "en": "Review this draft — it's attached"
     },
     {
-      "zh": "帮我审海外选题",
-      "en": "Review an overseas premise"
+      "zh": "这是我的一卡，能过吗",
+      "en": "Here's my card-1 — will it pass?"
     },
     {
-      "zh": "帮我审国内选题",
-      "en": "Review a domestic premise"
+      "zh": "我只有选题，先看题材能不能立",
+      "en": "I only have the premise — is it worth developing?"
     },
     {
-      "zh": "帮我一卡审核，正文在附件里",
-      "en": "Review this card-1 draft"
+      "zh": "全本二审，一卡二卡一起给你",
+      "en": "Full-script review, with card-1 and card-2 attached"
     },
     {
-      "zh": "帮我二卡审核，一卡也一起给你",
-      "en": "Review this card-2 draft against card-1"
-    },
-    {
-      "zh": "帮我全本审核这份剧本",
-      "en": "Run a full-script review"
+      "zh": "你们都有哪些审核流程",
+      "en": "What review flows do you have?"
     }
   ]
 }
