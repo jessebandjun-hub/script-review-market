@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "1.3.8",
-  "issued_at": "2026-10-31T22:51:54+08:00",
+  "version": "1.3.9",
+  "issued_at": "2026-11-01T06:34:30+08:00",
   "issuer": "sandy",
-  "notes": "Windows 兼容二轮：config/.env 容错 BOM 与 GBK、inbox 跳过 Word 锁文件、网关 PID 复用核验与残留清理、PowerShell/pwsh 兜底、子进程统一 UTF-8 解码",
+  "notes": "二卡/全本改稿复查：新增 rubrics/_recheck.md 附录与 --recheck，逐条闭环上次问题（已修复不重复扣分、未修改再次指出、禁止前后矛盾），报告出稿后做清单闭合与分数自洽机器校验",
   "policy": {
     "quota": {
       "total": 3,
@@ -13,8 +13,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "dd7efa9409a2ec45",
-      "token_hash": "e665b6bf43014fec8ead975ce91dbe4fe439d3589f3fda5bed9625aa908f00aa"
+      "salt": "70300473a3dff721",
+      "token_hash": "827bdb8d11588fa35d51b42fd396e43681882aa453355158242132b61512284e"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -27,7 +27,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "171eb40f11b0409bf679fc09d0828e6387e549f1b14f66f18d0723eb17210362",
+    "scripts/review.py": "96adb35fcdb9e2d306cbffc340772d024953f5f5f58ae57593254d6fbf55c703",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "1e221579090aad689d16cb205b111c5b18c77917628954ddf4c2fdb7413d5754",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -36,7 +36,8 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "c305638125cdd3fd14ae7f592c59a5b1d9e93f25d754a72e758901cd3f9b280c",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "5b64e70a7b0516d4902173884f592a0e8c17fb5b3e23bcaa7a1e2c3edffa2874",
+    "SKILL.md": "0aea1db8b0ecc00001334d6bbfa78345b725edf18ea0e1e0b42c32c2082227eb",
+    "rubrics/_recheck.md": "84de4da802e5476fb00a0255394e184884b2a1555554821acf79388427a714ef",
     "rubrics/overseas-topic.md": "0fbdd32357e0877591f73d7a9a26dc566f527796f1319d60f21364b73212995f",
     "rubrics/overseas-card1.md": "527acec621bdc97104299c8e3bf292878d1d27abe07f391cf91992449ad2cffa",
     "rubrics/overseas-card2.md": "59367302c6787437d9deb58feba9aea9dec326b2ce2bdebafd1faec243c16952",

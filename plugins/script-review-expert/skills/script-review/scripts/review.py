@@ -414,6 +414,11 @@ def write_record(cfg, info):
         "mode": info.get("mode", "live"),
         "report_path": str(info.get("report_path") or ""),
         "report_url": info.get("report_url", ""),
+        # 复查来源：本地留痕用，不进资料库表（表里没这两列，_row_of 只挑认识的键）
+        "recheck": bool(info.get("recheck")),
+        "prev_score": info.get("prev_score"),
+        "prev_report": info.get("prev_report", ""),
+        "recheck_check": info.get("recheck_check", ""),
         "agent_version": agent_version(),
         "synced": False,
     }
@@ -1817,6 +1822,240 @@ def push_wecom(cfg, content, at_all=False):
         return False, str(e)
 
 
+# ---------------------------------------------------------------- 复查（改稿核对）
+# 复查 = 同一份稿子第二次及以后送审。做法是把上一轮报告作为对照基线塞进 user，
+# 再把 rubrics/_recheck.md 追加到 system，要求逐条给结论（已修复/部分修复/未修改/
+# 无法核实），已修复的不再扣分。模型输出之外再做两道机器校验：
+#   1) 分数自洽：各维度得分之和必须等于总分
+#   2) 清单闭环：开头/结尾的核对行条数必须自洽，且不少于上次报告点名的必须修改项
+# 这两道挡的是「嘴上说改了、分数却对不上」和「漏了几条没核对」。
+
+RECHECK_REL = Path("rubrics") / "_recheck.md"
+
+# 二卡、完本（= 用户口中的「三卡」，公司流程没有独立的三卡）默认支持复查。
+RECHECK_FLOWS = {"card2", "card2_cn", "full", "full_cn"}
+
+_REPORT_NAME_RE = re.compile(r"^(?P<stem>.+)-(?P<ts>\d{8}-\d{6})-(?P<key>[a-z0-9_]+)$")
+_TOTAL_RE = re.compile(r"【(?P<name>[^】]{2,16}总分)】\s*(?P<got>\d{1,3}(?:\.\d)?)\s*[／/]\s*(?P<full>\d{1,3})\s*分")
+_DIM_RE = re.compile(r"【(?P<name>[^】]{2,24})】\s*(?P<got>\d{1,3}(?:\.\d)?)\s*[／/]\s*(?P<full>\d{1,3})\s*分")
+_COUNT_LINE_RE = re.compile(r"复查清单\s*(?P<n>\d+)\s*条.{0,80}上次问题\s*(?P<m>\d+)\s*条")
+_CN_NUM = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+
+# 模型写分数时爱加粗、爱用全角数字（「【二卡总分】**75／100分**」「**8／10分**」）。
+# 直接拿原文匹配会一条都读不到，机器校验就变成「没读到 = 没问题」，比不校验更危险。
+_SCORE_TABLE = {ord(c): ord(c) - 0xFEE0 for c in "０１２３４５６７８９"}
+_SCORE_TABLE[ord("．")] = ord(".")
+
+
+def _norm_scores(text):
+    """把分数行洗成可解析的样子：全角数字转半角、去掉 Markdown 加粗/反引号。"""
+    return text.translate(_SCORE_TABLE).replace("*", "").replace("`", "")
+
+
+def recheck_doc():
+    """复查规则附录。缺文件就报错——静默跳过会让人以为复查生效了，实际没核对。"""
+    p = SKILL_DIR / RECHECK_REL
+    if not p.is_file():
+        die(f"复查规则缺失：{p}")
+    return p.read_text(encoding="utf-8")
+
+
+def find_prev_report(cfg, key, stem, explicit=None):
+    """找同一剧本同一流程的上一份报告，返回 dict 或 None。
+
+    显式给了 --prev-report 就只认那一个（不存在直接报错，别偷偷换基线）。
+    自动找：在 workspace/reports 里按「剧本标识 + 流程」匹配，取最新的。
+    剧本标识用 script_stem 归一，所以「二卡正文」「二卡正文 v2」「二卡正文-修改版」
+    会被认成同一份稿子——改稿最常见的就是文件名加个版本号。
+    """
+    if explicit:
+        p = Path(str(explicit)).expanduser()
+        if not p.is_file():
+            die(f"上次报告不存在：{p}")
+        return _load_prev(p)
+
+    reports = cfg["_workspace"] / "reports"
+    if not reports.is_dir():
+        return None
+    want = script_stem(stem)
+    hits = []
+    for f in reports.glob(f"*-{key}.md"):
+        m = _REPORT_NAME_RE.match(f.stem)
+        if not m or m.group("key") != key:
+            continue
+        if script_stem(m.group("stem")) != want:
+            continue
+        hits.append((m.group("ts"), f))
+    if not hits:
+        return None
+    hits.sort()
+    return _load_prev(hits[-1][1])
+
+
+def _load_prev(p):
+    try:
+        text = p.read_text(encoding="utf-8")
+    except OSError as e:
+        die(f"上次报告读不出来：{p}（{e}）")
+    return {"path": p, "text": text,
+            "score": _report_total(text), "ts": _header_ts(text)}
+
+
+def _strip_machine_block(text):
+    """去掉上一次复查追加的机器校验块，别把脚本生成的结论喂回模型当依据。"""
+    idx = text.find("【复查机器校验】")
+    if idx < 0:
+        return text
+    cut = text.rfind("\n---\n", 0, idx)
+    return text[:cut] if cut > 0 else text[:idx]
+
+
+def _header_ts(text):
+    m = re.search(r"审核时间：([0-9\-: ]+)", text)
+    return (m.group(1).strip() if m else "")
+
+
+def _report_total(text):
+    """报告里的总分（取【XX总分】那一行）。没有数字返回 None。"""
+    m = _TOTAL_RE.search(_norm_scores(text))
+    if not m:
+        return None
+    try:
+        return float(m.group("got"))
+    except ValueError:
+        return None
+
+
+def check_report_math(text):
+    """分数自洽检查：各维度得分之和 vs 总分。
+
+    审核词写了「总分必须等于各维度得分之和」，但模型经常一处改了别处忘了，
+    77 分的报告里维度加起来 83。这种报告一旦进资料库就是坏数据，先拦一下。
+    """
+    total = _report_total(text)
+    parts = []
+    for m in _DIM_RE.finditer(_norm_scores(text)):
+        name = m.group("name")
+        if name.endswith("总分"):
+            continue
+        try:
+            parts.append((name, float(m.group("got")), float(m.group("full"))))
+        except ValueError:
+            continue
+    # 同一维度出现多次（报告里重复引述）时只取第一次，避免重复相加
+    seen, uniq = set(), []
+    for p in parts:
+        if p[0] in seen:
+            continue
+        seen.add(p[0])
+        uniq.append(p)
+    got_sum = round(sum(p[1] for p in uniq), 1)
+    full_sum = round(sum(p[2] for p in uniq), 1)
+    ok = bool(uniq) and total is not None and abs(got_sum - total) <= 0.5
+    return {"total": total, "sum": got_sum, "full_sum": full_sum,
+            "dims": len(uniq), "ok": ok}
+
+
+def count_prev_issues(text):
+    """上次报告里点名要求修改的条数（估）。只用于兜底比对，不当准数。
+
+    每处问题在固定结构里会同时挂几个标记（【必须修改】【问题位置】【原台词】…），
+    所以不能相加——取各标记出现次数的最大值，才是「大概有几处」。
+    """
+    marks = ("【必须修改】", "【问题位置】", "【集数·场景·人物】",
+             "【二卡第几集·场景·人物】", "【完本稿对应内容】")
+    counts = [text.count(m) for m in marks]
+    n = max(counts) if counts else 0
+    if n:
+        return n
+    # 退路：数「问题/修改」章节里的编号条目
+    body = text.split("\n---\n", 1)[-1]
+    keep, in_sec = 0, False
+    for ln in body.splitlines():
+        s = ln.strip()
+        if re.match(r"^[一二三四五六七八九十]+、", s):
+            in_sec = any(k in s for k in ("问题", "修改", "扣分"))
+            continue
+        if in_sec and re.match(r"^\d{1,2}[、.)]\s*\S", s):
+            keep += 1
+    return keep
+
+
+def parse_recheck_line(text):
+    """解析结尾核对行：复查清单 N 条｜已修复 a｜……｜上次问题 M 条。"""
+    flat = _norm_scores(text).replace("｜", "|")
+    m = _COUNT_LINE_RE.search(flat)
+    if not m:
+        return None
+    out = {"n": int(m.group("n")), "m": int(m.group("m"))}
+    # 必须用洗过的文本取片段：去掉加粗会改变长度，拿原文本的偏移会错位
+    seg = flat[m.start():m.start() + 160]
+    for label, field in (("已修复", "fixed"), ("部分修复", "partial"),
+                         ("未修改", "unfixed"), ("无法核实", "unknown")):
+        mm = re.search(label + r"\s*[|｜]?\s*(\d+)", seg)
+        if mm:
+            out[field] = int(mm.group(1))
+    return out
+
+
+def recheck_verify(prev_text, new_text):
+    """复查报告的两道机器校验，返回可直接打印的结论。"""
+    math_ok = check_report_math(new_text)
+    cnt = parse_recheck_line(new_text)
+    marks = sum(1 for ch in _CN_NUM if ("复查" + ch) in new_text)
+    prev_n = count_prev_issues(prev_text)
+
+    problems = []
+    if not math_ok["dims"]:
+        # 一条维度分都没读到。多半是模型换了写法（表格、全角、加粗都算），
+        # 也可能是压根没写维度分。不核对就放过等于没校验，必须说出来。
+        problems.append("没读到各维度得分（【XX】x／y 分），无法核对总分是否等于维度之和")
+    elif not math_ok["ok"]:
+        problems.append(
+            f"维度分加起来 {math_ok['sum']:g} 分，总分写的是 "
+            f"{math_ok['total'] if math_ok['total'] is not None else '（没读到）'} 分")
+    if "【复查对照】" not in new_text:
+        problems.append("缺【复查对照】章节")
+    if not cnt:
+        problems.append("缺结尾核对行（复查清单 N 条｜… ｜上次问题 M 条）")
+    else:
+        parts = [cnt.get(k) for k in ("fixed", "partial", "unfixed", "unknown")]
+        if all(v is not None for v in parts) and sum(parts) != cnt["n"]:
+            problems.append(f"核对行自相矛盾：{cnt['n']} 条 ≠ "
+                            f"已修复+部分修复+未修改+无法核实 = {sum(parts)}")
+        if cnt["n"] != marks:
+            problems.append(f"清单写 {cnt['n']} 条，正文只有 {marks} 个「复查①…」条目")
+        if prev_n and cnt["m"] < prev_n:
+            problems.append(f"上次报告里有 {prev_n} 处必须修改，本次只认了 {cnt['m']} 条")
+    return {"problems": problems, "count": cnt, "marks": marks,
+            "prev_items": prev_n, "math": math_ok}
+
+
+def _machine_block(ver, prev):
+    """复查报告末尾的机器校验块。明确标注是脚本算的，不是模型结论。"""
+    cnt = ver["count"] or {}
+    math = ver["math"]
+    total = f"{math['total']:g}" if math["total"] is not None else "（未读到）"
+    lines = [
+        "【复查机器校验】（脚本生成，非模型输出；下次复查时会自动剔除）",
+        f"- 基线：{prev['path'].name}"
+        + (f" · 上次 {prev['score']:g} 分" if prev["score"] is not None else ""),
+        f"- 上次点名必须修改：{ver['prev_items']} 处",
+        f"- 本次清单：{cnt.get('n', '（未读到）')} 条，正文条目 {ver['marks']} 个"
+        + (f"（已修复 {cnt['fixed']}／部分修复 {cnt['partial']}／"
+           f"未修改 {cnt['unfixed']}／无法核实 {cnt['unknown']}）"
+           if all(k in cnt for k in ("fixed", "partial", "unfixed", "unknown")) else ""),
+        f"- 维度分合计：{math['sum']:g} 分／总分 {total} 分"
+        + ("（一致）" if math["ok"] else "（不一致，说明报告里的分数加减有误）"),
+    ]
+    if ver["problems"]:
+        lines.append("- 发现问题：")
+        lines += [f"  · {pb}" for pb in ver["problems"]]
+    else:
+        lines.append("- 结论：清单闭环、分数自洽")
+    return "\n".join(lines) + "\n"
+
+
 # ---------------------------------------------------------------- 命令
 
 def cmd_init(args):
@@ -2121,6 +2360,27 @@ def cmd_audit(args):
     if not body.strip():
         die(f"正文为空或无法读取：{script_path}")
 
+    # 复查：同一份稿子第二次及以后送审。--recheck 主动开，--prev-report 指定基线。
+    # 二卡/完本找到上次报告时只提示、不自动切换——首审和复查的价格、结论口径都不同，
+    # 该由人决定；脚本负责把「有没有上轮报告」这件事明确摆出来。
+    want_recheck = bool(getattr(args, "recheck", False)
+                        or getattr(args, "prev_report", None))
+    prev = find_prev_report(cfg, key, script_path.stem,
+                            explicit=getattr(args, "prev_report", None))
+    if want_recheck and not prev:
+        die("要按复查跑，但没找到这个剧本上一次的报告。\n"
+            f"  找的位置：{cfg['_workspace'] / 'reports'}（{script_path.stem} + {key}）\n"
+            "  上次报告在别处 → 用 --prev-report 指定；这其实是首审 → 去掉 --recheck")
+    recheck = bool(want_recheck and prev)
+    if recheck:
+        say(f"[复查] 基线：{prev['path'].name}"
+            + (f" · 上次 {prev['score']:g} 分" if prev["score"] is not None else "")
+            + (f" · {prev['ts']}" if prev["ts"] else ""))
+    elif key in RECHECK_FLOWS and prev:
+        say(f"[提示] 找到上次报告（{prev['path'].name}"
+            + (f"，{prev['score']:g} 分" if prev["score"] is not None else "")
+            + "）。如果是改稿后核对，加 --recheck 逐条复查；本次按首次审核跑。")
+
     # 基稿按声明顺序对应：第一个 --base 就是一卡正文，第二个是二卡正文
     bases, missing = [], []
     declared = flow["bases"]
@@ -2138,6 +2398,18 @@ def cmd_audit(args):
         f"【审核标准】{flow['rubric']}（版本 {flow['rubric_ver']}）",
         "",
     ]
+    if recheck:
+        # 上一轮报告整篇给模型：它要逐条核对，摘要过的清单会漏项
+        user_parts += [
+            f"【本轮性质】复查（改稿核对）。下面这份是上一轮报告，是本次唯一的对照基线，"
+            f"按复查规则逐条核对：已修复的不再扣分，未修改的再次指出来。",
+            "",
+            f"【上次审核报告（复查基线）｜{prev['path'].name}】",
+            "<<<",
+            _strip_machine_block(prev["text"]).strip(),
+            ">>>",
+            "",
+        ]
     for label, txt in bases:
         user_parts += [f"【{label}】（基稿，仅作核对基准，不需要重新审核）", "<<<", txt.strip(), ">>>", ""]
     if missing:
@@ -2149,19 +2421,29 @@ def cmd_audit(args):
     user_parts += [f"【{flow['script_label']}】（本次待审正文）", "<<<", body.strip(), ">>>"]
     user = "\n".join(user_parts)
 
-    est_in = int((len(rubric) + len(user)) / 1.6)
+    # 复查时把规则附录接在审核词后面：审核词管「什么样的稿子是好稿子」，
+    # 附录管「这一轮怎么核对上一轮」。评分标准和维度一个字不动。
+    system_prompt = rubric
+    if recheck:
+        system_prompt = f"{rubric}\n\n---\n\n{recheck_doc()}"
+
+    est_in = int((len(system_prompt) + len(user)) / 1.6)
     model = (args.model
              or flows_mod.model_for(flow, cfg.get("_provider"),
                                     (cfg.get("models") or {}).get("default"))
              or "gpt-4.1")
-    say(f"[流程] {flow['name']} · 审核词 {flow['rubric']} v{flow['rubric_ver']}")
+    say(f"[流程] {flow['name']} · 审核词 {flow['rubric']} v{flow['rubric_ver']}"
+        + ("（复查模式）" if recheck else ""))
     say(f"[材料] 正文 {len(body):,} 字 · 基稿 {len(bases)} 份"
-        + (f"（缺：{'、'.join(missing)}）" if missing else ""))
+        + (f"（缺：{'、'.join(missing)}）" if missing else "")
+        + (f" · 上次报告 {len(prev['text']):,} 字" if recheck else ""))
     say(f"[预估] 输入约 {est_in:,} tokens · 模型 {model}")
     if args.dry_run:
         say("[演练] 不调用网关。提示词已组装：")
-        say(f"  system = {len(rubric):,} 字（审核词全文）")
-        say(f"  user   = {len(user):,} 字（基稿 + 正文）")
+        say(f"  system = {len(system_prompt):,} 字（审核词全文"
+            + (" + 复查规则附录）" if recheck else "）"))
+        say(f"  user   = {len(user):,} 字（"
+            + ("上次报告 + " if recheck else "") + "基稿 + 正文）")
         preview = user[:400].replace("\n", "\n  ")
         say(f"  user 开头：\n  {preview}")
         return 0
@@ -2194,7 +2476,7 @@ def cmd_audit(args):
         say("[调用] 等待模型返回完整报告（8k 输入约 3-5 分钟，全本可能 10 分钟以上）…")
         resp = call_gateway(cfg, {
             "request_id": request_id, "model": model, "mode": "prompt", "flow": key,
-            "system": rubric, "user": user,
+            "system": system_prompt, "user": user,
         })
         report = (resp.get("text") or "").strip()
         usage = resp.get("usage") or {}
@@ -2218,8 +2500,20 @@ def cmd_audit(args):
     score = extract_score(report)
     verdict = extract_verdict(report)
 
+    # 复查的两道机器校验：分数自洽（维度之和 = 总分）+ 清单闭环（条数对得上）
+    ver = recheck_verify(prev["text"], report) if recheck else None
+    if ver:
+        if ver["problems"]:
+            for pb in ver["problems"]:
+                say(f"[复查校验] ⚠ {pb}")
+        else:
+            cnt = ver["count"] or {}
+            say(f"[复查校验] 通过：清单 {cnt.get('n', '?')} 条闭合，"
+                f"维度分合计 {ver['math']['sum']:g} 分 = 总分"
+                f"（共 {ver['math']['dims']} 个维度）")
+
     header = [
-        f"# {flow['name']}报告",
+        f"# {flow['name']}报告" + ("（复查）" if recheck else ""),
         "",
         f"- 剧本文件：{script_path.name}",
         f"- 审核标准：{flow['rubric']}（版本 {flow['rubric_ver']}）",
@@ -2227,17 +2521,29 @@ def cmd_audit(args):
         f"- 模型：{model}",
         f"- 基稿：{'、'.join(l for l, _ in bases) if bases else '无'}"
         + (f"（未提供：{'、'.join(missing)}）" if missing else ""),
-        "",
-        "---",
-        "",
     ]
+    if recheck:
+        header.append(
+            f"- 复查基线：{prev['path'].name}"
+            + (f"（上次 {prev['score']:g} 分" if prev["score"] is not None else "（上次未给数字分")
+            + (f" · {prev['ts']}）" if prev["ts"] else "）"))
+        header.append("- 复查规则：rubrics/_recheck.md（逐条闭环、已修复不重复扣分、禁止前后矛盾）")
+    header += ["", "---", ""]
+
+    body_text = "\n".join(header) + report + "\n"
+    if ver:
+        body_text += "\n---\n\n" + _machine_block(ver, prev)
     reports_dir = cfg["_workspace"] / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = reports_dir / f"{script_path.stem}-{datetime.now():%Y%m%d-%H%M%S}-{key}.md"
-    report_path.write_text("\n".join(header) + report + "\n", encoding="utf-8")
+    report_path.write_text(body_text, encoding="utf-8")
     say(f"[报告] {report_path}")
     if score is not None:
-        say(f"[结论] 总分 {score}/100 · {verdict or '见报告'}")
+        if recheck and prev["score"] is not None:
+            say(f"[结论] 总分 {score:g}/100（上次 {prev['score']:g}，{score - prev['score']:+g}）"
+                f" · {verdict or '见报告'}")
+        else:
+            say(f"[结论] 总分 {score:g}/100 · {verdict or '见报告'}")
 
     elapsed = time.time() - t0
     cost = 0.0 if args.mock else cost_cny(model, prompt_n, cached_n, out_n)
@@ -2252,7 +2558,10 @@ def cmd_audit(args):
                    "chars": len(body), "episodes": count_episodes(body),
                    # 没有 token 又不是 mock，说明命中了旧结果的缓存，没重复花钱
                    "cached": (not args.mock and tokens == 0),
-                   "mode": "mock" if args.mock else "live"},
+                   "mode": "mock" if args.mock else "live",
+                   "recheck": recheck,
+                   "prev_score": prev["score"] if recheck else None,
+                   "recheck_count": (ver or {}).get("count") if recheck else None},
             key=key)
         ok, msg = push_wecom(cfg, summary,
                              at_all=(score is None
@@ -2298,6 +2607,11 @@ def cmd_audit(args):
         "elapsed": elapsed,
         "mode": "mock" if args.mock else "live",
         "report_path": str(report_path),
+        "recheck": recheck,
+        "prev_score": prev["score"] if recheck else None,
+        "prev_report": prev["path"].name if recheck else "",
+        "recheck_check": ("ok" if ver and not ver["problems"]
+                          else ("warn" if ver else "")),
     })
     if rec.get("cost_cny"):
         hit = f"，缓存命中 {cached_n / prompt_n * 100:.0f}%" if prompt_n else ""
@@ -2396,6 +2710,20 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
         rows.append(f"**得分**：<font color=\"{color}\">{score}</font> / 100"
                     f"　通过线 {line}")
     rows.append(f"**结论**：{verdict or ('通过' if (score is not None and score >= line) else '见报告')}")
+    if stats.get("recheck"):
+        prev_s = stats.get("prev_score")
+        if score is not None and isinstance(prev_s, (int, float)):
+            rows.append(f"**复查**：上次 {prev_s:g} → 本次 {score:g}"
+                        f"（{score - prev_s:+g}）")
+        else:
+            rows.append("**复查**：本轮为改稿核对")
+        cnt = stats.get("recheck_count") or {}
+        if cnt.get("n"):
+            rows.append(
+                f"**上轮问题**：{cnt['n']} 条 → 已修复 {cnt.get('fixed', '?')}"
+                f"／部分修复 {cnt.get('partial', '?')}"
+                f"／未修改 {cnt.get('unfixed', '?')}"
+                f"／无法核实 {cnt.get('unknown', '?')}")
 
     bits = []
     if stats.get("chars"):
@@ -3049,6 +3377,9 @@ def main():
     p.add_argument("--tester", help="测试人姓名，写进推送与记录（默认取系统用户名）")
     p.add_argument("--no-records", action="store_true", help="不写资料库（记录只留本地）")
     p.add_argument("--no-report-upload", action="store_true", help="资料库只写表，不上传报告文件")
+    p.add_argument("--recheck", action="store_true",
+                   help="复查：核对上次报告的问题是否改完（二卡/完本改稿后必用）")
+    p.add_argument("--prev-report", help="上次报告路径（不填就按剧本名+流程自动找最新一份）")
     p.add_argument("--config")
     p.add_argument("--workspace")
 
