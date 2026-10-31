@@ -1,20 +1,20 @@
 {
   "format": "script-review-policy/1",
-  "version": "1.3.2",
-  "issued_at": "2026-10-31T21:35:42+08:00",
+  "version": "1.3.3",
+  "issued_at": "2026-10-31T21:41:35+08:00",
   "issuer": "sandy",
-  "notes": "八个流程统一走 gpt-6.1-terra（SUPPLIER_DEFAULT 单点配置）；doctor 直接向供应商核对模型清单",
+  "notes": "每日次数上限 10 → 20（每人 3 个剧本的总额度不变）；八个流程仍统一走 gpt-6.1-terra",
   "policy": {
     "quota": {
       "total": 3,
       "count_mode": "script",
-      "daily": 10,
+      "daily": 20,
       "monthly": 200,
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "aade0814588ccfa2",
-      "token_hash": "ef3a6448629798f49dc1dfff8284f675acc08cf3831792f5c787b63042ffdb9d"
+      "salt": "644d4f3a0bd8f3bf",
+      "token_hash": "8e04cabd8ab0fc01f60d8af701afa822fc6e93e89da58bed43b7b87dc4e2e822"
     },
     "guard": {
       "max_chunks_per_review": 60,
