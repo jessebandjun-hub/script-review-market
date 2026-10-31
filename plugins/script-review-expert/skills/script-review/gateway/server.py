@@ -237,6 +237,11 @@ def over_budget():
 _cache_lock = threading.Lock()
 
 
+# 同内容并发/重试合并：客户端超时重试时，不要让第二个请求再打一次上游（否则重复计费）
+_INFLIGHT = {}
+_INFLIGHT_LOCK = threading.Lock()
+
+
 def cache_key(payload):
     if payload.get("mode") == "prompt":
         raw = json.dumps([payload.get("model"), payload.get("system"), payload.get("user")],
@@ -541,12 +546,41 @@ class Handler(BaseHTTPRequestHandler):
                 "error": f"正文 {len(text):,} 字符，超过硬上限 {cap:,}，拒绝处理"})
 
         key = cache_key(payload)
+        rid = payload.get("request_id")
         cached, hit = cache_get(key)
         if hit:
-            audit({"event": "cache.hit", "request_id": payload.get("request_id"), "key": key[:12]})
-            return self._json(200, {"request_id": payload.get("request_id"), "cached": True,
+            origin = (cached or {}).get("origin_request_id")
+            audit({"event": "cache.hit", "request_id": rid, "key": key[:12], "origin": origin})
+            return self._json(200, {"request_id": rid, "cached": True, "cache_origin": origin,
                                     "text": cached.get("text"), "issues": cached.get("issues"),
                                     "usage": cached.get("usage", {})})
+
+        # 同一份内容已有请求在上游跑：等它的结果，别再花一次钱
+        mine = threading.Event()
+        with _INFLIGHT_LOCK:
+            other = _INFLIGHT.get(key)
+            if other is None:
+                _INFLIGHT[key] = mine
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            audit({"event": "cache.inflight_wait", "request_id": rid, "key": key[:12]})
+            other.wait(timeout=float(SETTINGS.get("timeout", 300)) + 60)
+            cached, hit = cache_get(key)
+            if hit:
+                origin = (cached or {}).get("origin_request_id")
+                audit({"event": "cache.hit", "request_id": rid, "key": key[:12],
+                       "origin": origin, "after_wait": True})
+                return self._json(200, {"request_id": rid, "cached": True,
+                                        "cache_origin": origin,
+                                        "text": cached.get("text"),
+                                        "issues": cached.get("issues"),
+                                        "usage": cached.get("usage", {})})
+            # 上游那次失败了，自己接手
+            with _INFLIGHT_LOCK:
+                _INFLIGHT[key] = mine
+            audit({"event": "cache.inflight_takeover", "request_id": rid, "key": key[:12]})
 
         # 缓存未命中 = 真的要花钱，此时才过熔断闸
         blocked, why = over_budget()
@@ -558,17 +592,21 @@ class Handler(BaseHTTPRequestHandler):
         try:
             result, usage = call_openai(payload)
         except RuntimeError as e:
-            audit({"event": "review.failed", "request_id": payload.get("request_id"),
-                   "error": str(e)})
+            audit({"event": "review.failed", "request_id": rid, "error": str(e)})
             return self._json(502, {"error": str(e)})
+        finally:
+            with _INFLIGHT_LOCK:
+                if _INFLIGHT.get(key) is mine:
+                    _INFLIGHT.pop(key, None)
+            mine.set()
 
         usage_add(usage.get("total_tokens") or 0)
         if is_prompt:
-            cache_put(key, {"text": result, "usage": usage})
-            return self._json(200, {"request_id": payload.get("request_id"), "cached": False,
+            cache_put(key, {"text": result, "usage": usage, "origin_request_id": rid})
+            return self._json(200, {"request_id": rid, "cached": False,
                                     "text": result, "usage": usage})
-        cache_put(key, {"issues": result, "usage": usage})
-        return self._json(200, {"request_id": payload.get("request_id"),
+        cache_put(key, {"issues": result, "usage": usage, "origin_request_id": rid})
+        return self._json(200, {"request_id": rid,
                                 "cached": False, "issues": result, "usage": usage})
 
 

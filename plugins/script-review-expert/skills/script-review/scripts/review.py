@@ -1291,7 +1291,7 @@ def cmd_audit(args):
         report = mock_report(flow, script_path.name, len(body), len(bases), missing)
         tokens = 0
     else:
-        say("[调用] 等待模型返回完整报告（可能要 1-3 分钟）…")
+        say("[调用] 等待模型返回完整报告（8k 输入约 3-5 分钟，全本可能 10 分钟以上）…")
         resp = call_gateway(cfg, {
             "request_id": request_id, "model": model, "mode": "prompt", "flow": key,
             "system": rubric, "user": user,
@@ -1307,9 +1307,13 @@ def cmd_audit(args):
         if not report:
             die("模型返回空报告，请检查网关日志")
         if resp.get("cached"):
-            # 本地网关缓存命中：没有真的调模型，不该记成消耗
-            tokens = prompt_n = cached_n = out_n = 0
-            say("[缓存] 命中上次同内容同标准的结果，未重复计费")
+            if resp.get("cache_origin") and resp.get("cache_origin") == request_id:
+                # 同一次审核：模型确实跑了（客户端等超时后重试命中），钱已经花了，照实计入
+                say("[缓存] 本次审核已真实调用模型（客户端重试后命中结果），费用照实计入")
+            else:
+                # 复用此前同内容的结果：没有真的调模型，不该记成消耗
+                tokens = prompt_n = cached_n = out_n = 0
+                say("[缓存] 命中此前同内容同标准的结果，本次未重复计费")
 
     score = extract_score(report)
     verdict = extract_verdict(report)

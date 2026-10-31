@@ -7,6 +7,9 @@ model 字段 = 该流程默认用的模型（openai 官方），按任务难度�
   轻量判断（选题）→ 便宜模型够用；重判断（二卡、全本）→ 顶配模型。
 models 字段 = 其它供应商（中转）上的模型 ID 映射，键为供应商名：
   供应商由 .env 的 SR_PROVIDER 指定（openai / tuantuan），换一家不用改代码。
+  团团AI 实测（2026-10-31）：luna 在该 key 的分组下不可用（404 model_not_found
+  for this group），可用的有 gpt-6-astra / gpt-6-sol / gpt-6.1-sol / gpt-6.1-terra。
+  因此轻活也走 sol，全本走 astra；后台给该 key 开通 luna 后把映射改回 luna 即可。
   某家没写映射就回落到 model 字段。
   命令行 --model 可临时覆盖；设为 None 表示回退到 config.yaml 的 models.default。
   注意：账号里没有的模型 ID 会直接报错，改这里即可。
@@ -22,8 +25,7 @@ FLOWS = {
         "bases": [],
         "tier": "轻",
         "model": "gpt-6-luna",
-        # 团团AI 没有 luna，轻活给 terra
-        "models": {"tuantuan": "gpt-6.1-terra"},
+        "models": {"tuantuan": "gpt-6.1-sol"},
     },
     "card1": {
         "name": "一卡审核",
@@ -34,7 +36,7 @@ FLOWS = {
         "bases": [],
         "tier": "中",
         "model": "gpt-6-luna",
-        "models": {"tuantuan": "gpt-6.1-terra"},
+        "models": {"tuantuan": "gpt-6.1-sol"},
     },
     "card2": {
         "name": "二卡审核",
@@ -56,7 +58,7 @@ FLOWS = {
         "bases": [("card1", "一卡正文"), ("card2", "二卡正文")],
         "tier": "重",
         "model": "gpt-6-astra",
-        "models": {"tuantuan": "gpt-6.1-sol"},
+        "models": {"tuantuan": "gpt-6-astra"},
     },
 }
 

@@ -272,14 +272,27 @@ pkill -f "gateway/server.py" 2>/dev/null; true
 
 | 流程 | openai | tuantuan |
 | --- | --- | --- |
-| 选题审核 | `gpt-6-luna` | `gpt-6.1-terra` |
-| 一卡审核 | `gpt-6-luna` | `gpt-6.1-terra` |
+| 选题审核 | `gpt-6-luna` | `gpt-6.1-sol` |
+| 一卡审核 | `gpt-6-luna` | `gpt-6.1-sol` |
 | 二卡审核 | `gpt-6-luna` | `gpt-6.1-sol` |
-| 全本审核 | `gpt-6-astra` | `gpt-6.1-sol` |
+| 全本审核 | `gpt-6-astra` | `gpt-6-astra` |
+
+团团的网站上会列出 luna，但**当前这个 key 所属的分组拿不到它**，调用直接返回
+`404 model_not_found: not available for this group`。实测该 key 能用的只有
+`gpt-6-astra` / `gpt-6-sol` / `gpt-6.1-sol` / `gpt-6.1-terra` 四个。
+所以轻活也走 sol（terra 输出更贵，不划算），全本走 astra。
+如果哪天后台给这个 key 开了 luna，把 `models` 里那几行改成 `gpt-6-luna` 再 `sign` + `pack` 即可。
 
 换第三家中转：在 `config.yaml` 加一段 `providers.<名字>`（`base_url` + `key_env`），`SR_PROVIDER` 填那个名字，代码不用动。
 
 `doctor` 会显示当前供应商、接入点，以及每个流程实际用的模型 ID，先跑它再排查。
+
+### 中转的提示词缓存
+
+中转若兼容 OpenAI 的提示词缓存，网关会自动带上 `prompt_cache_key`（按模型 + 流程 + 审核词指纹），
+第二次审同环节的稿子时前缀可复用。实测团团这条路走通了：同一流程审第二份稿，
+缓存命中 94%，输入侧按 1/4 计价。所以**连续审同一环节的稿子更便宜**；
+换到另一个环节（换了一份审核词）缓存就重新开始。
 
 ---
 
