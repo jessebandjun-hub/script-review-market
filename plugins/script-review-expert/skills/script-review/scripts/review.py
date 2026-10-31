@@ -302,8 +302,9 @@ def write_record(cfg, info):
         "scenes": int(info.get("scenes") or 0),
         "episodes": int(info.get("episodes") or 0),
         "chars": int(info.get("chars") or 0),
-        "score": int(info.get("score") or 0),
-        "conclusion": "通过" if info.get("passed") else "未通过",
+        "score": (int(info["score"]) if info.get("score") is not None else None),
+        "conclusion": ("通过" if info.get("passed")
+                       else ("未评分" if info.get("score") is None else "未通过")),
         "issues": int(info.get("issues") or 0),
         "blockers": int(info.get("blockers") or 0),
         "tokens": int(info.get("tokens") or 0),
@@ -399,7 +400,8 @@ def cmd_records(args):
         for r in recs:
             st = "已上报" if r.get("synced") else ("待上报" if r.get("mode") == "live" else "测试")
             name = r.get("file", "")[:24]
-            say(f"{r.get('ts',''):<21}{r.get('user',''):<11}{name:<26}{r.get('score',0):>4}  "
+            _sc = r.get("score")
+            say(f"{r.get('ts',''):<21}{r.get('user',''):<11}{name:<26}{(str(_sc) if _sc is not None else '—'):>4}  "
                 f"{r.get('conclusion',''):<5}{r.get('tokens',0):>9}  {st}")
         return 0
 
@@ -1396,15 +1398,27 @@ def ensure_gateway_or_die(cfg):
 
 
 def extract_score(report):
-    """从报告里抓总分，只做取值，不做规则判断。"""
-    for pat in (r"【[^】\n]*总分】\s*(\d{1,3})\s*[／/]\s*100",
-                r"总分[：:]\s*(\d{1,3})\s*[／/]\s*100"):
+    """从报告里抓总分，只做取值，不做规则判断。
+
+    模型不总是给数字（例如「暂不形成正式总分／100分」、「总分待补」），
+    这种情况返回 None，记录里显示为未评分，不要伪造 0 分。
+    """
+    pats = (
+        r"【[^】\n]*总分】\s*(\d{1,3})\s*(?:分)?\s*[／/]\s*100",
+        r"【[^】\n]*总分】\s*(\d{1,3})\s*分",
+        r"总分[：:]\s*(\d{1,3})\s*(?:分)?\s*[／/]\s*100",
+        r"评分[：:]\s*(\d{1,3})\s*(?:分)?\s*[／/]\s*100",
+        r"(\d{1,3})\s*[／/]\s*100\s*分",
+    )
+    for pat in pats:
         m = re.search(pat, report)
         if m:
             try:
-                return int(m.group(1))
+                v = int(m.group(1))
             except ValueError:
-                pass
+                continue
+            if 0 <= v <= 100:
+                return v
     return None
 
 
