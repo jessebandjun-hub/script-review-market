@@ -1,0 +1,7 @@
+# 全部按二进制对待，禁止任何换行符转换。
+#
+# 原因：`policy/policy.bundle` 里存着 18 个受保护文件的 SHA-256。Windows 上
+# Git 默认 core.autocrlf=true，clone 时会把 .py / .md / .json 的 LF 改成 CRLF，
+# 哈希全变 —— 表现是每次运行都「完整性校验失败」，而且看不出哪里改过。
+# zip 分发不受影响（解压不改字节），但走 git clone 装的人会全军覆没。
+* -text

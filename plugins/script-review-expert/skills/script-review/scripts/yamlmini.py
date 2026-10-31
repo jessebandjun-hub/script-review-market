@@ -5,15 +5,37 @@
 """
 
 import re
+from pathlib import Path
 
 
 class YamlError(Exception):
     pass
 
 
+def read_text_any(path):
+    """读文本时按 Windows 的真实情况来，而不是假设它是干净的 UTF-8。
+
+    两种情况都能把人坑死：
+    - 记事本存「UTF-8」会带 BOM，`encoding="utf-8"` 不报错，但第一个键会变成
+      `\\ufeffworkspace`，于是 `cfg.get("workspace")` 取不到值 —— 静默走默认路径。
+    - 老编辑器/系统区域设置下会存成 GBK，`encoding="utf-8"` 直接抛 UnicodeDecodeError。
+    """
+    raw = Path(path).read_bytes()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff") or (raw[:4] in (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        try:
+            return raw.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
+    for enc in ("utf-8-sig", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", "replace")
+
+
 def load_yaml_file(path):
-    with open(path, encoding="utf-8") as f:
-        return loads(f.read())
+    return loads(read_text_any(path))
 
 
 def loads(text):

@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "1.3.7",
-  "issued_at": "2026-10-31T22:44:34+08:00",
+  "version": "1.3.8",
+  "issued_at": "2026-10-31T22:51:54+08:00",
   "issuer": "sandy",
-  "notes": "修资料库上报：跨平台找 space_api.py（含用户级插件目录/Windows 应用目录/有界递归）、区分客户端模式需换票、records where 诊断与 payload --wrap / set-url 补报通道",
+  "notes": "Windows 兼容二轮：config/.env 容错 BOM 与 GBK、inbox 跳过 Word 锁文件、网关 PID 复用核验与残留清理、PowerShell/pwsh 兜底、子进程统一 UTF-8 解码",
   "policy": {
     "quota": {
       "total": 3,
@@ -13,8 +13,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "3e16330c73523d63",
-      "token_hash": "27f5958458898c0804c925025fabe9038bef881e9c389cd6d2f182c5382d9e7f"
+      "salt": "dd7efa9409a2ec45",
+      "token_hash": "e665b6bf43014fec8ead975ce91dbe4fe439d3589f3fda5bed9625aa908f00aa"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -27,16 +27,16 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "a24414b3be985bb7540109a3728b7c3da8eb8f23ccfbb8e9f528fc51a5b50fde",
+    "scripts/review.py": "171eb40f11b0409bf679fc09d0828e6387e549f1b14f66f18d0723eb17210362",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "1e221579090aad689d16cb205b111c5b18c77917628954ddf4c2fdb7413d5754",
-    "scripts/envutil.py": "81473464c661d6bd409ae869fd2018e080a0e74181b344211cb2f6761cae9708",
-    "scripts/yamlmini.py": "ae1a15a1de2e332ad451a400bd072b3b8f29b80b30277645bb73542fd3b97014",
+    "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
+    "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "c405a6140652f18853ebc1bf833eacb164b8fa2c1c2f267f033847e20d6984ee",
-    "scripts/netutil.py": "091a182056bfd9cc74f5b20488c6b1ca249a0a49535c9728a767498a3e163f78",
+    "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "c305638125cdd3fd14ae7f592c59a5b1d9e93f25d754a72e758901cd3f9b280c",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "ec346f6f8b71a6cfe881ce574d9792fb5cb50b87208a6c80bba50e37a0d02b8e",
+    "SKILL.md": "5b64e70a7b0516d4902173884f592a0e8c17fb5b3e23bcaa7a1e2c3edffa2874",
     "rubrics/overseas-topic.md": "0fbdd32357e0877591f73d7a9a26dc566f527796f1319d60f21364b73212995f",
     "rubrics/overseas-card1.md": "527acec621bdc97104299c8e3bf292878d1d27abe07f391cf91992449ad2cffa",
     "rubrics/overseas-card2.md": "59367302c6787437d9deb58feba9aea9dec326b2ce2bdebafd1faec243c16952",

@@ -110,7 +110,8 @@ def from_macos_system():
     # 2) 退路：解析 scutil --proxy
     try:
         out = subprocess.run(["scutil", "--proxy"], capture_output=True,
-                             text=True, timeout=4).stdout
+                             text=True, encoding="utf-8", errors="replace",
+                             timeout=4).stdout
     except (OSError, subprocess.SubprocessError):
         return "", ""
     def field(name):

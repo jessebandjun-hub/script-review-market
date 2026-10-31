@@ -1868,8 +1868,14 @@ def collect_files(inbox, only=None):
     if not inbox.is_dir():
         return []
     for p in sorted(inbox.iterdir()):
-        if p.is_file() and p.suffix.lower() in TEXT_EXT | DOCX_EXT:
-            files.append(p)
+        if not p.is_file() or p.suffix.lower() not in TEXT_EXT | DOCX_EXT:
+            continue
+        # Windows 上：Word 打开着的文档会在同目录留一个 `~$xxx.docx` 锁文件，
+        # 资源管理器缩略图/桌面配置还会留 Thumbs.db、desktop.ini。这些都不是剧本，
+        # 直接跳过，否则 docx 解析会抛 BadZipFile，看起来像"审核失败"。
+        if p.name.startswith(("~$", ".")) or p.name.lower() in ("thumbs.db", "desktop.ini"):
+            continue
+        files.append(p)
     return files
 
 
@@ -2508,6 +2514,26 @@ def pid_alive(pid):
         return False
 
 
+def _pid_cmdline(pid):
+    """尽量取到某个 PID 的命令行，用来确认「这个号还是我们的网关」。取不到返回空串。
+
+    PID 会被系统复用：旧 gateway.pid 里的号如果正好被别的进程占用，
+    照号去 kill 就是杀掉一个无关程序。先看一眼命令行再动手。
+    """
+    try:
+        if sys.platform == "win32":
+            ps = shutil.which("powershell") or shutil.which("pwsh") or "powershell"
+            cmd = [ps, "-NoProfile", "-Command",
+                   f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"]
+        else:
+            cmd = ["ps", "-p", str(int(pid)), "-o", "command="]
+        out = subprocess.run(cmd, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=10).stdout
+        return (out or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def gateway_pids():
     """在跑的网关进程号。优先读 PID 文件，读不到再按命令行扫。
 
@@ -2520,16 +2546,25 @@ def gateway_pids():
     except (OSError, ValueError):
         pid = 0
     if pid_alive(pid):
-        return [pid]
+        line = _pid_cmdline(pid)
+        # 拿不到命令行时只能信 PID 文件；拿得到就核对一下，别把复用的号当网关
+        if not line or "server.py" in line:
+            return [pid]
     try:
         if sys.platform == "win32":
-            cmd = ["powershell", "-NoProfile", "-Command",
+            # 有的机器只有 pwsh（PowerShell 7），有的被组策略禁了 powershell.exe，
+            # 所以先按可执行文件找一遍，再退到裸名字由系统解析。
+            ps = shutil.which("powershell") or shutil.which("pwsh") or "powershell"
+            cmd = [ps, "-NoProfile", "-Command",
                    "Get-CimInstance Win32_Process | "
                    "Where-Object { $_.CommandLine -like '*gateway*server.py*' } | "
                    "ForEach-Object { $_.ProcessId }"]
         else:
             cmd = ["pgrep", "-f", "gateway/server.py"]
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=15).stdout
+        # 显式 utf-8 + replace：Windows 默认按 cp936 解码子进程输出，
+        # 遇到 PowerShell 的本地化提示会抛 UnicodeDecodeError
+        out = subprocess.run(cmd, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=15).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     pids = []
@@ -2547,8 +2582,14 @@ def stop_gateway():
     """结束网关进程，返回 (找到几个, 说明)。"""
     pids = gateway_pids()
     if not pids:
+        # 进程已经没了，但 PID 文件可能还在（上次被 taskkill /F 干掉时留下的）
+        _drop_pidfile()
         return 0, "没找到正在运行的网关"
     for pid in pids:
+        # 再核一次命令行：PID 文件可能是旧的，号被别的进程占用了
+        line = _pid_cmdline(pid)
+        if line and "server.py" not in line:
+            continue
         try:
             if sys.platform == "win32":
                 subprocess.run(["taskkill", "/F", "/PID", str(pid)],
@@ -2557,7 +2598,21 @@ def stop_gateway():
                 os.kill(pid, 15)     # SIGTERM，让 atexit 清掉 PID 文件
         except (OSError, subprocess.SubprocessError):
             pass
+    # taskkill /F 直接终止进程，atexit 不会执行；SIGTERM 默认动作同样是终止。
+    # 所以 PID 文件多半留了下来 —— 下次读到一个被系统复用的号，就会误判「网关还在」，
+    # 接着报端口被占，实际上根本没进程。这里自己收尾，并等进程真的退掉。
+    deadline = time.time() + 6
+    while time.time() < deadline and any(pid_alive(p) for p in pids):
+        time.sleep(0.2)
+    _drop_pidfile()
     return len(pids), f"已结束 {len(pids)} 个网关进程"
+
+
+def _drop_pidfile():
+    try:
+        (SKILL_DIR / "gateway" / "gateway.pid").unlink()
+    except OSError:
+        pass
 
 
 def gateway_endpoint(cfg):

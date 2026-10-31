@@ -59,13 +59,16 @@ python3 $CLI doctor
 | 企微 Webhook 未配置 | **不要主动要**。用户没提就别配；用户说要推群，再教他去企业微信群加机器人拿 webhook（个人微信群没有官方 webhook）。 |
 | 网关未启动 | 不用管，审核时自动拉起；改了 `.env` 或代理才需要 `python3 $CLI gateway restart` 让它重读。 |
 
-**Windows 和 macOS 的差异，只有三处需要留意**：
+**Windows 和 macOS 的差异，需要留意这几处**：
 
 1. **系统代理的来源不同**。macOS 读「网络 → 代理」，Windows 读注册表（Internet 选项 → 局域网设置）。两者都不经过环境变量，所以工具自己去读，用户不用 `set HTTPS_PROXY`。唯一读不出来的是公司网络的 **PAC 自动配置脚本**，`doctor` 会明说「检测到 PAC」，此时手动把端口填进 `gateway.yaml` 的 `proxy`。
 2. **停网关的命令**在不同系统上不一样，所以统一走 `python3 $CLI gateway restart`，别用 `pkill`（Windows 没有）或任务管理器（会留下 PID 文件）。
 3. **Windows 控制台是 GBK**，输出里的 ✅ 📊 这类符号可能显示成 `?`，只是显示问题，审核结果不受影响。
+4. **配置文件必须存成 UTF-8（不带 BOM）**。记事本存「UTF-8」会带 BOM，老编辑器还可能存成 GBK：前者不报错但 `workspace` 读不到（静默走默认路径），后者直接抛解码错误。1.3.8 起两种都能读，但仍建议存 UTF-8 无 BOM。
+5. **别用 git clone 装分发包**。Windows 的 Git 默认 `core.autocrlf=true`，会把 `policy.bundle` 和各 `.py` 的换行改成 CRLF，18 个受保护文件哈希全变 → 每次运行都报「完整性校验失败」。用 zip 解压（`explorer` 解压不改字节），或在 clone 前 `git config core.autocrlf false`。仓库已加 `.gitattributes`（`* -text`）挡住新克隆，老的克隆要重新拉。
+6. **路径太长**。插件缓存路径本身就有 100 多字符，工作区再深一层可能撞上 Windows 260 字符上限，表现为「文件明明在却打不开」。工作区尽量放短路径，例如 `C:\sr`。
 
-**别给包内的 `review.py` 打补丁。** `scripts/review.py` 在 18 个签名保护文件里，改一个字整套校验就失败，之后每次运行都会被拒绝。脚本从 1.3.6 起已跨平台：用户名走 `USERNAME`、探活走 `OpenProcess`、txt 编码自动识别 UTF-8 / UTF-16（含无 BOM）/ GB18030，所以 Windows 上遇到「`import pwd` 找不到」「乱码」「网关莫名消失」都不需要改代码，直接报给发布方即可。真被改坏了，运行任何命令都会打印「完整性校验失败 + 是哪几个文件」，照这个报给发布方即可。
+**别给包内的 `review.py` 打补丁。** `scripts/review.py` 在 18 个签名保护文件里，改一个字整套校验就失败，之后每次运行都会被拒绝。脚本从 1.3.6 起已跨平台：用户名走 `USERNAME`、探活走 `OpenProcess`、txt 编码自动识别 UTF-8 / UTF-16（含无 BOM）/ GB18030；1.3.8 又补了 `config.yaml` / `.env` 的 BOM 与 GBK 容错、跳过 Word 的 `~$` 锁文件、网关 PID 复用核验。所以 Windows 上遇到「`import pwd` 找不到」「乱码」「网关莫名消失」「填了 Key 说没配」都不需要改代码，直接报给发布方即可。真被改坏了，运行任何命令都会打印「完整性校验失败 + 是哪几个文件」，照这个报给发布方即可。
 
 **写密钥的正确方式**（不要用 echo 拼字符串，避免转义出错）：
 
@@ -506,3 +509,7 @@ python3 build/sync_rubrics.py diff --flow card1     # 看某个流程的逐行�
 | 场次定位不准 | 剧本无「第 N 场 / 场景 / INT.」标记会退回按段落切分 |
 | 企业微信没收到 | webhook 错或机器人被移出群 |
 | 全本报上下文超限 | 换长上下文模型（全本约 17 万 token） |
+| 提示「完整性校验失败」 | 文件被改过或被换行符改过。Windows 上多半是 git clone 转了 CRLF（见上文第 5 条）；否则报给发布方重发 |
+| 明明填了 Key 却说没配置 | `.env` 存成了带 BOM 的 UTF-8 或 GBK。1.3.8 起能自动识别，仍不行就重存为 UTF-8 无 BOM |
+| 网关报端口被占，实际没进程 | 旧的 `gateway.pid` 没清。`python3 $CLI gateway restart` 会强制清掉；还不行就删 `gateway/gateway.pid` |
+| 配置里 `workspace` 不生效、工作区跑到默认位置 | 同上：`config.yaml` 带 BOM 时首键名会变，重存为 UTF-8 无 BOM |
