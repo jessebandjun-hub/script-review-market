@@ -42,33 +42,45 @@ python3 $CLI doctor
 
 `doctor` 会打印缺哪项。对照处理：
 
+**第一次见面只问一句话**（别一次问三件）：
+
+> 「模型走哪家？OpenAI 官方，还是国内中转（团团）？」
+
+- 走**官方** → 要 `sk-...` 开头的 Key；再问一句有没有翻墙工具、端口多少（Clash 一般 7890），没有就直连。
+- 走**中转** → 只要中转的 Key，不用代理、不用翻墙。
+
 | doctor 说 | 你要做的 |
 | --- | --- |
-| 缺 `OPENAI_API_KEY` | 对用户说：**「第一次用，把你的 OpenAI Key 发我，我存到本机（只存在你电脑上，权限 600）」**。用户发来 `sk-...` 后，用下文的写法写入 `.env`，然后继续，不要再问第二遍。 |
-| 连不上 OpenAI | 问一句「你电脑上有翻墙工具吗？端口是多少（Clash 一般 7890）」，写进 `.env` 的 `https_proxy`；用户说不用代理就留空。 |
+| 缺 Key / 供应商没配 | 按上面问到的渠道写 `.env`（见下方片段）：官方写 `OPENAI_API_KEY`（+ 可选 `https_proxy`）；中转写 `SR_PROVIDER=tuantuan` 与 `TUANTUAN_API_KEY`。写完 **重启网关**，再跑一次 `doctor` 确认。 |
+| 连不上 OpenAI | 官方才需要代理。问端口写进 `https_proxy`；走中转请把 `https_proxy` 注释掉，否则请求会被绕进代理直接失败。 |
 | 工作区不存在 | `python3 $CLI init` |
-| 网关未启动 | 不用管，审核时自动拉起。 |
+| 企微 Webhook 未配置 | **不要主动要**。用户没提就别配；用户说要推群，再教他去企业微信群加机器人拿 webhook（个人微信群没有官方 webhook）。 |
+| 网关未启动 | 不用管，审核时自动拉起；改了 `.env` 才需要 `pkill -f "gateway/server.py"` 让它重读。 |
 
 **写密钥的正确方式**（不要用 echo 拼字符串，避免转义出错）：
 
 ```bash
 python3 - <<'PY'
 import os, re, pathlib
-key = "用户发来的key"
+# 走中转时改成 {"SR_PROVIDER": "tuantuan", "TUANTUAN_API_KEY": "用户发来的key"}
+pairs = {"OPENAI_API_KEY": "用户发来的key"}
 p = pathlib.Path.home()/".script-review"/".env"
 p.parent.mkdir(parents=True, exist_ok=True)
 txt = p.read_text(encoding="utf-8") if p.is_file() else ""
-if re.search(r"^OPENAI_API_KEY=.*$", txt, re.M):
-    txt = re.sub(r"^OPENAI_API_KEY=.*$", "OPENAI_API_KEY="+key, txt, flags=re.M)
-else:
-    txt += ("\n" if txt and not txt.endswith("\n") else "") + "OPENAI_API_KEY="+key+"\n"
+for k, v in pairs.items():
+    if re.search(rf"^{k}=.*$", txt, re.M):
+        txt = re.sub(rf"^{k}=.*$", f"{k}={v}", txt, count=1, flags=re.M)
+    else:
+        txt += ("" if txt.endswith("\n") or not txt else "\n") + f"{k}={v}\n"
 p.write_text(txt, encoding="utf-8")
 os.chmod(p, 0o600)
 print("ok")
 PY
+pkill -f "gateway/server.py" 2>/dev/null; true   # 让网关重读新配置
 ```
 
 密钥落盘后**不要回显完整 Key**，只说「已存好」。
+如果用户发的是中转 Key（不是 `sk-proj-`/`sk-` 那类官方格式），按中转写，并顺手把 `https_proxy` 注释掉。
 
 ---
 

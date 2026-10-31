@@ -1,7 +1,7 @@
 {
   "format": "script-review-policy/1",
   "version": "1.0.0",
-  "issued_at": "2026-10-31T17:07:24+08:00",
+  "issued_at": "2026-10-31T17:15:38+08:00",
   "issuer": "sandy",
   "notes": "首版 —— 内容合规 + 结构节奏双规则包，每日 10 次、每月 200 次",
   "policy": {
@@ -11,8 +11,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "5f2147e71ecfe21c",
-      "token_hash": "2d93ef3e74127d1083277d94247a926bbc1c0b0f105d8140e4dfc711a60a48f9"
+      "salt": "8c13769890d747fa",
+      "token_hash": "324f7d8818e55e2dd30fcb2c773477ced42ad2413b3b917566dfa90aece377ad"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -33,7 +33,7 @@
     "scripts/flows.py": "d4b3591b14db839a772082b259e519e1985838a65065e8322aff18cc4a0c0a27",
     "gateway/server.py": "5489dd0fc5f8a6af8f2ee85f872618ecbb475003d6db4718461d2a1f01f9d558",
     "gateway/gateway.yaml": "b3fe83c0802d3d38c222bade9ce11349ce9cf08a5229d8b50b8815b2c5df986e",
-    "SKILL.md": "ded307124f35430cc92f4465e8829080c0ec2ddd33be97bc030b428e056bfa5a",
+    "SKILL.md": "f2e702c5a532de0bbd0780c60ac7939bda423b3864f048cf4251fb954a53702c",
     "rubrics/overseas-topic.md": "4adc774c6b94cf7d7197b83dae5d2f174e4bca26771d4658c77ec2ddbc47c027",
     "rubrics/overseas-card1.md": "527acec621bdc97104299c8e3bf292878d1d27abe07f391cf91992449ad2cffa",
     "rubrics/overseas-card2.md": "59367302c6787437d9deb58feba9aea9dec326b2ce2bdebafd1faec243c16952",
