@@ -313,10 +313,30 @@ def records_dir(cfg):
 
 
 def current_user():
-    """取真实系统用户名。沙箱里 getpass 常读到 LOGNAME(root)，必须用 uid 反查。"""
-    import pwd
+    """取真实系统用户名。
+
+    macOS/Linux 上必须用 uid 反查：沙箱里 getpass 常读到 LOGNAME(root)，
+    拿它当身份会串号。Windows 上没有 pwd 模块，退回 USERNAME 环境变量
+    （域账号形如 DOMAIN\\name，只取后面那段）。
+    """
+    if os.name == "nt":
+        for key in ("USERNAME", "USER", "LOGNAME"):
+            val = os.environ.get(key)
+            if val and val.strip():
+                return val.strip().split("\\")[-1]
+        try:
+            import getpass
+            return getpass.getuser()
+        except Exception:  # noqa: BLE001
+            return "?"
     try:
+        import pwd  # noqa: PLC0415  (Windows 上没有这个模块，只放在 POSIX 分支里)
         return pwd.getpwuid(os.getuid()).pw_name
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import getpass
+        return getpass.getuser()
     except Exception:  # noqa: BLE001
         return os.environ.get("USER") or "?"
 
@@ -788,17 +808,7 @@ def is_admin(cfg, token):
 
 def audit_quota(cfg, action, detail):
     """改配额的人和时间都留痕，事后可追。"""
-    user = os.environ.get("USER") or ""
-    try:
-        import pwd
-        user = pwd.getpwuid(os.getuid()).pw_name  # 比 getpass 准，不受 LOGNAME 干扰
-    except (ImportError, KeyError):
-        if not user:
-            import getpass
-            try:
-                user = getpass.getuser()
-            except Exception:  # noqa: BLE001
-                user = "unknown"
+    user = current_user() or "unknown"
     log = cfg["_workspace"] / "logs" / "quota-audit.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "a", encoding="utf-8") as f:
@@ -1308,7 +1318,40 @@ def read_text(path):
     if path.suffix.lower() in DOCX_EXT:
         return read_docx(path)
     raw = path.read_bytes()
-    for enc in ("utf-8-sig", "utf-8", "gb18030"):
+
+    # 先看 BOM。微信/记事本另存的 txt 常是 UTF-16LE，按 UTF-8 / GB18030 去解
+    # 多数时候**不报错**，只是整篇变成乱码——送审等于白花钱，所以这里必须前置拦住。
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
+    if raw.startswith(b"\xef\xbb\xbf"):
+        try:
+            return raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            pass
+    # 没有 BOM 的 UTF-16：正文字符几乎不含 \x00，出现多个 0 字节基本就是 UTF-16。
+    # 大小端都可能，按「解出来像不像人话」挑一个。
+    if raw[:8192].count(b"\x00") >= 4:
+        best = None
+        for enc in ("utf-16-le", "utf-16-be"):
+            try:
+                guess = raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+            probe = guess[:2000]
+            bad = sum(1 for ch in probe
+                      if ch == "\x00" or (ord(ch) < 32 and ch not in "\r\n\t"))
+            good = sum(1 for ch in probe
+                       if (ch.isascii() and ch.isprintable()) or 0x3000 <= ord(ch) <= 0x9FFF)
+            score = good - bad * 10
+            if best is None or score > best[0]:
+                best = (score, guess)
+        if best and best[0] > 0:
+            return best[1]
+
+    for enc in ("utf-8", "gb18030"):
         try:
             return raw.decode(enc)
         except UnicodeDecodeError:
@@ -2235,6 +2278,33 @@ def port_open(host, port, timeout=1.0):
         return False
 
 
+def pid_alive(pid):
+    """进程是否还活着。
+
+    **不能用 os.kill(pid, 0) 判断**：POSIX 上 sig=0 只是探活，但 Windows 的
+    os.kill 对除 CTRL_C/CTRL_BREAK 外的信号一律走 TerminateProcess——等于
+    「查一下还在不在」就把网关杀了。Windows 改用 OpenProcess + CloseHandle。
+    """
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            SYNCHRONIZE = 0x00100000
+            handle = ctypes.windll.kernel32.OpenProcess(SYNCHRONIZE, False, int(pid))
+            if not handle:
+                return False
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def gateway_pids():
     """在跑的网关进程号。优先读 PID 文件，读不到再按命令行扫。
 
@@ -2246,12 +2316,8 @@ def gateway_pids():
         pid = int((pid_file.read_text(encoding="utf-8") or "").strip() or 0)
     except (OSError, ValueError):
         pid = 0
-    if pid:
-        try:
-            os.kill(pid, 0)          # Windows 上也支持，进程不在会抛 OSError
-            return [pid]
-        except OSError:
-            pass
+    if pid_alive(pid):
+        return [pid]
     try:
         if sys.platform == "win32":
             cmd = ["powershell", "-NoProfile", "-Command",
@@ -2626,8 +2692,21 @@ def cmd_run(args):
     return 0
 
 
+def _fix_console():
+    """Windows 控制台默认 GBK，打印 ¥ · → 这类字符会抛 UnicodeEncodeError 直接崩。
+
+    宁可把少数符号打成 ?，也不能让整条命令挂掉。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main():
     load_dotenv()
+    _fix_console()
     ap = argparse.ArgumentParser(description="私有剧本审核 Agent")
     ap.add_argument("--config", help="配置文件路径")
     ap.add_argument("--workspace", help="工作区目录（覆盖配置文件）")
