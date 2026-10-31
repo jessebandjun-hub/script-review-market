@@ -269,6 +269,32 @@ def current_user():
         return os.environ.get("USER") or "?"
 
 
+def tester_name(cfg=None, explicit=None):
+    """谁在测。优先级：--tester > SCRIPT_REVIEW_USER > config 的 user > 系统用户名。
+
+    这个人名会同时出现在企业微信推送和资料库记录里，所以只认「人」，
+    不要把机器名拼进去——群里要能看出是谁交的稿。
+    """
+    cands = [explicit, os.environ.get("SCRIPT_REVIEW_USER")]
+    u = (cfg or {}).get("user")
+    if isinstance(u, dict):
+        cands.append(u.get("name"))
+    elif u:
+        cands.append(u)
+    for c in cands:
+        if c and str(c).strip():
+            return str(c).strip()
+    return current_user()
+
+
+def flow_no(key):
+    """流程在菜单里的编号（1-8），推送给群里时带上，方便对上菜单。"""
+    for n, k, _ in flows_mod.numbered():
+        if k == key:
+            return n
+    return 0
+
+
 def agent_version():
     b = POLICY.get("bundle")
     if not b:
@@ -292,7 +318,7 @@ def write_record(cfg, info):
     rec = {
         "id": f"{datetime.now():%Y%m%d%H%M%S}-{fp[:6]}",
         "ts": info.get("ts") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "user": current_user(),
+        "user": info.get("user") or current_user(),
         "file": info.get("file", ""),
         "fingerprint": fp[:12],
         "flow": info.get("flow", ""),
@@ -963,15 +989,17 @@ def build_report(meta, scenes, chunks, issues, rulepack):
     return "\n".join(L)
 
 
-def summary_for_wecom(meta, issues, score, passed):
+def summary_for_wecom(meta, issues, score, passed, tester=""):
     counts = {k: 0 for k in SEVERITY_ORDER}
     for it in issues:
         counts[it["severity"]] = counts.get(it["severity"], 0) + 1
     top = sorted(issues, key=lambda x: SEVERITY_ORDER.get(x["severity"], 9))[:3]
     lines = [
         f"**剧本审查：{meta['title']}**",
-        f"> 规则包：{meta['rule_id']} v{meta['rule_ver']}",
-        f"> 得分：<font color=\"warning\">{score}</font> / 100　结论：{'通过' if passed else '未通过'}",
+        f"> 测试人：{tester or current_user()}",
+        f"> 流程：{meta['rule_id']} v{meta['rule_ver']}",
+        f"> 得分：<font color=\"{'info' if passed else 'warning'}\">{score}</font> / 100"
+        f"　结论：{'通过' if passed else '未通过'}",
         f"> blocker {counts.get('blocker', 0)} · major {counts.get('major', 0)} · minor {counts.get('minor', 0)}",
     ]
     if top:
@@ -1175,7 +1203,8 @@ def run_one(cfg, path, rulepack, rule_path, args):
 
     pushed = False
     if not args.no_push:
-        content = summary_for_wecom(meta, uniq, score, passed)
+        content = summary_for_wecom(meta, uniq, score, passed,
+                                    tester=tester_name(cfg, getattr(args, "tester", None)))
         ok, msg = push_wecom(cfg, content, at_all=(not passed))
         say(f"[企业微信] {'已推送' if ok else '未推送：' + msg}")
         pushed = ok
@@ -1426,13 +1455,28 @@ def cmd_audit(args):
             f"===== SYSTEM =====\n{rubric}\n\n===== USER =====\n{user}\n", encoding="utf-8")
         say(f"[提示词] 已存 {pdir}")
 
+    elapsed = time.time() - t0
+    cost = 0.0 if args.mock else cost_cny(model, prompt_n, cached_n, out_n)
+    tester = tester_name(cfg, getattr(args, "tester", None))
+
     pushed = False
     if not args.no_push:
-        summary = wecom_summary(flow, script_path.name, score, verdict, report_path, missing)
+        summary = wecom_summary(
+            flow, script_path.name, score, verdict, report_path, missing,
+            tester=tester,
+            stats={"tokens": tokens, "cost": cost, "elapsed": elapsed,
+                   "chars": len(body), "episodes": count_episodes(body),
+                   # 没有 token 又不是 mock，说明命中了旧结果的缓存，没重复花钱
+                   "cached": (not args.mock and tokens == 0),
+                   "mode": "mock" if args.mock else "live"},
+            key=key)
         ok, msg = push_wecom(cfg, summary,
-                            at_all=(score is not None
-                                    and score < flows_mod.pass_score(flow)))
-        say(f"[企业微信] {'已推送' if ok else '未推送：' + msg}")
+                             at_all=(score is None
+                                     or score < flows_mod.pass_score(flow)))
+        say(f"[企业微信] {'已推送到群' if ok else '未推送：' + msg}")
+        if ok:
+            for ln in summary.splitlines()[1:5]:
+                say(f"  {ln}")
         pushed = ok
 
     save_run(cfg, {
@@ -1448,7 +1492,7 @@ def cmd_audit(args):
             say(f"[用量] 本次消耗 {tokens:,} tokens")
 
     rec = write_record(cfg, {
-        "ts": ts, "file": script_path.name,
+        "ts": ts, "file": script_path.name, "user": tester,
         "fingerprint": hashlib.sha256(body.encode("utf-8")).hexdigest()[:12],
         "flow": flow["name"], "rule": flow["rubric"], "rule_ver": flow["rubric_ver"],
         "model": model,
@@ -1458,8 +1502,8 @@ def cmd_audit(args):
         "issues": 0, "blockers": 0,
         "tokens": tokens,
         "prompt_tokens": prompt_n, "cached_tokens": cached_n, "completion_tokens": out_n,
-        "cost_cny": cost_cny(model, prompt_n, cached_n, out_n) if not args.mock else 0,
-        "elapsed": time.time() - t0,
+        "cost_cny": cost,
+        "elapsed": elapsed,
         "mode": "mock" if args.mock else "live",
         "report_path": str(report_path),
     })
@@ -1520,15 +1564,55 @@ def mock_report(flow, filename, chars, nbase, missing):
     )
 
 
-def wecom_summary(flow, filename, score, verdict, report_path, missing):
-    lines = [f"【{flow['name']}】{filename}"]
-    lines.append(f"总分：{score}/100" if score is not None else "总分：未解析")
-    if verdict:
-        lines.append(f"结论：{verdict}")
+def wecom_summary(flow, filename, score, verdict, report_path, missing,
+                  tester="", stats=None, key=""):
+    """企业微信推送正文（markdown）。
+
+    群里只看四件事：谁测的、测的哪份、走的哪个流程、多少分。
+    这四项永远排在最前面，其余（用量、费用、结论原文、报告名）依次跟在后面。
+    企业微信 markdown 不支持表格，只能一行一项。
+    """
+    stats = stats or {}
+    line = flows_mod.pass_score(flow)
+    no = flow_no(key)
+    head = f"## 剧本审核 · {flow['name']}"
+    rows = [
+        head,
+        f"**测试人**：{tester or current_user()}",
+        f"**剧本**：{filename}",
+        f"**流程**：{'第 %d 项 · ' % no if no else ''}{flow['name']}"
+        f"（{flow['rubric']} v{flow['rubric_ver']}）",
+    ]
+    # 得分单独一行，颜色随是否达标变：达标绿、未达标橙红，群里扫一眼就知道
+    if score is None:
+        rows.append(f"**得分**：<font color=\"comment\">未评分</font>（报告未给出数字总分）")
+    else:
+        color = "info" if score >= line else "warning"
+        rows.append(f"**得分**：<font color=\"{color}\">{score}</font> / 100"
+                    f"　通过线 {line}")
+    rows.append(f"**结论**：{verdict or ('通过' if (score is not None and score >= line) else '见报告')}")
+
+    bits = []
+    if stats.get("chars"):
+        bits.append(f"{stats['chars']:,} 字")
+    if stats.get("episodes"):
+        bits.append(f"{stats['episodes']} 集")
+    if stats.get("tokens"):
+        bits.append(f"{stats['tokens']:,} tokens")
+    if stats.get("cost") is not None:
+        bits.append("¥%.2f" % stats["cost"] if not stats.get("cached")
+                    else "¥0.00（复用缓存）")
+    if stats.get("elapsed"):
+        bits.append(f"{stats['elapsed']:.0f}s")
+    if bits:
+        rows.append("**规模**：" + " · ".join(bits))
+
     if missing:
-        lines.append(f"注意：未提供 {'、'.join(missing)}，核对项无法核实")
-    lines.append(f"报告：{report_path.name}")
-    return "\n".join(lines)
+        rows.append(f"> 未提供 {'、'.join(missing)}，相关核对项按「无法核实」处理")
+    if stats.get("mode") == "mock":
+        rows.append("> 模拟模式（--mock）：未调用模型，分数非真实结论")
+    rows.append(f"> 报告：{report_path.name if report_path else '未落盘'}")
+    return "\n".join(rows)
 
 
 def ensure_gateway(cfg, wait=20.0, quiet=False):
@@ -1843,6 +1927,7 @@ def main():
     p.add_argument("--mock", action="store_true", help="模拟模式，不调网关")
     p.add_argument("--dry-run", action="store_true", help="只组装提示词并显示规模，不调用")
     p.add_argument("--no-push", action="store_true", help="不推企业微信")
+    p.add_argument("--tester", help="测试人姓名，写进推送与记录（默认取系统用户名）")
     p.add_argument("--save-prompt", action="store_true", help="把完整提示词另存一份备查")
     p.add_argument("--config")
     p.add_argument("--workspace")
@@ -1867,6 +1952,7 @@ def main():
     p.add_argument("--dry-run", action="store_true", help="只出计划，不调网关")
     p.add_argument("--mock", action="store_true", help="模拟模式，用占位数据跑通全流程")
     p.add_argument("--no-push", action="store_true", help="不推企业微信")
+    p.add_argument("--tester", help="测试人姓名，写进推送与记录（默认取系统用户名）")
     p.add_argument("--keep", action="store_true", help="审完不移动源文件")
     p.add_argument("--force", action="store_true", help="忽略幂等缓存，强制重跑")
 

@@ -6,6 +6,11 @@ workspace: ~/.script-review
 # 默认规则包 id（位于 workspace/rules/ 下）
 default_rule: content-compliance
 
+# 谁在测：写进企业微信推送和资料库记录，让群里能对上人
+# 不写就用本机系统用户名；命令行 --tester 可临时覆盖
+user:
+  name: ""
+
 # 供应商：openai（官方，需代理） / tuantuan（团团AI 中转，国内直连）
 # 实际以 ~/.script-review/.env 里的 SR_PROVIDER 为准；这里只是没设环境变量时的兜底
 provider: openai
