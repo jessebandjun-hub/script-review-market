@@ -20,7 +20,7 @@ FLOWS = {
         "name": "选题审核",
         "alias": ["选题审核", "选题申报审核", "选题", "海外选题"],
         "rubric": "overseas-topic.md",
-        "rubric_ver": "2026-10-26",
+        "rubric_ver": "2026-10-30",
         "script_label": "选题内容",
         "bases": [],
         "tier": "轻",
