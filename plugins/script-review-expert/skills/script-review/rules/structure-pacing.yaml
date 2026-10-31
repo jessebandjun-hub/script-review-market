@@ -1,0 +1,41 @@
+# 规则包：结构与节奏（偏创作质量，不涉及合规红线）
+
+id: structure-pacing
+name: 结构与节奏审核
+version: 1.0.0
+model: gpt-4.1
+output_schema: issue_v1
+
+chunk:
+  by: scene
+  max_chars: 6000
+  overlap: 200
+
+dimensions:
+  - key: 开场钩子
+    weight: 0.25
+    prompt: |
+      判断前 300 字是否建立了悬念或情绪钩子。若开场是环境描写、人物起床、
+      自我介绍等无效铺垫，直接判 major 并给出重写方向。
+
+  - key: 情绪曲线
+    weight: 0.35
+    prompt: |
+      评估本场乃至整体的情绪推进：是否连续两场以上处于同一情绪强度、
+      高潮是否被过早释放、结尾是否留有推进力。指出具体场次区间。
+
+  - key: 信息密度
+    weight: 0.2
+    prompt: |
+      检查是否存在无效对白、重复交代已知信息、可删而不影响理解的段落，
+      给出可删减的行数估计。
+
+  - key: 人物弧光
+    weight: 0.2
+    prompt: |
+      检查主角在本场是否有可感知的变化（认知、处境、关系）。
+      若整场主角处于被动接受状态，判 major。
+
+thresholds:
+  blocker: 5
+  total_score: 70

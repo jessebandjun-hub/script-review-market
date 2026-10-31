@@ -1,0 +1,43 @@
+{
+  "name": "script-review-expert",
+  "version": "1.0.0",
+  "description": "Private short-drama script reviewer that audits scripts against signed in-house rubrics and returns a scored report.",
+  "author": {
+    "name": "Sandy"
+  },
+  "agents": ["./agents/script-review-expert.md"],
+  "skills": ["./skills/script-review"],
+
+  "expertType": "agent",
+  "agentName": "script-review-expert",
+
+  "displayName": {
+    "en": "Script Review Expert",
+    "zh": "剧本审核专家"
+  },
+  "profession": {
+    "en": "Script Review Specialist",
+    "zh": "剧本审核专家"
+  },
+  "displayDescription": {
+    "en": "Audits short-drama scripts against in-house rubrics across four stages, returning scores, blockers and actionable fixes.",
+    "zh": "按内部审核词逐条审短剧剧本，覆盖选题、一卡、二卡、全本四环节，输出评分、阻断项与修改建议。"
+  },
+  "avatar": "avatars/expert.png",
+  "categoryId": "06-ContentCreative",
+  "defaultInitPrompt": {
+    "zh": "帮我全本审核这份剧本",
+    "en": "Run a full-script review on this draft"
+  },
+  "plugin": "script-review-expert",
+  "tags": [
+    { "en": "Script Review", "zh": "剧本审核" },
+    { "en": "Short Drama", "zh": "短剧内容" },
+    { "en": "Quality Control", "zh": "质量把控" }
+  ],
+  "quickPrompts": [
+    { "en": "Run a full-script review on this draft", "zh": "帮我全本审核这份剧本" },
+    { "en": "Review this card-1 draft", "zh": "帮我一卡审核，正文在附件里" },
+    { "en": "Will this premise pass?", "zh": "帮我看看这个选题能不能过" }
+  ]
+}

@@ -1,0 +1,49 @@
+# 规则包：内容合规与价值观
+# 改这个文件即可调整审核口径，不用改代码；version 变化会自动让缓存失效。
+
+id: content-compliance
+name: 内容合规与价值观审核
+version: 1.0.0
+model: gpt-4.1
+output_schema: issue_v1
+
+chunk:
+  by: scene
+  max_chars: 6000
+  overlap: 200
+
+dimensions:
+  - key: 价值观
+    weight: 0.3
+    prompt: |
+      站在平台内容审核的角度检查本场是否存在价值导向问题：
+      拜金、炫富、以违法手段获利被美化、校园暴力被浪漫化、涉黄涉暴、
+      对特定群体的歧视性表达。只报确有其事的问题，不要为了凑数而推测。
+
+  - key: 逻辑自洽
+    weight: 0.4
+    prompt: |
+      检查人物动机、时间线、因果链是否自洽：
+      角色行为是否有前因、时间表述是否矛盾、关键转折是否缺少铺垫。
+      每条必须指出矛盾的具体位置与冲突的两处原文。
+
+  - key: 敏感表述
+    weight: 0.2
+    prompt: |
+      检查涉政、涉宗教、涉民族、涉地域的真实机构名与真实人名，
+      以及可能引发舆情争议的比喻和玩梗，给出替代表述建议。
+
+  - key: 台词质量
+    weight: 0.1
+    prompt: |
+      检查台词是否过度书面化、是否存在大段信息说明（info dump）、
+      角色语言是否缺乏辨识度。只报明显问题。
+
+thresholds:
+  blocker: 0
+  total_score: 75
+
+severity_rules:
+  blocker: 上线即事故的问题（违法、严重价值导向、真实主体侵权）
+  major: 影响观感或需要修改才能通过复审
+  minor: 建议优化，不影响上线

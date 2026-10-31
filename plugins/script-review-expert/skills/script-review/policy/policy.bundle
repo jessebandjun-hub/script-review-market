@@ -1,0 +1,42 @@
+{
+  "format": "script-review-policy/1",
+  "version": "1.0.0",
+  "issued_at": "2026-10-31T10:57:42+08:00",
+  "issuer": "sandy",
+  "notes": "首版 —— 内容合规 + 结构节奏双规则包，每日 10 次、每月 200 次",
+  "policy": {
+    "quota": {
+      "daily": 10,
+      "monthly": 200,
+      "enforcement": "hard"
+    },
+    "admin": {
+      "salt": "0e3eea27a09ecec6",
+      "token_hash": "0e193545fad7282cbbc520538a0d5ce27d46694a480fdf689d943908b658fc77"
+    },
+    "guard": {
+      "max_chunks_per_review": 60,
+      "daily_tokens": 600000,
+      "monthly_tokens": 6000000
+    },
+    "rules": {
+      "content-compliance": "# 规则包：内容合规与价值观\n# 改这个文件即可调整审核口径，不用改代码；version 变化会自动让缓存失效。\n\nid: content-compliance\nname: 内容合规与价值观审核\nversion: 1.0.0\nmodel: gpt-4.1\noutput_schema: issue_v1\n\nchunk:\n  by: scene\n  max_chars: 6000\n  overlap: 200\n\ndimensions:\n  - key: 价值观\n    weight: 0.3\n    prompt: |\n      站在平台内容审核的角度检查本场是否存在价值导向问题：\n      拜金、炫富、以违法手段获利被美化、校园暴力被浪漫化、涉黄涉暴、\n      对特定群体的歧视性表达。只报确有其事的问题，不要为了凑数而推测。\n\n  - key: 逻辑自洽\n    weight: 0.4\n    prompt: |\n      检查人物动机、时间线、因果链是否自洽：\n      角色行为是否有前因、时间表述是否矛盾、关键转折是否缺少铺垫。\n      每条必须指出矛盾的具体位置与冲突的两处原文。\n\n  - key: 敏感表述\n    weight: 0.2\n    prompt: |\n      检查涉政、涉宗教、涉民族、涉地域的真实机构名与真实人名，\n      以及可能引发舆情争议的比喻和玩梗，给出替代表述建议。\n\n  - key: 台词质量\n    weight: 0.1\n    prompt: |\n      检查台词是否过度书面化、是否存在大段信息说明（info dump）、\n      角色语言是否缺乏辨识度。只报明显问题。\n\nthresholds:\n  blocker: 0\n  total_score: 75\n\nseverity_rules:\n  blocker: 上线即事故的问题（违法、严重价值导向、真实主体侵权）\n  major: 影响观感或需要修改才能通过复审\n  minor: 建议优化，不影响上线\n",
+      "structure-pacing": "# 规则包：结构与节奏（偏创作质量，不涉及合规红线）\n\nid: structure-pacing\nname: 结构与节奏审核\nversion: 1.0.0\nmodel: gpt-4.1\noutput_schema: issue_v1\n\nchunk:\n  by: scene\n  max_chars: 6000\n  overlap: 200\n\ndimensions:\n  - key: 开场钩子\n    weight: 0.25\n    prompt: |\n      判断前 300 字是否建立了悬念或情绪钩子。若开场是环境描写、人物起床、\n      自我介绍等无效铺垫，直接判 major 并给出重写方向。\n\n  - key: 情绪曲线\n    weight: 0.35\n    prompt: |\n      评估本场乃至整体的情绪推进：是否连续两场以上处于同一情绪强度、\n      高潮是否被过早释放、结尾是否留有推进力。指出具体场次区间。\n\n  - key: 信息密度\n    weight: 0.2\n    prompt: |\n      检查是否存在无效对白、重复交代已知信息、可删而不影响理解的段落，\n      给出可删减的行数估计。\n\n  - key: 人物弧光\n    weight: 0.2\n    prompt: |\n      检查主角在本场是否有可感知的变化（认知、处境、关系）。\n      若整场主角处于被动接受状态，判 major。\n\nthresholds:\n  blocker: 5\n  total_score: 70\n"
+    }
+  },
+  "integrity": {
+    "scripts/review.py": "3f7cda0cc19b8f11cdb04f1fd40ff084d0f55251713191cdc7d461ca12984792",
+    "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
+    "scripts/policy_guard.py": "19ab8001b20ad8a82c6c16fee47bc500415ee7e48336a1b0225ccdb5f0388b05",
+    "scripts/envutil.py": "81473464c661d6bd409ae869fd2018e080a0e74181b344211cb2f6761cae9708",
+    "scripts/yamlmini.py": "ae1a15a1de2e332ad451a400bd072b3b8f29b80b30277645bb73542fd3b97014",
+    "scripts/flows.py": "933600171b59086cf6911ec8e8600340390150c85588306ab0e6da4d39db8db1",
+    "gateway/server.py": "387a2f0cfc1c11de6c151b1a8367437ccc6d9fc33a1369852a1c31817b4aa51f",
+    "gateway/gateway.yaml": "24766921a15b03b30116f186d56d4273fc62515d0ebc81155e2fd615cb2137f0",
+    "SKILL.md": "9747e90999dae80ceb82c994de73c22ac0921e324e6be2e946a64453f88e679a",
+    "rubrics/overseas-topic.md": "4adc774c6b94cf7d7197b83dae5d2f174e4bca26771d4658c77ec2ddbc47c027",
+    "rubrics/overseas-card1.md": "527acec621bdc97104299c8e3bf292878d1d27abe07f391cf91992449ad2cffa",
+    "rubrics/overseas-card2.md": "59367302c6787437d9deb58feba9aea9dec326b2ce2bdebafd1faec243c16952",
+    "rubrics/overseas-full.md": "2de2e9dac750371823d537d43a90eccc3564af3860f0f14f67728937ab8910f5"
+  }
+}

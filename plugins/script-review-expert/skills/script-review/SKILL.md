@@ -1,0 +1,317 @@
+---
+name: script-review
+description: 私有剧本审核。用户说「帮我选题审核」「帮我一卡审核」「帮我二卡审核」「帮我全本审核」，或说「审一下这个剧本」「这个剧本能不能过」「按标准审剧本」并给出剧本文件时触发。用内置海外审核词作为提示词，读取本机剧本原文（txt/md/docx）调用 GPT，按审核词规定的结构出报告，直接把报告贴在对话里，并推送企业微信、把记录写进资料库。用户说「我的 key 是 sk-…」「配一下密钥」「审核配额」「查看审核记录」时也用本技能。
+allowed-tools: Bash, Read, Write, Edit, Glob, Grep
+---
+
+# 剧本审核
+
+用户只做两件事：**说一句话** + **给一个文件**。剩下全部由你执行，不要让用户打开终端、编辑配置文件、记命令。
+
+---
+
+## 路径约定（每次会话先确认一次）
+
+本技能的 `scripts/`、`rubrics/`、`gateway/` 与本文档在同一目录。安装位置有两种可能：
+
+| 形态 | 技能目录 |
+| --- | --- |
+| 独立 skill | `~/.workbuddy/skills/script-review` |
+| 专家包 | `~/.workbuddy/plugins/marketplaces/my-experts/plugins/script-review-expert/skills/script-review` |
+
+不确定时用 Glob 搜 `**/script-review/scripts/review.py`，取实际存在的那个，把绝对路径记为 `CLI`：
+
+```bash
+CLI="<技能目录>/scripts/review.py"
+```
+
+**解释器**：下文统一写 `python3`。若报「command not found」或「不是内部或外部命令」，依次改用 `python`、`py`（Windows 常见）。确认一次后沿用，不必每次重试。
+
+**发布方独有**：`build/` 目录下的 `policy_tool.py`、`migrate.py`、`sync_rubrics.py` 只在发布方机器上存在（分发版不含 `build/`）。技能目录里没有 `build/` 就说明这是使用者机器，跳过所有带 `build/` 的命令，并告诉用户「这一步需要发布方做」。
+
+---
+
+## 第一次使用：你自己把环境配好
+
+用户第一次说「帮我审核」时，先静默检查，缺什么就用**对话**补齐，一次只问一件事。
+
+```bash
+CLI="<技能目录>/scripts/review.py"   # 见《路径约定》
+python3 $CLI doctor
+```
+
+`doctor` 会打印缺哪项。对照处理：
+
+| doctor 说 | 你要做的 |
+| --- | --- |
+| 缺 `OPENAI_API_KEY` | 对用户说：**「第一次用，把你的 OpenAI Key 发我，我存到本机（只存在你电脑上，权限 600）」**。用户发来 `sk-...` 后，用下文的写法写入 `.env`，然后继续，不要再问第二遍。 |
+| 连不上 OpenAI | 问一句「你电脑上有翻墙工具吗？端口是多少（Clash 一般 7890）」，写进 `.env` 的 `https_proxy`；用户说不用代理就留空。 |
+| 工作区不存在 | `python3 $CLI init` |
+| 网关未启动 | 不用管，审核时自动拉起。 |
+
+**写密钥的正确方式**（不要用 echo 拼字符串，避免转义出错）：
+
+```bash
+python3 - <<'PY'
+import os, re, pathlib
+key = "用户发来的key"
+p = pathlib.Path.home()/".script-review"/".env"
+p.parent.mkdir(parents=True, exist_ok=True)
+txt = p.read_text(encoding="utf-8") if p.is_file() else ""
+if re.search(r"^OPENAI_API_KEY=.*$", txt, re.M):
+    txt = re.sub(r"^OPENAI_API_KEY=.*$", "OPENAI_API_KEY="+key, txt, flags=re.M)
+else:
+    txt += ("\n" if txt and not txt.endswith("\n") else "") + "OPENAI_API_KEY="+key+"\n"
+p.write_text(txt, encoding="utf-8")
+os.chmod(p, 0o600)
+print("ok")
+PY
+```
+
+密钥落盘后**不要回显完整 Key**，只说「已存好」。
+
+---
+
+## 用哪句话触发哪个流程
+
+| 用户可能这么说 | 流程 | 命令 |
+| --- | --- | --- |
+| 帮我**选题**审核 / 看看这个选题 | topic | `audit --flow topic --script 文件` |
+| 帮我**一卡**审核 / 审一下一卡 | card1 | `audit --flow card1 --script 文件` |
+| 帮我**二卡**审核 / 审二卡 | card2 | `audit --flow card2 --script 一卡 --base 一卡` |
+| 帮我**全本**审核 / 审全本、完本 | full | `audit --flow full --script 全文 --base 一卡 --base 二卡` |
+
+- `--flow` 写 `topic/card1/card2/full` 或中文「选题审核/一卡审核/二卡审核/全本审核」都行。
+- 用户没说流程、只丢了个文件 → 按文件名猜：含「选题」→ topic，含「一卡」→ card1，含「二卡」→ card2，含「全本/完本/全文」→ full。猜不出来就问一句「这是哪个环节的稿子？选题 / 一卡 / 二卡 / 全本」。
+- 二卡、全本需要基稿。用户没给基稿**照样跑**（提示词里会标注"本次未提供"，审核词规定缺料时只能说无法核实，不会编造）。只在报告开头提醒一句「这次没给一卡基稿，基稿比对部分无法核实」。
+- `--base` 顺序固定：第一个一卡、第二个二卡。别调换。
+
+```bash
+CLI="<技能目录>/scripts/review.py"   # 见《路径约定》
+
+python3 $CLI audit --flow 一卡审核 --script "/Users/xxx/Desktop/一卡正文.docx"
+
+python3 $CLI audit --flow 二卡审核 \
+  --script "/Users/xxx/Desktop/二卡正文.docx" \
+  --base   "/Users/xxx/Desktop/一卡正文.docx"
+
+python3 $CLI audit --flow 全本审核 \
+  --script "/Users/xxx/Desktop/全本正文.docx" \
+  --base   "/Users/xxx/Desktop/一卡正文.docx" \
+  --base   "/Users/xxx/Desktop/二卡正文.docx"
+```
+
+路径带空格必须加引号。用户直接把文件拖进对话时，用拖进来的真实路径。
+
+---
+
+## 审完怎么回给用户
+
+审核是长任务（全本可能十几分钟），要在开跑前说一句「开始审了，大概几分钟」，跑完按这个顺序输出：
+
+1. **结论一行**：`通过 / 未通过`，综合得分，阻断项几条。
+2. **完整报告正文**：Read `~/.workbuddy/剧本审核/reports/` 下最新那份 md，把内容原样贴进对话（这是用户真正要看的东西，不要只给路径）。
+   超过 8000 字时贴「结论 + 各维度得分表 + 全部阻断项 + 问题清单前 20 条」，末尾写「完整报告：<路径>」。
+3. **一行提醒**：报告里标 blocker 的条目建议人工复核后再处置。
+
+不要把报告塞进代码块，正常 Markdown 输出，用户好读。
+
+---
+
+## 审核记录上报资料库（审完必须做）
+
+每条记录只含元数据，**不含剧本正文、不含问题原文**。24 个字段里有三组关键数据：
+
+- **成本**：输入 token / 缓存 token / 输出 token / 费用（审核当时的价格固化，两位小数）
+- **规模**：剧本字数 / 剧集数 / 场次数
+- **质量**：得分 / 结论 / 问题数 / 阻断项 / 耗时
+
+```bash
+CLI="<技能目录>/scripts/review.py"   # 见《路径约定》
+LIB="/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/resources/plugins/workbuddy-builtin/skills/library/space_api.py"
+
+DB=$(python3 $CLI records target | python3 -c "import json,sys;print(json.load(sys.stdin)['database_id'])")
+REC=$(python3 $CLI records payload)
+[ "$(echo "$REC" | tr -d '[:space:]')" != "[]" ] && [ -n "$REC" ] && \
+  python3 "$LIB" space.database.batch-add-records --database-id "$DB" --records "$REC"
+python3 $CLI records mark --all
+```
+
+写入失败**不要**标已上报（下次自动重试），并告诉用户「记录先留在本机，等你被加进『剧本审核记录』空间后再补报」。上报接口只在 WorkBuddy 客户端内可用。
+
+资料库：团队空间**剧本审核记录** → 表**审核记录**
+`https://www.workbuddy.cn/space/d/vyXtNZHhdaiemU2OpGCiHr`
+
+## 成本看板
+
+`https://www.workbuddy.cn/space/d/iYzPKhzyyrjo92oMJFRaCZ`
+
+看板直接读上面那张表，实时聚合，不存第二份数据。用户问「这个月花了多少」「哪个流程最贵」「缓存有没有生效」，先看这张看板，口径与记录一致。
+
+表里没有数据时看板显示空状态，这是正常的——审过第一份才会有数。
+
+### 报告全文存成页面，表里只放链接
+
+表不存报告正文（会撑爆，也等于把剧本情节写进表里）。审完后：
+
+1. 把 `~/.workbuddy/剧本审核/reports/` 里刚生成的 md 用 `library_upload` 传进同一个团队空间，拿到它返回的链接
+2. 用 `batch-update-records` 把这条记录的「报告链接」字段填成那个链接（按「审核时间 + 剧本文件」定位 record_id）
+3. 对话里仍然把报告正文原样贴出来，链接只是给以后翻查用的
+
+上传失败不影响审核结果，报告链接留空即可，下次补填。
+
+---
+
+## 用户会问的其它事
+
+| 用户说 | 你做什么 |
+| --- | --- |
+| 还能审几次 / 配额 | `python3 $CLI quota show`，用一句话报「今日 x/10，本月 y/200」 |
+| 改配额 | 要管理口令，`quota set --daily 20 --monthly 300 --admin-token 口令`。默认口令见策略包，问用户要 |
+| 看审核记录 | `python3 $CLI records list`，列成小表格 |
+| 换模型 | 见《模型分级》，`--model xxx` 只影响这一次，不改默认 |
+| 先看看要花多少 | `--dry-run`，报 token 规模与本次用的模型，不花钱 |
+| 不花钱试跑 | `--mock`，走假数据验证链路 |
+| 审不出来 / 报错 | `python3 $CLI doctor`，按输出对症处理，见文末排查表 |
+| 换电脑 / 备份 | 见下一节，直接跑 `export`（仅发布方机器，需有 `build/`） |
+| 资料库改了审核词 / 同步标准 | `build/sync_rubrics.py pull --all`，见《改审核标准》 |
+
+---
+
+## 换电脑 / 备份
+
+用户说「我要换电脑」「怎么备份」「换台机器还能改吗」时，**不要让他手工拷文件**，直接导出迁移包。
+
+**本节只在发布方机器上执行**（技能目录里必须有 `build/`）。使用者机器上没有 `build/`，直接告诉用户「换机和备份由发布方操作，你这边不需要处理」。
+
+```bash
+cd "<技能目录>" && python3 build/migrate.py export
+```
+
+交互式会让他设一个密码（至少 8 位），然后输出到 `~/WorkBuddy/`，产出三样东西：
+
+| 文件 | 作用 |
+| --- | --- |
+| `剧本审核Agent-迁移包-时间戳.tar.gz.enc` | AES-256 加密包，含私钥、审核词、构建工具、历史记录 |
+| `migrate.py` | 还原工具（新机器上靠它解包） |
+| `还原.command` | 双击入口，自动找同目录的包 |
+
+**新电脑上**：把整个目录拷过去 → 双击 `还原.command` → 输密码 → 按 ⌘Q 重启 WorkBuddy。
+
+判断是否迁移成功的标准是这一行：
+
+```
+✅ 私钥配对成功，已是开发机（可 sign / pack）
+```
+
+打印出这行就说明新机拿到了签发能力，改审核词、`sign`、`pack` 全都照旧，不需要重新配任何东西。
+
+**必须主动告诉用户的三件事**：
+
+1. `~/.script-review/signing.key` 是唯一**丢了造不回来**的文件。丢了就再也签不出能被已分发版本接受的更新包，所有使用者都得重装。建议另存一份到密码管理器或离线 U 盘，与迁移包分开。
+2. 迁移包的密码丢了包就打不开，密码要和包分开记。
+3. 资料库里的表、看板、团队空间都在账号下，**不随机器走**，新机登录同一账号就能看，不用迁也不用重建。
+
+**不要做的事**：
+
+- 不要把 `build/stage`、`build/dist`、`__pycache__` 打进包（可重建，只会让包变大）
+- 不要把 `workspace/inbox` 打包（待审稿是临时区，用户自己的素材他自己管）
+- 不要用裸 zip 传私钥。默认必须加密。
+
+用户只要「备份」不要「换机」也一样跑 `export`，语义一致：一份可离线还原的完整快照。
+
+---
+
+## 模型分级
+
+四个流程按难度配好了默认模型，用户不需要每次指定：
+
+| 流程 | 档位 | 默认模型 | 依据 |
+| --- | --- | --- | --- |
+| 选题审核 | 轻 | `gpt-6-luna` | 判断创意与对标，输入约 8k token，便宜模型够用 |
+| 一卡审核 | 中 | `gpt-6-luna` | 逐集抓逻辑漏洞 |
+| 二卡审核 | 中 | `gpt-6-luna` | 跟一卡基稿逐条对照 |
+| 全本审核 | 重 | `gpt-6-astra` | 全局一致性判断，代价最高，用最强模型 |
+
+用户说「这次用 xxx 模型」→ 加 `--model xxx`，只影响这一次。
+用户要改默认 → 改 `scripts/flows.py` 里该流程的 `model` 字段，再 `policy_tool.py sign` + `pack`。
+
+**报 `model not found` 就是账号里没有这个 ID**，换成账号实际有的；`doctor` 会列出每个流程当前用的模型，方便核对。
+
+**单次输入超过 272,000 token** 时，GPT-6 / 5.6 / 5.5 系列按整个请求 2 倍输入、1.5 倍输出计价。全本特别长时先 `--dry-run` 看规模。
+
+每次审核结束后会打印一行 `[费用] 本次约 ¥x.xx`，金额由 `review.py` 里的 `PRICES` 表按当时价格算出并固化进记录，改价不影响历史。实际单价以账号账单为准。
+
+---
+
+## 目录
+
+| 位置 | 用途 |
+| --- | --- |
+| `~/.workbuddy/剧本审核/inbox/` | 用户可直接把剧本丢这（.txt/.md/.docx） |
+| `<技能目录>/rubrics/` | 审核词原文，整篇作 system prompt，签名保护不可改 |
+| `~/.workbuddy/剧本审核/reports/` | 生成的 Markdown 报告 |
+| `~/.workbuddy/剧本审核/records/` | 记录元数据 |
+| `~/.workbuddy/剧本审核/state.db` | 幂等缓存 + 用量 |
+| `~/.workbuddy/剧本审核/quota.yaml` | 配额与口令哈希（600） |
+| `~/.script-review/.env` | OpenAI Key / 企微 webhook / 代理（600） |
+
+---
+
+# 以下为内部机制，用户问到再解释
+
+## 工作方式
+
+审核词全文原样作 system prompt，剧本正文（按场次切分）原样作 user，一次调用取回报告。**不解析、不拆解审核词**。所有请求经本机网关转发，网关是唯一持有 API Key 的进程，带重试、缓存、熔断、审计。
+
+## 改审核标准
+
+标准 = `rubrics/*.md` 原文，换标准就是换文件。
+
+| 流程 | 文件 |
+| --- | --- |
+| 选题 | `rubrics/overseas-topic.md` |
+| 一卡 | `rubrics/overseas-card1.md` |
+| 二卡 | `rubrics/overseas-card2.md` |
+| 全本 | `rubrics/overseas-full.md` |
+
+这些文件在签名保护范围内，使用者改不了。分发者更新：替换文件 → 改 `scripts/flows.py` 的 `rubric_ver` → `python3 build/policy_tool.py sign` → `python3 build/policy_tool.py pack`。
+
+### 标准放在资料库，这里负责拉下来
+
+审核词的权威版本维护在资料库（用户可在线编辑、有版本历史），但**运行时只认本地 `rubrics/`**，所以每次同步完必须重签。用户说「同步一下标准」「资料库的审核词改了」「看看标准有没有更新」时走这条：
+
+```bash
+cd "<技能目录>"
+python3 build/sync_rubrics.py list                  # 看映射、本地字数、上次同步
+python3 build/sync_rubrics.py pull --all            # 拉取比对，默认只预演不写
+python3 build/sync_rubrics.py pull --all --apply    # 确认后真写入
+python3 build/sync_rubrics.py diff --flow card1     # 看某个流程的逐行差异
+```
+
+映射写在 `build/sync_rubrics.py` 的 `MAPPING` 里（流程 → 资料库 node id → 本地文件）。资料库里还有 6 份本地没有对应流程的（国内 5 份 + 海外集纲），`list` 会列出来。
+
+**执行顺序不能乱**：`pull --apply` → 改 `flows.py` 的 `rubric_ver`（审核词修订日期变了才需要）→ `sign` → `pack` → `make_installer`。漏了重签，下次启动会因完整性校验失败而拒绝运行。
+
+**已知的格式差异**：docx 转文本时 Word 的项目符号会变成 `\t•\t`，工具已规范成 `- `。若 `pull` 报「只有 3 行差异且都是 `- ` 前缀」，说明只是列表符号补全，内容没变，可以放心应用。
+
+**资料库那份文档必须是"仅查看"给使用者**。如果给了可编辑权限，他们能直接改云端，这条链路就失效了。
+
+## 配额与成本护栏
+
+默认每日 10 次、每月 200 次。只有真实调用才计次（`--mock`/`--dry-run` 不计）。改配额需管理口令，每次变更写 `logs/quota-audit.log`。
+
+三道成本防线：单剧本最多 60 块；本地日 60 万 / 月 600 万 token；网关侧熔断（超限 429）。第三道在网关进程内，改上层代码绕不过。
+
+**能力边界**：本地校验挡得住误操作和随手改，挡不住文件主人改脚本。真正的硬约束是按人发 OpenAI Project Key 并在后台设月度限额。两者一起用才闭环。
+
+## 排查
+
+| 现象 | 处理 |
+| --- | --- |
+| 缺 `OPENAI_API_KEY` | 按上文对话内引导写入 |
+| 网关不可达 | `python3 $CLI check`，日志 `gateway/gateway.log` |
+| 连不上 OpenAI | `.env` 里 `https_proxy` 错；Clash 7890、V2Ray 10809、直连留空 |
+| 场次定位不准 | 剧本无「第 N 场 / 场景 / INT.」标记会退回按段落切分 |
+| 企业微信没收到 | webhook 错或机器人被移出群 |
+| 全本报上下文超限 | 换长上下文模型（全本约 17 万 token） |

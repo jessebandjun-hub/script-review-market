@@ -1,0 +1,24 @@
+# 编排层配置示例 —— 复制到 ~/.script-review/config.yaml 后按需修改
+
+# 工作区：剧本投放、报告输出、状态库都在这里
+workspace: ~/.script-review
+
+# 默认规则包 id（位于 workspace/rules/ 下）
+default_rule: content-compliance
+
+models:
+  # 兜底模型：流程没有单独指定 model 时用它
+  # 各流程的模型在 scripts/flows.py 里按难度分级设置（选题轻、二卡全本重）
+  default: gpt-6.1-sol
+
+gateway:
+  # 网关就跑在本机；如果编排层在其他机器，填那台机器的 IP
+  url: http://127.0.0.1:8081
+  # token: 用环境变量 SCRIPT_REVIEW_TOKEN 传入，不写在这里
+  timeout: 120
+  retries: 3
+
+wecom:
+  # 企业微信群机器人 webhook；不配置则只落报告不推送
+  # webhook: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx
+  at_all_on_blocker: true

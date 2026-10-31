@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""模型网关 —— 部署在唯一能访问 OpenAI 的机器上（本机）
+
+职责：
+  1. 唯一持有 OPENAI_API_KEY 的进程（编排层只持 bearer token）
+  2. 通过本机代理（Clash/V2Ray 等）转发请求到 api.openai.com
+  3. 限流重试 / JSON 校验 / 结果缓存 / 审计日志
+
+零依赖（仅 Python 标准库）。启动：
+    python3 server.py                       # 读同目录 gateway.yaml
+    OPENAI_API_KEY=sk-... python3 server.py # 或用环境变量
+
+访问（默认只监听本机，其他机器要用就改 listen 并设 token）：
+    curl http://127.0.0.1:8081/healthz
+"""
+
+import hashlib
+import json
+import os
+import sqlite3
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import date, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "scripts"))
+from yamlmini import load_yaml_file  # noqa: E402
+from envutil import load_dotenv  # noqa: E402
+import policy_guard  # noqa: E402
+
+load_dotenv()  # 密钥统一从 ~/.script-review/.env 读
+
+CONFIG_PATH = HERE / "gateway.yaml"
+AUDIT_LOG = HERE / "gateway-audit.jsonl"
+CACHE_DB = HERE / "gateway-cache.db"
+USAGE_FILE = HERE / "gateway-usage.json"
+MAX_CHUNK_CHARS = 20000
+# 整篇送审模式下正文可能很长（全本 8 万字以上），单独设上限
+MAX_PROMPT_CHARS = 600000
+
+VALID_SEVERITY = {"blocker", "major", "minor"}
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+def load_settings():
+    cfg = {}
+    if CONFIG_PATH.is_file():
+        cfg = load_yaml_file(CONFIG_PATH) or {}
+    cfg.setdefault("listen_host", "127.0.0.1")
+    cfg.setdefault("listen_port", 8081)
+    cfg.setdefault("openai_base_url", "https://api.openai.com/v1")
+    cfg.setdefault("model", "gpt-4.1")
+    cfg.setdefault("timeout", 120)
+    cfg.setdefault("retries", 3)
+    cfg.setdefault("max_output_tokens", 8000)
+    cfg.setdefault("prompt_cache_retention", "24h")
+    # 代理：配置优先，其次继承环境变量（https_proxy / HTTPS_PROXY）
+    proxy = cfg.get("proxy")
+    if proxy in (None, "", "system", "env"):
+        proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY") or ""
+        if proxy:
+            cfg["proxy"] = proxy
+    cfg.setdefault("proxy", "")
+    if cfg.get("proxy") and not str(cfg["proxy"]).startswith(("http://", "socks5://", "https://")):
+        cfg["proxy"] = f"http://{cfg['proxy']}"
+    cfg["_api_key"] = os.environ.get("OPENAI_API_KEY") or cfg.get("openai_api_key") or ""
+    cfg["_token"] = os.environ.get("SCRIPT_REVIEW_TOKEN") or cfg.get("token") or ""
+    # 中转/兼容接口：环境变量优先级最高，方便切换 base_url 而不用改签名内的配置
+    if os.environ.get("OPENAI_BASE_URL"):
+        cfg["openai_base_url"] = os.environ["OPENAI_BASE_URL"]
+    if os.environ.get("OPENAI_MODEL"):
+        cfg["model"] = os.environ["OPENAI_MODEL"]
+    return cfg
+
+
+SETTINGS = load_settings()
+_opener_lock = threading.Lock()
+_OPENER = None
+
+
+def get_opener():
+    """带代理的 opener；代理为空则直连。缓存一个实例供所有线程复用。"""
+    global _OPENER
+    with _opener_lock:
+        if _OPENER is None:
+            proxy = SETTINGS.get("proxy")
+            if proxy:
+                handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+                _OPENER = urllib.request.build_opener(handler)
+            else:
+                _OPENER = urllib.request.build_opener()
+        return _OPENER
+
+
+def audit(record):
+    record["ts"] = datetime.now().isoformat(timespec="seconds")
+    with open(AUDIT_LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+# ---------------------------------------------------------------- 成本熔断
+# 网关是唯一能碰到 OpenAI 的进程，所以限额也在这里再卡一道：
+# 就算上层 review.py 的配额检查被改掉，token 烧到上限这里照样拒绝转发。
+
+_LIMIT_CACHE = {"mtime": 0.0, "limits": {}}
+_usage_lock = threading.Lock()
+
+
+def current_guard_limits():
+    """从签名策略包读护栏阈值；包更新后自动重载（按 mtime 判断）。"""
+    bundle_path = HERE.parent / "policy" / "policy.bundle"
+    try:
+        mtime = bundle_path.stat().st_mtime
+    except OSError:
+        return {}
+    if mtime == _LIMIT_CACHE["mtime"]:
+        return _LIMIT_CACHE["limits"]
+    limits = {}
+    try:
+        state, bundle, _ = policy_guard.load_and_verify(HERE.parent)
+        if state == "ok":
+            limits = (bundle.get("policy") or {}).get("guard") or {}
+    except Exception:  # noqa: BLE001
+        limits = {}
+    _LIMIT_CACHE["mtime"] = mtime
+    _LIMIT_CACHE["limits"] = limits
+    return limits
+
+
+def usage_snapshot():
+    """读当日/当月累计 token，跨天跨月自动归零。"""
+    today, month = date.today().isoformat(), date.today().isoformat()[:7]
+    try:
+        d = json.loads(USAGE_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        d = {}
+    if d.get("day") != today:
+        d.update({"day": today, "day_tokens": 0})
+    if d.get("month") != month:
+        d.update({"month": month, "month_tokens": 0})
+    d.setdefault("day_tokens", 0)
+    d.setdefault("month_tokens", 0)
+    return d
+
+
+def usage_add(tokens):
+    if not tokens:
+        return
+    with _usage_lock:
+        d = usage_snapshot()
+        d["day_tokens"] += int(tokens)
+        d["month_tokens"] += int(tokens)
+        try:
+            USAGE_FILE.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+
+def over_budget():
+    """返回 (是否超限, 说明)。"""
+    limits = current_guard_limits()
+    day_cap = int(limits.get("daily_tokens") or 0)
+    mon_cap = int(limits.get("monthly_tokens") or 0)
+    if not day_cap and not mon_cap:
+        return False, ""
+    u = usage_snapshot()
+    if day_cap and u["day_tokens"] >= day_cap:
+        return True, f"今日 token 已用 {u['day_tokens']:,}/{day_cap:,}"
+    if mon_cap and u["month_tokens"] >= mon_cap:
+        return True, f"本月 token 已用 {u['month_tokens']:,}/{mon_cap:,}"
+    return False, ""
+
+
+_cache_lock = threading.Lock()
+
+
+def cache_key(payload):
+    if payload.get("mode") == "prompt":
+        raw = json.dumps([payload.get("model"), payload.get("system"), payload.get("user")],
+                         ensure_ascii=False)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    dims = payload.get("dimensions") or []
+    dim_sig = json.dumps(
+        [[d.get("key"), (d.get("prompt") or "").strip()] for d in dims],
+        ensure_ascii=False, sort_keys=True)
+    raw = json.dumps([
+        payload.get("model"), (payload.get("rulepack") or {}).get("id"),
+        (payload.get("rulepack") or {}).get("version"),
+        (payload.get("chunk") or {}).get("scene_no"),
+        (payload.get("chunk") or {}).get("text"), dim_sig,
+    ], ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def cache_prefix_key(payload):
+    """给「前缀相同」的请求打同一个 key，提升 OpenAI 侧提示词缓存命中率。
+
+    只由 model + 前缀标识决定，不含时间、正文、request_id。
+    前缀一变（换审核词、换模型）key 自动变，不会误命中旧缓存。
+    """
+    model = str(payload.get("model") or SETTINGS.get("model") or "")
+    if payload.get("mode") == "prompt":
+        tag = str(payload.get("flow") or "prompt")
+        sig = hashlib.sha256((payload.get("system") or "").encode("utf-8")).hexdigest()[:12]
+    else:
+        rp = payload.get("rulepack") or {}
+        tag = f"{rp.get('id') or 'rule'}-v{rp.get('version') or '0'}"
+        sig = ""
+    return f"sr|{model}|{tag}|{sig}"[:64]
+
+
+def cache_get(key):
+    with _cache_lock, sqlite3.connect(CACHE_DB) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS cache(k TEXT PRIMARY KEY, v TEXT, ts TEXT)")
+        row = conn.execute("SELECT v FROM cache WHERE k=?", (key,)).fetchone()
+    if row:
+        try:
+            return json.loads(row[0]), True
+        except json.JSONDecodeError:
+            return None, False
+    return None, False
+
+
+def cache_put(key, value):
+    with _cache_lock, sqlite3.connect(CACHE_DB) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS cache(k TEXT PRIMARY KEY, v TEXT, ts TEXT)")
+        conn.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)",
+                     (key, json.dumps(value, ensure_ascii=False),
+                      datetime.now().isoformat(timespec="seconds")))
+
+
+def build_messages(payload):
+    if payload.get("mode") == "prompt":
+        # 审核词原文当 system，材料当 user，不做任何拆解
+        return [
+            {"role": "system", "content": payload.get("system") or ""},
+            {"role": "user", "content": payload.get("user") or ""},
+        ]
+    dims = payload.get("dimensions") or []
+    chunk = payload.get("chunk") or {}
+    dim_text = "\n".join(
+        f"- 维度「{d.get('key')}」（权重 {d.get('weight', 1)}）：{(d.get('prompt') or '').strip()}"
+        for d in dims) or "- 维度「通用」：检查明显的内容问题。"
+
+    system = (
+        "你是专业剧本审核员。逐条对照审核维度检查给定场次，"
+        "只输出 JSON，结构为：\n"
+        '{"issues": [{"dim": "维度名", "severity": "blocker|major|minor", '
+        '"quote": "问题原文（逐字摘录，30字内）", "advice": "具体修改建议"}]}\n'
+        "要求：quote 必须是剧本原文的逐字摘录；没有问题就返回 {\"issues\": []}；"
+        "不要为了凑数而报告存疑的问题；severity 判定：blocker=上线即事故，"
+        "major=需修改后复审，minor=建议优化。"
+    )
+    user = (
+        f"审核任务 request_id={payload.get('request_id', '-')}\n"
+        f"规则包：{(payload.get('rulepack') or {}).get('id', '-')} "
+        f"v{(payload.get('rulepack') or {}).get('version', '-')}\n\n"
+        f"【审核维度】\n{dim_text}\n\n"
+        f"【场次】第 {chunk.get('scene_no', '?')} 场「{chunk.get('title', '')}」"
+        f"（第 {chunk.get('part', 1)}/{chunk.get('parts', 1)} 部分）"
+        f"角色：{'、'.join(chunk.get('roles') or []) or '未识别'}\n\n"
+        f"【剧本正文】\n{chunk.get('text', '')}"
+    )
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+
+
+def call_openai(payload):
+    """调用 Chat Completions，含 3 次退避重试。
+
+    mode=prompt：返回 (报告文本, usage)
+    其他：返回 (issues, usage)
+    """
+    key = SETTINGS["_api_key"]
+    if not key:
+        raise RuntimeError("OPENAI_API_KEY 未设置（环境变量或 gateway.yaml）")
+
+    is_prompt = payload.get("mode") == "prompt"
+    req_body = {
+        "model": payload.get("model") or SETTINGS["model"],
+        "messages": build_messages(payload),
+        "temperature": 0.2,
+    }
+    if is_prompt:
+        # 报告较长，留足输出空间
+        req_body["max_tokens"] = int(SETTINGS.get("max_output_tokens", 8000))
+    else:
+        req_body["response_format"] = {"type": "json_object"}
+
+    # 提示词缓存：稳定 key 让同前缀请求尽量路由到同一台机器；retention 决定缓存能放多久
+    req_body["prompt_cache_key"] = cache_prefix_key(payload)
+    _ret = str(SETTINGS.get("prompt_cache_retention") or "").strip().lower()
+    if _ret and _ret not in ("off", "none", "false"):
+        req_body["prompt_cache_retention"] = _ret
+
+    url = SETTINGS["openai_base_url"].rstrip("/") + "/chat/completions"
+
+    def _new_req():
+        body = json.dumps(req_body, ensure_ascii=False).encode("utf-8")
+        return urllib.request.Request(url, data=body, method="POST", headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+        })
+
+    req = _new_req()
+    degraded = False
+
+    retries = int(SETTINGS.get("retries", 3))
+    last = None
+    for attempt in range(retries):
+        started = time.time()
+        try:
+            with get_opener().open(req, timeout=float(SETTINGS.get("timeout", 120))) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            content = data["choices"][0]["message"]["content"]
+            usage = data.get("usage", {})
+            # 缓存命中量：prompt_tokens_details.cached_tokens，用于算真实命中率
+            _d = usage.get("prompt_tokens_details") or {}
+            cached_n = int(_d.get("cached_tokens") or 0)
+            prompt_n = int(usage.get("prompt_tokens") or 0)
+            usage["cached_tokens"] = cached_n
+            usage["prompt_tokens"] = prompt_n
+            if is_prompt:
+                audit({"event": "prompt.ok", "request_id": payload.get("request_id"),
+                       "flow": payload.get("flow"), "model": payload.get("model"),
+                       "chars": len(content or ""),
+                       "tokens": usage.get("total_tokens"),
+                       "prompt_tokens": prompt_n, "cached_tokens": cached_n,
+                       "cache_key": req_body.get("prompt_cache_key"),
+                       "seconds": round(time.time() - started, 1)})
+                return content or "", usage
+            parsed = json.loads(content)
+            issues = normalize_issues(parsed.get("issues"), payload)
+            audit({"event": "openai.ok", "request_id": payload.get("request_id"),
+                   "scene": (payload.get("chunk") or {}).get("scene_no"),
+                   "model": payload.get("model"), "issues": len(issues),
+                   "tokens": usage.get("total_tokens"),
+                   "seconds": round(time.time() - started, 1)})
+            return issues, usage
+        except urllib.error.HTTPError as e:
+            last = e
+            detail = e.read().decode("utf-8", "ignore")[:300]
+            audit({"event": "openai.http_error", "status": e.code, "detail": detail,
+                   "attempt": attempt + 1})
+            # 兼容不认 prompt_cache_* 的中转网关：剥掉这两个字段再试一次
+            if e.code == 400 and "prompt_cache" in detail and not degraded:
+                dropped = [f for f in ("prompt_cache_retention", "prompt_cache_key") if f in req_body]
+                for f in dropped:
+                    req_body.pop(f, None)
+                if dropped:
+                    degraded = True
+                    retries += 1
+                    req = _new_req()
+                    audit({"event": "openai.cache_param_unsupported", "dropped": dropped})
+                    continue
+            if e.code in RETRY_STATUS and attempt < retries - 1:
+                time.sleep(2 ** attempt)
+                continue
+            raise RuntimeError(f"OpenAI 返回 {e.code}: {detail}") from e
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError) as e:
+            last = e
+            audit({"event": "openai.error", "error": str(e), "attempt": attempt + 1})
+            if attempt < retries - 1:
+                time.sleep(2 ** attempt)
+                continue
+            raise RuntimeError(f"OpenAI 调用失败: {e}") from e
+    raise RuntimeError(f"OpenAI 调用失败: {last}")
+
+
+def normalize_issues(issues, payload):
+    dims = {d.get("key") for d in (payload.get("dimensions") or [])}
+    out = []
+    for it in issues or []:
+        if not isinstance(it, dict):
+            continue
+        sev = str(it.get("severity", "minor")).lower()
+        if sev not in VALID_SEVERITY:
+            sev = "minor"
+        dim = str(it.get("dim", "")).strip()
+        if dims and dim not in dims:
+            dim = next(iter(dims))
+        out.append({
+            "dim": dim, "severity": sev,
+            "quote": str(it.get("quote", ""))[:80],
+            "advice": str(it.get("advice", "")).strip(),
+        })
+    return out
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ScriptReviewGateway/1.0"
+
+    def log_message(self, fmt, *args):  # 静默默认访问日志，走审计文件
+        pass
+
+    def _json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authed(self):
+        expected = SETTINGS["_token"]
+        if not expected:
+            return True
+        got = self.headers.get("Authorization", "")
+        return got == f"Bearer {expected}"
+
+    def do_GET(self):
+        if self.path == "/healthz":
+            return self._json(200, {
+                "status": "ok",
+                "api_key": bool(SETTINGS["_api_key"]),
+                "proxy": SETTINGS.get("proxy") or "(direct)",
+                "model": SETTINGS["model"],
+                "cache": CACHE_DB.exists(),
+                "guard": current_guard_limits(),
+                "usage": usage_snapshot(),
+            })
+        return self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        if self.path != "/v1/review":
+            return self._json(404, {"error": "not found"})
+        if not self._authed():
+            return self._json(401, {"error": "unauthorized"})
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, json.JSONDecodeError) as e:
+            return self._json(400, {"error": f"bad request: {e}"})
+        is_prompt = payload.get("mode") == "prompt"
+
+        if is_prompt:
+            if not (payload.get("system") or "").strip():
+                return self._json(400, {"error": "system（审核词）不能为空"})
+            if not (payload.get("user") or "").strip():
+                return self._json(400, {"error": "user（待审材料）不能为空"})
+            text = payload.get("user") or ""
+        else:
+            if not (payload.get("chunk") or {}).get("text"):
+                return self._json(400, {"error": "chunk.text is required"})
+            text = (payload.get("chunk") or {}).get("text") or ""
+
+        cap = MAX_PROMPT_CHARS if is_prompt else MAX_CHUNK_CHARS
+        if len(text) > cap:
+            audit({"event": "guard.too_large", "chars": len(text), "cap": cap})
+            return self._json(400, {
+                "error": f"正文 {len(text):,} 字符，超过硬上限 {cap:,}，拒绝处理"})
+
+        key = cache_key(payload)
+        cached, hit = cache_get(key)
+        if hit:
+            audit({"event": "cache.hit", "request_id": payload.get("request_id"), "key": key[:12]})
+            return self._json(200, {"request_id": payload.get("request_id"), "cached": True,
+                                    "text": cached.get("text"), "issues": cached.get("issues"),
+                                    "usage": cached.get("usage", {})})
+
+        # 缓存未命中 = 真的要花钱，此时才过熔断闸
+        blocked, why = over_budget()
+        if blocked:
+            audit({"event": "guard.budget_blocked", "reason": why,
+                   "request_id": payload.get("request_id")})
+            return self._json(429, {"error": f"网关熔断：{why}。已停止转发到 OpenAI，请联系分发者提额。"})
+
+        try:
+            result, usage = call_openai(payload)
+        except RuntimeError as e:
+            audit({"event": "review.failed", "request_id": payload.get("request_id"),
+                   "error": str(e)})
+            return self._json(502, {"error": str(e)})
+
+        usage_add(usage.get("total_tokens") or 0)
+        if is_prompt:
+            cache_put(key, {"text": result, "usage": usage})
+            return self._json(200, {"request_id": payload.get("request_id"), "cached": False,
+                                    "text": result, "usage": usage})
+        cache_put(key, {"issues": result, "usage": usage})
+        return self._json(200, {"request_id": payload.get("request_id"),
+                                "cached": False, "issues": result, "usage": usage})
+
+
+def main():
+    host, port = SETTINGS["listen_host"], int(SETTINGS["listen_port"])
+    print(f"网关启动: http://{host}:{port}  (代理: {SETTINGS.get('proxy') or '直连'})")
+    print(f"  API Key: {'已配置' if SETTINGS['_api_key'] else '未配置（设置 OPENAI_API_KEY 后重启）'}")
+    print(f"  鉴权 token: {'已启用' if SETTINGS['_token'] else '未启用（仅限本机使用）'}")
+    print(f"  审计日志: {AUDIT_LOG}")
+    ThreadingHTTPServer((host, port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
