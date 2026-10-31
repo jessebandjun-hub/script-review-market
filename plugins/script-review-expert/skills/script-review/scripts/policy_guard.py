@@ -149,6 +149,7 @@ RECORDS_TARGET = {
         "file": {"name": "剧本文件", "type": "text"},
         "fingerprint": {"name": "文件指纹", "type": "text"},
         "flow": {"name": "流程", "type": "select"},
+        "series": {"name": "标准", "type": "text"},
         "rule": {"name": "规则包", "type": "text"},
         "rule_ver": {"name": "规则版本", "type": "text"},
         "model": {"name": "模型", "type": "text"},

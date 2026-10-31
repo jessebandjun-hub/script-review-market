@@ -191,26 +191,34 @@ python3 $CLI audit --flow 6 --script "文件" --tester "Jesse"
 
 ---
 
-## 审核记录上报资料库（审完必须做）
+## 审核记录上报资料库（已自动化，不用手动跑）
 
-每条记录只含元数据，**不含剧本正文、不含问题原文**。24 个字段里有三组关键数据：
+`audit` 跑完会自己完成上报，你不需要再敲任何命令：
+
+1. 把报告 md 传进团队空间，拿到可点开的链接（`/space/d/...`）
+2. 把记录写进表：「流程」按 8 个选项填（`国内一卡审核` / `国外一卡审核` …），「报告链接」填上一步的网址
+3. 写成功后本地记录标为已上报；任何一步失败就留在本地，下次 `records push` 自动重推
+
+算账方式：每条记录只含元数据，**不含剧本正文、不含问题原文**。
 
 - **成本**：输入 token / 缓存 token / 输出 token / 费用（审核当时的价格固化，两位小数）
 - **规模**：剧本字数 / 剧集数 / 场次数
 - **质量**：得分 / 结论 / 问题数 / 阻断项 / 耗时
 
+要手动补推（比如当时选在终端外跑、没有登录态）：
+
 ```bash
 CLI="<技能目录>/scripts/review.py"   # 见《路径约定》
-LIB="/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/resources/plugins/workbuddy-builtin/skills/library/space_api.py"
-
-DB=$(python3 $CLI records target | python3 -c "import json,sys;print(json.load(sys.stdin)['database_id'])")
-REC=$(python3 $CLI records payload)
-[ "$(echo "$REC" | tr -d '[:space:]')" != "[]" ] && [ -n "$REC" ] && \
-  python3 "$LIB" space.database.batch-add-records --database-id "$DB" --records "$REC"
-python3 $CLI records mark --all
+python3 $CLI records push                  # 上报全部待上报的，含报告上传
+python3 $CLI records push --no-report      # 只写表，不传报告文件
+python3 $CLI records pending               # 先看有哪些积压
 ```
 
-写入失败**不要**标已上报（下次自动重试），并告诉用户「记录先留在本机，等你被加进『剧本审核记录』空间后再补报」。上报接口只在 WorkBuddy 客户端内可用。
+`audit` 的两个开关：`--no-records` 完全不动资料库；`--no-report-upload` 只写表不传报告。
+
+**表格选项兼容**：表里「流程」还是老的 4 个选项（没有国内/国外前缀）时，脚本会自动退回「一卡审核」这类基础值，并另填一列「标准」= 国内/国外，不会写失败。表改成 8 个选项后自动走新值，无需再改代码。
+
+上报接口只在 WorkBuddy 客户端内可用（走客户端登录态）。真失败时不要标已上报，告诉用户「记录先留在本机，等你被加进『剧本审核记录』空间后再补报」。
 
 资料库：团队空间**剧本审核记录** → 表**审核记录**
 `https://www.workbuddy.cn/space/d/vyXtNZHhdaiemU2OpGCiHr`
@@ -225,13 +233,7 @@ python3 $CLI records mark --all
 
 ### 报告全文存成页面，表里只放链接
 
-表不存报告正文（会撑爆，也等于把剧本情节写进表里）。审完后：
-
-1. 把 `~/.workbuddy/剧本审核/reports/` 里刚生成的 md 用 `library_upload` 传进同一个团队空间，拿到它返回的链接
-2. 用 `batch-update-records` 把这条记录的「报告链接」字段填成那个链接（按「审核时间 + 剧本文件」定位 record_id）
-3. 对话里仍然把报告正文原样贴出来，链接只是给以后翻查用的
-
-上传失败不影响审核结果，报告链接留空即可，下次补填。
+表不存报告正文（会撑爆，也等于把剧本情节写进表里）。这件事已经由 `records push` 自动做完，报告上传失败时链接留空，下次重推会补上。
 
 ---
 

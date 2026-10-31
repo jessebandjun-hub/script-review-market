@@ -22,6 +22,7 @@ models 字段 = 其它供应商（中转）上的模型 ID 映射，键为供应
 FLOWS = {
     "topic": {
         "name": "选题审核",
+        "db_label": "国外选题审核",
         "alias": ["选题审核", "选题申报审核", "选题", "海外选题"],
         "rubric": "overseas-topic.md",
         "rubric_ver": "2026-10-30",
@@ -37,6 +38,7 @@ FLOWS = {
     },
     "card1": {
         "name": "一卡审核",
+        "db_label": "国外一卡审核",
         "alias": ["一卡审核", "一卡", "海外一卡"],
         "rubric": "overseas-card1.md",
         "rubric_ver": "2026-10-29",
@@ -51,6 +53,7 @@ FLOWS = {
     },
     "card2": {
         "name": "二卡审核",
+        "db_label": "国外二卡审核",
         "alias": ["二卡审核", "二卡", "海外二卡"],
         "rubric": "overseas-card2.md",
         "rubric_ver": "2026-10-27",
@@ -65,6 +68,7 @@ FLOWS = {
     },
     "full": {
         "name": "全本审核",
+        "db_label": "国外全本审核",
         "alias": ["全本审核", "完本审核", "全本", "完本", "海外全本"],
         "rubric": "overseas-full.md",
         "rubric_ver": "2026-10-27",
@@ -84,6 +88,7 @@ FLOWS = {
     # 一卡/二卡/完本都是 80 分及格线 + 硬性过稿条件。
     "topic_cn": {
         "name": "国内选题审核",
+        "db_label": "国内选题审核",
         "alias": ["国内选题审核", "国内选题", "内销选题", "国内选题申报"],
         "rubric": "domestic-topic.md",
         "rubric_ver": "2026-10-31",
@@ -99,6 +104,7 @@ FLOWS = {
     },
     "card1_cn": {
         "name": "国内一卡审核",
+        "db_label": "国内一卡审核",
         "alias": ["国内一卡审核", "国内一卡", "内销一卡"],
         "rubric": "domestic-card1.md",
         "rubric_ver": "2026-10-27",
@@ -113,6 +119,7 @@ FLOWS = {
     },
     "card2_cn": {
         "name": "国内二卡审核",
+        "db_label": "国内二卡审核",
         "alias": ["国内二卡审核", "国内二卡", "内销二卡"],
         "rubric": "domestic-card2.md",
         "rubric_ver": "2026-10-27",
@@ -127,6 +134,7 @@ FLOWS = {
     },
     "full_cn": {
         "name": "国内全本审核",
+        "db_label": "国内全本审核",
         "alias": ["国内全本审核", "国内完本审核", "国内全本", "国内完本", "内销全本"],
         "rubric": "domestic-full.md",
         "rubric_ver": "2026-10-27",
@@ -196,3 +204,40 @@ def list_all():
 def numbered():
     """菜单顺序：(编号, key, flow)，编号从 1 开始，与 resolve 的数字解析一致。"""
     return [(i + 1, k, f) for i, (k, f) in enumerate(FLOWS.items())]
+
+
+def by_name(name):
+    """按流程显示名（记录里存的就是它）反查流程，找不到返回 None。"""
+    text = str(name or "").strip()
+    for f in FLOWS.values():
+        if f["name"] == text:
+            return f
+    return None
+
+
+def is_domestic(flow):
+    """国内流程判断：看 key 后缀或名字前缀都行。"""
+    if not isinstance(flow, dict):
+        return False
+    return str(flow.get("name", "")).startswith("国内")
+
+
+def db_label(flow, default=""):
+    """写进资料库「流程」字段的值。库里是 8 个选项时用它。"""
+    if isinstance(flow, dict):
+        return str(flow.get("db_label") or flow.get("name") or default)
+    return default
+
+
+def db_base(flow):
+    """资料库「流程」还是老 4 个选项时的退路：剥掉国内/国外前缀。"""
+    label = db_label(flow)
+    for p in ("国内", "国外"):
+        if label.startswith(p):
+            return label[len(p):]
+    return label
+
+
+def series(flow):
+    """国内 / 国外，用来填资料库「标准」列。"""
+    return "国内" if is_domestic(flow) else "国外"

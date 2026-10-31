@@ -414,6 +414,174 @@ def _row_of(rec, fmap):
     return row
 
 
+# ---------------- 资料库上报（写表 + 传报告） ----------------
+# 目标空间/表格由签名策略包下发的 records/settings.json 决定，使用者不用配。
+# 认证走 WorkBuddy 自带的 library 技能脚本，所以必须在 WorkBuddy 会话里运行。
+
+def find_space_api():
+    """定位客户端自带的 space_api.py。跨版本、跨平台都尽量找到。"""
+    env = os.environ.get("SCRIPT_REVIEW_SPACE_API", "").strip()
+    if env and Path(env).is_file():
+        return env
+    home = Path.home()
+    rel = Path("resources/app.asar.unpacked/resources/plugins/workbuddy-builtin"
+               "/skills/library/space_api.py")
+    cands = [
+        Path("/Applications/WorkBuddy.app/Contents") / rel,
+        home / "Applications/WorkBuddy.app/Contents" / rel,
+    ]
+    for base in (os.environ.get("LOCALAPPDATA"), os.environ.get("PROGRAMFILES"),
+                 os.environ.get("PROGRAMFILES(X86)")):
+        if base:
+            cands.append(Path(base) / "Programs/WorkBuddy" / rel)
+            cands.append(Path(base) / "WorkBuddy" / rel)
+    for c in cands:
+        if c.is_file():
+            return str(c)
+    for root in ("/Applications", str(home / "Applications")):
+        p = Path(root)
+        if not p.is_dir():
+            continue
+        for hit in p.glob("WorkBuddy*.app/Contents" / rel):
+            return str(hit)
+    return ""
+
+
+def space_call(api_name, body, timeout=90):
+    """调一个 space agent API，返回 data。失败抛 RuntimeError。"""
+    api = find_space_api()
+    if not api:
+        raise RuntimeError("找不到 space_api.py，无法上报资料库")
+    try:
+        proc = subprocess.run(
+            [sys.executable, api, api_name, "--stdin"],
+            input=json.dumps(body, ensure_ascii=False),
+            capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"{api_name} 超时")
+    raw = (proc.stdout or proc.stderr or "").strip()
+    if not raw:
+        raise RuntimeError(f"{api_name} 无输出")
+    try:
+        env = json.loads(raw)
+    except json.JSONDecodeError:
+        raise RuntimeError(f"{api_name} 返回无法解析：{raw[:160]}")
+    if env.get("error"):
+        raise RuntimeError(str(env["error"]))
+    return env.get("data") or {}
+
+
+def upload_report(space_id, path, title=""):
+    """把报告文件传进空间，返回可点开的网址。失败抛 RuntimeError。"""
+    p = Path(path)
+    if not p.is_file():
+        return ""
+    data = p.read_bytes()
+    cred = space_call("space.importer.get-upload-credential",
+                      {"fileName": p.name, "fileSize": len(data),
+                       "parentId": space_id})
+    url = (cred.get("uploadUrl") or "").strip()
+    cos_key = (cred.get("cosKey") or "").strip()
+    if not url or not cos_key:
+        raise RuntimeError("上传凭证缺少 uploadUrl / cosKey")
+    req = urllib.request.Request(url, data=data, method="PUT")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            if getattr(resp, "status", 200) not in (200, 201):
+                raise RuntimeError(f"上传失败 HTTP {resp.status}")
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"上传报告失败：{e}")
+    info = space_call("space.importer.import-local-file",
+                      {"spaceId": space_id, "cosKey": cos_key,
+                       "fileName": p.name, "title": title or p.stem})
+    return (info.get("url") or "").strip()
+
+
+def _blank_row(row, fields):
+    return {k: v for k, v in row.items() if v}
+
+
+def push_record(cfg, rec, fmap, st, want_report=True):
+    """上报一条记录：传报告 -> 写表。成功返回 (True, 说明)，失败返回 (False, 原因)。"""
+    space_id = st.get("space_id", "")
+    db_id = st.get("database_id", "")
+    if not space_id or not db_id:
+        return False, "策略包没下发上报目标（缺 space_id / database_id）"
+    flow = flows_mod.by_name(rec.get("flow")) or {}
+
+    if want_report and not rec.get("report_url") and rec.get("report_path"):
+        try:
+            url = upload_report(space_id, rec["report_path"],
+                                title=Path(rec["report_path"]).stem)
+            if url:
+                rec["report_url"] = url
+        except RuntimeError as e:
+            say(f"[资料库] 报告上传失败，先继续写表：{e}")
+
+    row = _row_of(rec, fmap)
+    row = _blank_row(row, fmap)
+    flow_field = (fmap.get("flow") or {}).get("name")
+    if flow_field and flow:
+        row[flow_field] = {"select": flows_mod.db_label(flow)}
+
+    def _add(r):
+        # 注意：批量写表即使单条被拒，HTTP 也是 200，拒绝原因藏在 results[].success 里
+        out = space_call("space.database.batch-add-records",
+                         {"databaseId": db_id, "records": [r]})
+        for item in out.get("results") or []:
+            if not item.get("success"):
+                raise RuntimeError(str(item.get("error") or "写入被拒"))
+        return out
+
+    try:
+        _add(row)
+    except RuntimeError as e:
+        msg = str(e)
+        # 库里还是老的 4 个选项：退回基础四值，国内另填「标准」列
+        if flow_field and ("流程" in msg or "invalid fields" in msg):
+            row[flow_field] = {"select": flows_mod.db_base(flow)}
+            if (fmap.get("series") or {}).get("name"):
+                row[fmap["series"]["name"]] = {"text": flows_mod.series(flow)}
+            else:
+                row["标准"] = {"text": flows_mod.series(flow)}
+            try:
+                _add(row)
+            except RuntimeError as e2:
+                return False, f"写表被拒：{e2}"
+        else:
+            return False, f"写表被拒：{msg}"
+    return True, rec.get("report_url") or ""
+
+
+def push_pending(cfg, ids=None, want_report=True):
+    """上报待上报记录，返回 (成功条数, 失败条数, 明细)。"""
+    st = record_settings(cfg)
+    fmap = st.get("fields") or {}
+    recs = _load_records(cfg)
+    todo = [r for r in recs if not r.get("synced") and r.get("mode") == "live"]
+    if ids:
+        keep = set(ids)
+        todo = [r for r in todo if r.get("id") in keep]
+    ok = bad = 0
+    detail = []
+    for r in todo:
+        good, note = push_record(cfg, r, fmap, st, want_report=want_report)
+        if good:
+            ok += 1
+            f = cfg["_workspace"] / "records" / r.get("_file", "")
+            r.pop("_file", None)
+            r["synced"] = True
+            r["synced_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            if f.is_file():
+                f.write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
+            detail.append(f"✅ {r.get('file')} {r.get('score')} 分"
+                          + (f"，报告 {r.get('report_url')}" if r.get("report_url") else ""))
+        else:
+            bad += 1
+            detail.append(f"❌ {r.get('file')}：{note}")
+    return ok, bad, detail
+
+
 def cmd_records(args):
     cfg = load_config(args.config, args.workspace)
     recs = _load_records(cfg)
@@ -465,6 +633,18 @@ def cmd_records(args):
                 out.append(row)
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return 0
+
+    if args.action == "push":
+        ids = set(args.ids or [])
+        ok, bad, detail = push_pending(cfg, ids=ids or None,
+                                       want_report=not getattr(args, "no_report", False))
+        for line in detail:
+            say(line)
+        if ok == 0 and bad == 0:
+            say("没有待上报的记录")
+        else:
+            say(f"上报完成：成功 {ok} 条，失败 {bad} 条")
+        return 0 if bad == 0 else 1
 
     if args.action == "mark":
         ids = set(args.ids or [])
@@ -1512,6 +1692,15 @@ def cmd_audit(args):
         say(f"[费用] 本次约 ¥{rec['cost_cny']:.2f}"
             f"（输入 {prompt_n:,} / 输出 {out_n:,} tok{hit}）")
     say(f"[记录] {rec['id']}")
+    if not args.mock and not getattr(args, "no_records", False):
+        try:
+            ok_p, bad_p, detail = push_pending(
+                cfg, ids=[rec["id"]],
+                want_report=not getattr(args, "no_report_upload", False))
+            for line in detail:
+                say(f"[资料库] {line}")
+        except Exception as e:  # 上报失败不影响审核结果，记录留本地等下次重推
+            say(f"[资料库] 自动上报未完成（记录已留本地，可稍后 records push 重推）：{e}")
     say(f"[完成] 耗时 {time.time() - t0:.1f}s")
     return 0
 
@@ -1928,6 +2117,8 @@ def main():
     p.add_argument("--dry-run", action="store_true", help="只组装提示词并显示规模，不调用")
     p.add_argument("--no-push", action="store_true", help="不推企业微信")
     p.add_argument("--tester", help="测试人姓名，写进推送与记录（默认取系统用户名）")
+    p.add_argument("--no-records", action="store_true", help="不写资料库（记录只留本地）")
+    p.add_argument("--no-report-upload", action="store_true", help="资料库只写表，不上传报告文件")
     p.add_argument("--save-prompt", action="store_true", help="把完整提示词另存一份备查")
     p.add_argument("--config")
     p.add_argument("--workspace")
@@ -1956,11 +2147,12 @@ def main():
     p.add_argument("--keep", action="store_true", help="审完不移动源文件")
     p.add_argument("--force", action="store_true", help="忽略幂等缓存，强制重跑")
 
-    p = sub.add_parser("records", help="审核记录：查看 / 待上报 / 标记已上报")
-    p.add_argument("action", choices=["list", "pending", "payload", "target", "mark"])
+    p = sub.add_parser("records", help="审核记录：查看 / 上报 / 标记已上报")
+    p.add_argument("action", choices=["list", "pending", "payload", "target", "push", "mark"])
     p.add_argument("--json", action="store_true", help="以 JSON 输出（供自动上报使用）")
-    p.add_argument("--ids", nargs="*", help="mark 时指定记录 id")
+    p.add_argument("--ids", nargs="*", help="push/mark 时指定记录 id")
     p.add_argument("--all", action="store_true", help="mark 时标记全部待上报记录")
+    p.add_argument("--no-report", action="store_true", help="push 时只写表，不上传报告文件")
     p.add_argument("--config")
     p.add_argument("--workspace")
 
