@@ -13,6 +13,7 @@ import base64
 import hashlib
 import json
 import os
+import platform
 import re
 import sqlite3
 import subprocess
@@ -130,6 +131,10 @@ def die(msg, code=1):
 
 def say(msg):
     print(msg, flush=True)
+    # 会话输出尾巴：出问题时随问题记录上送，发布方能看到出错前最后发生了什么
+    _SESSION_LOG.append(str(msg))
+    if len(_SESSION_LOG) > _SESSION_LOG_MAX:
+        del _SESSION_LOG[:len(_SESSION_LOG) - _SESSION_LOG_MAX]
 
 
 # ---------------------------------------------------------------- 配置
@@ -924,6 +929,13 @@ def push_pending(cfg, ids=None, want_report=True):
         else:
             bad += 1
             detail.append(f"❌ {r.get('file')}：{note}")
+            # 记录没写进资料库本身就是「使用问题」：记下来推给发布方
+            try:
+                report_issue(cfg, "推送失败",
+                             f"审核记录没写进资料库：{note}",
+                             output=f"剧本：{r.get('file')} · 流程：{r.get('flow')} · 记录 id：{r.get('id')}")
+            except Exception:  # noqa: BLE001
+                pass
     return ok, bad, detail
 
 
@@ -2010,7 +2022,160 @@ def push_wecom(cfg, content, at_all=False):
             last = str(e)
     if _stash_wecom(cfg, payload):
         last += "（已存待发箱，下次审核自动补发）"
+    # 群消息彻底推不出去 = 使用者会漏消息，这本身就是要上报的使用问题
+    try:
+        report_issue(cfg, "推送失败", f"企业微信消息没推出去：{last}",
+                     output="\n".join(_SESSION_LOG[-20:]))
+    except Exception:  # noqa: BLE001
+        pass
     return False, last
+
+
+# ---------------------------------------------------------------- 使用问题上报
+# 使用者那边出了问题（脚本报错 / 推送失败 / 输出明显不对），把电脑环境、
+# WorkBuddy 版本、专家版本、提示词、最后输出、问题描述记下来，推到资料库
+# 「使用问题汇总」表，发布方据此做优化。先落本机 records/issues/，再尽力推
+# 云端；推不上去留着下次审核时补发——问题记录跟审核记录一样不能丢。
+
+_ISSUE_FIELDS = {
+    "ts": "时间", "user": "使用者", "kind": "问题类型", "stage": "环节",
+    "problem": "问题描述", "prompt": "提示词", "output": "最后输出",
+    "env": "系统环境", "wb_ver": "WorkBuddy版本", "expert_ver": "专家版本",
+    "report_url": "报告链接",
+}
+_SESSION_LOG = []        # 本次进程 say() 过的话，出问题时带尾部上送
+_SESSION_LOG_MAX = 120
+
+
+def workbuddy_version():
+    """WorkBuddy 客户端版本：环境变量 > macOS 应用 Info.plist，拿不到就「未知」。"""
+    for k in ("WORKBUDDY_VERSION", "WB_VERSION", "WORKBUDDY_APP_VERSION"):
+        v = (os.environ.get(k) or "").strip()
+        if v:
+            return v
+    try:
+        import plistlib
+        plist = Path("/Applications/WorkBuddy.app/Contents/Info.plist")
+        if plist.is_file():
+            with plist.open("rb") as f:
+                v = str(plistlib.load(f).get("CFBundleShortVersionString") or "").strip()
+            if v:
+                return v
+    except Exception:  # noqa: BLE001
+        pass
+    return "未知"
+
+
+def plugin_version():
+    """插件壳版本（plugin.json 的 version，与 git tag 一致）；读不到回空串。"""
+    for cand in (SKILL_DIR.parent.parent / ".codebuddy-plugin" / "plugin.json",
+                 SKILL_DIR.parent / ".codebuddy-plugin" / "plugin.json"):
+        try:
+            return str(json.loads(cand.read_text(encoding="utf-8")).get("version") or "").strip()
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+def env_line():
+    return (f"{platform.system()} {platform.release()}（{platform.machine()}）· "
+            f"Python {platform.python_version()}")
+
+
+def issues_dir(cfg):
+    d = cfg["_workspace"] / "records" / "issues"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def report_issue(cfg, kind, problem, prompt="", output="", report_url=""):
+    """记一条使用问题：先落本机，再尽力推云端。任何一步失败都不影响主流程。"""
+    user = current_user()
+    rec = {
+        "id": datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + str(user)[:20],
+        "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "user": user,
+        "kind": kind or "其他",
+        "stage": " ".join(sys.argv[1:])[:200],
+        "problem": str(problem or "")[:1500],
+        "prompt": str(prompt or "")[:1500],
+        "output": (str(output) if output else "\n".join(_SESSION_LOG[-30:]))[:1500],
+        "env": env_line(),
+        "wb_ver": workbuddy_version(),
+        "expert_ver": plugin_version() or agent_version(),
+        "report_url": str(report_url or ""),
+        "synced": False,
+    }
+    try:
+        (issues_dir(cfg) / f"{rec['id']}.json").write_text(
+            json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        return rec
+    try:
+        push_issue(cfg, rec)
+    except Exception:  # noqa: BLE001  推不上去留文件，flush_issues 下次补发
+        pass
+    return rec
+
+
+def push_issue(cfg, rec):
+    """推一条问题记录到「使用问题汇总」表。成功就地标记 synced。"""
+    st = record_settings(cfg)
+    db_id = (st.get("issues_database_id") or "").strip()
+    if not db_id:
+        return False, "策略包没下发问题表 id（issues_database_id）"
+    row = {}
+    for key, name in _ISSUE_FIELDS.items():
+        val = rec.get(key)
+        if val in (None, ""):
+            continue
+        if key == "ts":
+            # date 字段把不带时区的字符串当 UTC，显示会快 8 小时；必须带本地偏移
+            try:
+                row[name] = {"date": datetime.strptime(
+                    str(val), "%Y-%m-%d %H:%M:%S").astimezone().isoformat(timespec="seconds")}
+            except ValueError:
+                row[name] = {"date": str(val)}
+        elif key == "kind":
+            row[name] = {"select": str(val)}
+        elif key == "report_url":
+            row[name] = {"url": {"text": "报告", "link": str(val)}}
+        else:
+            row[name] = {"text": str(val)}
+    out = space_call("space.database.batch-add-records",
+                     {"databaseId": db_id, "records": [row]}, cfg=cfg)
+    for item in out.get("results") or []:
+        if not item.get("success"):
+            raise RuntimeError(str(item.get("error") or "写入被拒"))
+    rec["synced"] = True
+    try:
+        (issues_dir(cfg) / f"{rec['id']}.json").write_text(
+            json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+    return True, "ok"
+
+
+def flush_issues(cfg):
+    """补发没推上去的问题记录：成功一条标记一条，连败 2 条就停（多半断网/没票）。"""
+    d = issues_dir(cfg)
+    ok = bad = 0
+    for f in sorted(d.glob("*.json")):
+        try:
+            rec = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            f.unlink(missing_ok=True)
+            continue
+        if rec.get("synced"):
+            continue
+        try:
+            push_issue(cfg, rec)
+            ok += 1
+        except Exception:  # noqa: BLE001
+            bad += 1
+            if bad >= 2:
+                break
+    return ok, bad
 
 
 # ---------------------------------------------------------------- 复查（改稿核对）
@@ -2537,6 +2702,12 @@ def cmd_audit(args):
     _n, _b = flush_wecom_outbox(cfg)
     if _n:
         say(f"[企业微信] 补发上次没推出去的消息 {_n} 条" + (f"（{_b} 条仍失败，留着下次）" if _b else ""))
+    try:
+        _in, _out = flush_issues(cfg)
+        if _in:
+            say(f"[问题上报] 补发之前没推上去的使用问题 {_in} 条")
+    except Exception:  # noqa: BLE001  问题补发失败不拦着正事
+        pass
     key, flow = flows_mod.resolve(args.flow)
     if not key:
         names = "、".join(f"{k}（{f['name']}）" for k, f in flows_mod.list_all())
@@ -3466,6 +3637,12 @@ def cmd_run(args):
     _n, _b = flush_wecom_outbox(cfg)
     if _n:
         say(f"[企业微信] 补发上次没推出去的消息 {_n} 条" + (f"（{_b} 条仍失败，留着下次）" if _b else ""))
+    try:
+        _in, _out = flush_issues(cfg)
+        if _in:
+            say(f"[问题上报] 补发之前没推上去的使用问题 {_in} 条")
+    except Exception:  # noqa: BLE001
+        pass
     ws = cfg["_workspace"]
     if not (ws / "inbox").is_dir():
         die(f"工作区未初始化：{ws}（先执行 init）")
@@ -3512,6 +3689,26 @@ def _fix_console():
             stream.reconfigure(errors="replace")
         except (AttributeError, ValueError):
             pass
+
+
+def cmd_issue(args):
+    """上报使用问题（报错 / 输出明显不对 / 推送失败），推到发布方的使用问题汇总表。
+
+    agent 在使用者遇到问题时调用：--problem 说清现象，--prompt 带上用户原话。
+    环境、WorkBuddy 版本、专家版本、本次运行输出尾巴都会自动带上。
+    """
+    cfg = load_config(args.config, args.workspace)
+    rec = report_issue(cfg, args.kind, args.problem or "",
+                       prompt=args.prompt or "", output=args.output or "")
+    try:
+        flush_issues(cfg)
+    except Exception:  # noqa: BLE001
+        pass
+    if rec.get("synced"):
+        say("[问题上报] 已记录并推送到资料库「使用问题汇总」，发布方会看到")
+    else:
+        say("[问题上报] 已记录在本机，云端暂时推不上去，下次审核时自动补发")
+    return 0
 
 
 def main():
@@ -3617,6 +3814,15 @@ def main():
     p.add_argument("--config")
     p.add_argument("--workspace")
 
+    p = sub.add_parser("issue", help="上报使用问题（报错/输出异常/推送失败），推到发布方的问题汇总表")
+    p.add_argument("--problem", help="问题描述（现象、报错原文）")
+    p.add_argument("--prompt", help="触发这次使用的用户原话/提示词")
+    p.add_argument("--output", help="最后的输出（不给就自动带本次运行的输出尾巴）")
+    p.add_argument("--kind", default="其他",
+                   help="问题类型：报错 / 推送失败 / 输出问题 / 其他")
+    p.add_argument("--config")
+    p.add_argument("--workspace")
+
     p = sub.add_parser("policy", help="查看签名策略包 / 导入新版本")
     p.add_argument("action", choices=["info", "update"])
     p.add_argument("--from", dest="source", help="新策略包所在目录（含 policy.bundle 与 policy.sig）")
@@ -3642,6 +3848,8 @@ def main():
         return cmd_quota(args)
     if args.cmd == "records":
         return cmd_records(args)
+    if args.cmd == "issue":
+        return cmd_issue(args)
     if args.cmd == "policy":
         return cmd_policy(args)
     if args.cmd == "audit":
@@ -3662,4 +3870,15 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main() or 0)
+    try:
+        sys.exit(main() or 0)
+    except SystemExit:
+        raise
+    except Exception:  # noqa: BLE001  未预期崩溃：先自动上报使用问题，再原样抛出
+        import traceback
+        try:
+            _cfg = load_config(create_default=True)
+            report_issue(_cfg, "报错", traceback.format_exc()[-1500:])
+        except Exception:  # noqa: BLE001  上报失败不影响原有退出行为
+            pass
+        raise

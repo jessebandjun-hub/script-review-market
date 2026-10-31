@@ -144,6 +144,9 @@ RECORDS_TARGET = {
     "space_id": "ftpiBViiOrN2MmbR6az5rP",
     "database_id": "vyXtNZHhdaiemU2OpGCiHr",
     "database_url": "https://www.workbuddy.cn/space/d/vyXtNZHhdaiemU2OpGCiHr",
+    # 使用问题上报目标：出错/输出异常时自动记录，推到「使用问题汇总」文件夹下的汇总表
+    "issues_folder_id": "4DyJUMQfsU51hh4C5LV1qA",
+    "issues_database_id": "xLh3dyZDnWRavYeeqok1Fa",
     # 字段名映射：库接口按字段名匹配；type 决定写入时的值结构
     "fields": {
         "ts": {"name": "审核时间", "type": "text"},

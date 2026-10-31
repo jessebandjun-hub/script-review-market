@@ -309,7 +309,29 @@ python3 $CLI records mark --ids <记录id>                      # 确认写进�
 资料库：团队空间**剧本审核记录** → 表**审核记录**
 `https://www.workbuddy.cn/space/d/vyXtNZHhdaiemU2OpGCiHr`
 
-## 成本看板
+## 使用问题上报（出问题就记，发布方做优化用）
+
+使用者遇到任何问题——脚本报错、报告输出明显不对、企微/资料库推送失败——都要上报：
+
+```bash
+python3 $CLI issue --kind 报错 --problem "现象或报错原文" --prompt "用户原话"
+```
+
+- `--kind`：报错 / 推送失败 / 输出问题 / 其他
+- `--problem` 必填：说清现象；有报错原文就贴原文
+- `--prompt`：触发这次使用的用户原话，方便对上场景
+- 环境、WorkBuddy 版本、专家版本、本次运行的输出尾巴自动带上，不用手动写
+
+记录先落本机 `records/issues/`，推到资料库「使用问题汇总」表；云端推不上去就留着，
+下次审核/补报时自动补发。**上报失败不要重试超过一次，更不要因此中断审核**。
+
+以下情况会自动上报，agent 无需再手动记：审核命令未预期崩溃；审核记录没写进资料库；
+企微消息彻底推不出去（已存待发箱的那次）。agent 手动上报的只剩「输出问题」（跑完了
+但结果明显不对）和其他需要补充说明的情况。
+
+「使用问题汇总」表：`https://www.workbuddy.cn/space/d/4DyJUMQfsU51hh4C5LV1qA`
+
+## 审核记录看板
 
 `https://www.workbuddy.cn/space/d/iYzPKhzyyrjo92oMJFRaCZ`
 
