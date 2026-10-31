@@ -1,7 +1,7 @@
 {
   "format": "script-review-policy/1",
   "version": "1.0.0",
-  "issued_at": "2026-10-31T19:09:24+08:00",
+  "issued_at": "2026-10-31T19:19:19+08:00",
   "issuer": "sandy",
   "notes": "首版 —— 内容合规 + 结构节奏双规则包，每日 10 次、每月 200 次",
   "policy": {
@@ -11,8 +11,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "11e87f8c5f4664ae",
-      "token_hash": "4f534cc85f35fe179c9e70d46e86e518383c6e5770739b49bb549127214ca796"
+      "salt": "9181404a23cb2f8d",
+      "token_hash": "5293193b346e768d6db63f07c15b6471b1bafd2442f375b38c913f385e305b0e"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -25,15 +25,15 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "3100958dcebe25d949563a2547b80ddbbba69e726a6229af0ae096c6de4075f9",
+    "scripts/review.py": "9d75a25754e2a70e2864ef2ba3aff4e4966fe14505ac1b0424009c4a8fbae5ed",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "19ab8001b20ad8a82c6c16fee47bc500415ee7e48336a1b0225ccdb5f0388b05",
     "scripts/envutil.py": "81473464c661d6bd409ae869fd2018e080a0e74181b344211cb2f6761cae9708",
     "scripts/yamlmini.py": "ae1a15a1de2e332ad451a400bd072b3b8f29b80b30277645bb73542fd3b97014",
-    "scripts/flows.py": "288548a7bd982dbcebf492c45c6be7d1e9444a8c571aca2a9887fb455fbbe276",
+    "scripts/flows.py": "e61944a35f2db4461868dfda760adf6da7b708fe731a3fbab3b940232ded9604",
     "gateway/server.py": "613ac2057ac1cd85c6b338c948d7cc4179be3d944cd01235570dad4b565b1b19",
     "gateway/gateway.yaml": "b3fe83c0802d3d38c222bade9ce11349ce9cf08a5229d8b50b8815b2c5df986e",
-    "SKILL.md": "734816304bd11358c1d24b35243099faec6f31fbafacb333adfec36b1bbeef22",
+    "SKILL.md": "8e8f66ce9181659ca9b54134bd123e31b35f65a30c0d1a8a3a19924a53c904c5",
     "rubrics/overseas-topic.md": "0fbdd32357e0877591f73d7a9a26dc566f527796f1319d60f21364b73212995f",
     "rubrics/overseas-card1.md": "527acec621bdc97104299c8e3bf292878d1d27abe07f391cf91992449ad2cffa",
     "rubrics/overseas-card2.md": "59367302c6787437d9deb58feba9aea9dec326b2ce2bdebafd1faec243c16952",

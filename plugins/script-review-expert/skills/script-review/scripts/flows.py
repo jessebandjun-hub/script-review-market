@@ -28,6 +28,9 @@ FLOWS = {
         "script_label": "选题内容",
         "bases": [],
         "tier": "轻",
+        "brief": "看一句话故事、人物和前几集节奏，判断这个题材能不能立项",
+        "needs": "选题申报稿（标题、类型、一句话、人物、梗概）",
+        "price": "¥0.6–1.0",
         "pass_score": 90,
         "model": "gpt-6-luna",
         "models": {"tuantuan": "gpt-6.1-sol"},
@@ -40,6 +43,9 @@ FLOWS = {
         "script_label": "一卡正文",
         "bases": [],
         "tier": "中",
+        "brief": "审一卡完整正文：开篇留存、强冲突、主角主动性、卡点",
+        "needs": "一卡正文（全部分集）",
+        "price": "¥1.5–3",
         "model": "gpt-6-luna",
         "models": {"tuantuan": "gpt-6.1-sol"},
     },
@@ -51,6 +57,9 @@ FLOWS = {
         "script_label": "二卡正文",
         "bases": [("card1", "一卡正文")],
         "tier": "重",
+        "brief": "对照一卡查冲突：人设、伏笔、信息与付费卡点是否打架",
+        "needs": "二卡正文 + 一卡正文（建议给）",
+        "price": "¥2–4",
         "model": "gpt-6-luna",
         "models": {"tuantuan": "gpt-6.1-sol"},
     },
@@ -62,6 +71,9 @@ FLOWS = {
         "script_label": "全文正文",
         "bases": [("card1", "一卡正文"), ("card2", "二卡正文")],
         "tier": "重",
+        "brief": "全本通读：主线、逐集推进、伏笔回收、跨卡一致性",
+        "needs": "全文 + 一卡/二卡（建议给）",
+        "price": "¥6–10",
         "model": "gpt-6-astra",
         "models": {"tuantuan": "gpt-6-astra"},
     },
@@ -78,6 +90,9 @@ FLOWS = {
         "script_label": "选题内容",
         "bases": [],
         "tier": "轻",
+        "brief": "看一句话故事与爽点设计，判国内双端（抖音/视频号）能不能立",
+        "needs": "选题申报稿（标题、类型、一句话、人物、梗概）",
+        "price": "¥0.6–1.0",
         "pass_score": 90,
         "model": "gpt-6-luna",
         "models": {"tuantuan": "gpt-6.1-sol"},
@@ -90,6 +105,9 @@ FLOWS = {
         "script_label": "一卡正文",
         "bases": [],
         "tier": "中",
+        "brief": "审国内一卡：开篇钩子、情绪回报、逐集悬念、付费卡点",
+        "needs": "一卡正文（全部分集）",
+        "price": "¥1.5–3",
         "model": "gpt-6-luna",
         "models": {"tuantuan": "gpt-6.1-sol"},
     },
@@ -101,6 +119,9 @@ FLOWS = {
         "script_label": "二卡正文",
         "bases": [("card1_cn", "一卡正文")],
         "tier": "重",
+        "brief": "对照一卡查国内二卡的剧情与人设冲突、卡点衔接",
+        "needs": "二卡正文 + 一卡正文（建议给）",
+        "price": "¥2–4",
         "model": "gpt-6-luna",
         "models": {"tuantuan": "gpt-6.1-sol"},
     },
@@ -112,6 +133,9 @@ FLOWS = {
         "script_label": "全文正文",
         "bases": [("card1_cn", "一卡正文"), ("card2_cn", "二卡正文")],
         "tier": "重",
+        "brief": "全本通读：主线闭环、已过审内容保护、跨卡一致、结局",
+        "needs": "全文 + 一卡/二卡（建议给）",
+        "price": "¥6–10",
         "model": "gpt-6-astra",
         "models": {"tuantuan": "gpt-6-astra"},
     },
@@ -146,10 +170,17 @@ def known_models():
 
 
 def resolve(name):
-    """按 id 或中文别名找流程，返回 (key, flow) 或 (None, None)。"""
+    """按 id、中文别名或菜单编号（1-8）找流程，返回 (key, flow) 或 (None, None)。"""
     if not name:
         return None, None
     key = str(name).strip().lower()
+    # 菜单编号：用户回「3」等同他说「海外二卡」
+    if key.isdigit():
+        items = list(FLOWS.items())
+        n = int(key)
+        if 1 <= n <= len(items):
+            return items[n - 1]
+        return None, None
     if key in FLOWS:
         return key, FLOWS[key]
     for k, f in FLOWS.items():
@@ -160,3 +191,8 @@ def resolve(name):
 
 def list_all():
     return [(k, f) for k, f in FLOWS.items()]
+
+
+def numbered():
+    """菜单顺序：(编号, key, flow)，编号从 1 开始，与 resolve 的数字解析一致。"""
+    return [(i + 1, k, f) for i, (k, f) in enumerate(FLOWS.items())]

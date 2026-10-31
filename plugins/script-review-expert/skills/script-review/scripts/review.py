@@ -1214,6 +1214,81 @@ def run_one(cfg, path, rulepack, rule_path, args):
     return {"score": score, "passed": passed, "issues": len(uniq), "report": str(report_path)}
 
 
+def _dw(s):
+    """按显示宽度算长度：中文占两格，表格才对得齐。"""
+    import unicodedata
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in str(s))
+
+
+def _pad(s, width):
+    s = str(s)
+    return s + " " * max(0, width - _dw(s))
+
+
+def cmd_menu(args):
+    """把八个固定提示词列成菜单，供使用者自己选。
+
+    为什么要有：审核词是死的（签名保护，改不了），但「这份稿子该用哪一份」
+    是使用者的判断。与其让 agent 猜，不如把清单摆出来让他回一个编号。
+    """
+    if args.show:
+        key, flow = flows_mod.resolve(args.show)
+        if not key:
+            die(f"没有这个流程：{args.show}\n  可用编号 1-8，或写中文如「国内二卡」")
+        path = SKILL_DIR / "rubrics" / flow["rubric"]
+        if not path.is_file():
+            die(f"审核词缺失：{path}")
+        text = path.read_text(encoding="utf-8")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+        say(f"【{key}】{flow['name']}")
+        say(f"审核词    rubrics/{flow['rubric']}（v{flow['rubric_ver']}）")
+        say(f"篇幅      {len(text):,} 字 · SHA-256 {digest}…")
+        say(f"通过线    {flows_mod.pass_score(flow)} 分（满分 100，分由审核词自己算）")
+        say(f"需要材料  {flow.get('needs', '')}")
+        say(f"参考价    {flow.get('price', '')}（随正文长度变化）")
+        say("")
+        say(f"下面这段就是每次原样发给模型的 system prompt 开头（完整 {len(text):,} 字，"
+            f"整篇发送，不拆分、不改写）：")
+        say("-" * 58)
+        lines = text.splitlines()
+        for ln in lines[:args.lines]:
+            say(ln)
+        if len(lines) > args.lines:
+            say(f"…（还有 {len(lines) - args.lines} 行）")
+        say("-" * 58)
+        say("审核词在签名保护范围内，本地改一个字都会校验失败；要改只能由发布方重签发版。")
+        return 0
+
+    if args.json:
+        import json as _json
+        print(_json.dumps([
+            {"no": n, "id": k, "name": f["name"], "brief": f.get("brief", ""),
+             "needs": f.get("needs", ""), "price": f.get("price", ""),
+             "pass_score": flows_mod.pass_score(f), "tier": f.get("tier", ""),
+             "rubric": f["rubric"], "rubric_ver": f["rubric_ver"]}
+            for n, k, f in flows_mod.numbered()], ensure_ascii=False, indent=2))
+        return 0
+
+    say("剧本审核 · 八个流程（提示词固定，选一份就行）")
+    say("")
+    say("回一个编号，或说「国内二卡」这类名字都可以。")
+    for group, pred in (("海外", lambda k: not k.endswith("_cn")),
+                        ("国内", lambda k: k.endswith("_cn"))):
+        say("")
+        say(f"── {group} ──")
+        for n, k, f in flows_mod.numbered():
+            if not pred(k):
+                continue
+            say(f"  {n}) {f['name']}   通过线 {flows_mod.pass_score(f)} 分   "
+                f"参考价 {f.get('price', '')}")
+            say(f"     {f.get('brief', '')}")
+            say(f"     材料：{f.get('needs', '')}")
+    say("")
+    say("参考价按上次实测单价估的，首次审（缓存未命中）会偏上限；同一环节连着审第二份会更便宜。")
+    say("想看某一份提示词原文：review.py menu --show 5")
+    return 0
+
+
 def cmd_audit(args):
     """按流程审核：审核词原文当提示词，正文当输入，一次调用拿回报告。"""
     cfg = load_config(args.config, args.workspace)
@@ -1761,7 +1836,7 @@ def main():
     p.add_argument("--workspace")
 
     p = sub.add_parser("audit", help="按流程审核：选题 / 一卡 / 二卡 / 全本")
-    p.add_argument("--flow", required=True, help="流程：topic / card1 / card2 / full，也可写中文如「一卡审核」")
+    p.add_argument("--flow", required=True, help="流程：编号 1-8、英文 id 或中文（如「国内二卡」）")
     p.add_argument("--script", required=True, help="待审正文路径")
     p.add_argument("--base", action="append", help="基稿路径，可多次传（顺序：一卡、二卡）")
     p.add_argument("--model", help="覆盖模型")
@@ -1769,6 +1844,13 @@ def main():
     p.add_argument("--dry-run", action="store_true", help="只组装提示词并显示规模，不调用")
     p.add_argument("--no-push", action="store_true", help="不推企业微信")
     p.add_argument("--save-prompt", action="store_true", help="把完整提示词另存一份备查")
+    p.add_argument("--config")
+    p.add_argument("--workspace")
+
+    p = sub.add_parser("menu", help="审核菜单：八个固定提示词，供使用者自己选")
+    p.add_argument("--show", help="展示某一份提示词（编号 1-8 或中文/id）")
+    p.add_argument("--lines", type=int, default=20, help="展示前多少行，默认 20")
+    p.add_argument("--json", action="store_true", help="输出 JSON，供程序读")
     p.add_argument("--config")
     p.add_argument("--workspace")
 
@@ -1823,6 +1905,8 @@ def main():
         return cmd_policy(args)
     if args.cmd == "audit":
         return cmd_audit(args)
+    if args.cmd == "menu":
+        return cmd_menu(args)
     if args.cmd == "flows":
         _cfg = load_config(getattr(args, "config", None), getattr(args, "workspace", None))
         _prov = _cfg.get("_provider") or "openai"
