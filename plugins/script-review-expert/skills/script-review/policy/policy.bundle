@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "1.3.12",
-  "issued_at": "2026-11-01T07:14:03+08:00",
+  "version": "1.3.13",
+  "issued_at": "2026-11-01T07:23:47+08:00",
   "issuer": "sandy",
-  "notes": "复查规则附录吸收外部复审条款五处：对照稿定位、待补充核验材料、扣分变化结论化（已解决本轮不扣分/仍存在继续扣分）、新问题与旧账各归各位、禁止为维持上次分数要求无必要改写",
+  "notes": "企微 webhook 随签名包下发（使用者零配置，根治「每台机器都要配」导致的漏消息）；推送失败自动重试（限频退避 20s），彻底失败落待发箱、下次审核/补报自动补发",
   "policy": {
     "quota": {
       "total": 3,
@@ -13,13 +13,17 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "ae1d292501debdcb",
-      "token_hash": "c0322ed30e72686ccbd19fa3b6e7c077760c54495ec4a680f3320c140366aefd"
+      "salt": "db285ce41fb16bcc",
+      "token_hash": "356c976fe05055206d71106902ae81f05de9c58c9b2dee94e26071509f88d27b"
     },
     "guard": {
       "max_chunks_per_review": 60,
       "daily_tokens": 600000,
       "monthly_tokens": 6000000
+    },
+    "wecom": {
+      "webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=c8d3d133-3bec-4a48-8911-3ba636725f24",
+      "at_all_on_blocker": true
     },
     "rules": {
       "content-compliance": "# 规则包：内容合规与价值观\n# 改这个文件即可调整审核口径，不用改代码；version 变化会自动让缓存失效。\n\nid: content-compliance\nname: 内容合规与价值观审核\nversion: 1.0.0\nmodel: gpt-4.1\noutput_schema: issue_v1\n\nchunk:\n  by: scene\n  max_chars: 6000\n  overlap: 200\n\ndimensions:\n  - key: 价值观\n    weight: 0.3\n    prompt: |\n      站在平台内容审核的角度检查本场是否存在价值导向问题：\n      拜金、炫富、以违法手段获利被美化、校园暴力被浪漫化、涉黄涉暴、\n      对特定群体的歧视性表达。只报确有其事的问题，不要为了凑数而推测。\n\n  - key: 逻辑自洽\n    weight: 0.4\n    prompt: |\n      检查人物动机、时间线、因果链是否自洽：\n      角色行为是否有前因、时间表述是否矛盾、关键转折是否缺少铺垫。\n      每条必须指出矛盾的具体位置与冲突的两处原文。\n\n  - key: 敏感表述\n    weight: 0.2\n    prompt: |\n      检查涉政、涉宗教、涉民族、涉地域的真实机构名与真实人名，\n      以及可能引发舆情争议的比喻和玩梗，给出替代表述建议。\n\n  - key: 台词质量\n    weight: 0.1\n    prompt: |\n      检查台词是否过度书面化、是否存在大段信息说明（info dump）、\n      角色语言是否缺乏辨识度。只报明显问题。\n\nthresholds:\n  blocker: 0\n  total_score: 75\n\nseverity_rules:\n  blocker: 上线即事故的问题（违法、严重价值导向、真实主体侵权）\n  major: 影响观感或需要修改才能通过复审\n  minor: 建议优化，不影响上线\n",
@@ -27,9 +31,9 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "3ec3479a7af7b0272b06ac75821237ba6ef83cdf3fbb19d9b2190a85374df8b5",
+    "scripts/review.py": "a4165dbf78ba0fe1f2ebf26774a75c17c36385aa07e4191569edee7e7fa526ed",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
-    "scripts/policy_guard.py": "1e221579090aad689d16cb205b111c5b18c77917628954ddf4c2fdb7413d5754",
+    "scripts/policy_guard.py": "cc9267196570c9378885d1388d13c0e5d6f57d62ac06edec885cdaeb3eb70e72",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "c405a6140652f18853ebc1bf833eacb164b8fa2c1c2f267f033847e20d6984ee",

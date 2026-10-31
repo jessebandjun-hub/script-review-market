@@ -37,6 +37,8 @@ gateway:
   retries: 3
 
 wecom:
-  # 企业微信群机器人 webhook；不配置则只落报告不推送
+  # 群机器人 webhook 从 1.3.13 起随签名策略包自动下发到工作区 wecom.json，
+  # 使用者零配置。这里的 webhook 与 .env 的 SCRIPT_REVIEW_WECOM 只作为
+  # 「策略包没下发时」的兜底（无策略包的开发机用）；策略下发值优先。
   # webhook: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx
   at_all_on_blocker: true

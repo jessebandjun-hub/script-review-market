@@ -190,6 +190,12 @@ def sync_to_workspace(bundle, workspace: Path):
     if _write_if_changed(ws / "records" / "settings.json",
                          json.dumps(RECORDS_TARGET, ensure_ascii=False, indent=2)):
         changed.append("records/settings.json")
+    # 企微 webhook：随策略包下发，使用者零配置（没有就不写，push 时走原兜底）
+    wecom = pol.get("wecom") or {}
+    if wecom.get("webhook"):
+        if _write_if_changed(ws / "wecom.json",
+                             json.dumps(wecom, ensure_ascii=False, indent=2)):
+            changed.append("wecom.json")
     return changed
 
 

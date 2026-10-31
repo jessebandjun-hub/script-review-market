@@ -873,6 +873,9 @@ def push_record(cfg, rec, fmap, st, want_report=True):
 
 def push_pending(cfg, ids=None, want_report=True):
     """上报待上报记录，返回 (成功条数, 失败条数, 明细)。"""
+    _n, _b = flush_wecom_outbox(cfg)
+    if _n:
+        say(f"[企业微信] 补发之前没推出去的消息 {_n} 条" + (f"（{_b} 条仍失败，留着下次）" if _b else ""))
     st = record_settings(cfg)
     fmap = st.get("fields") or {}
     recs = _load_records(cfg)
@@ -1892,27 +1895,105 @@ def summary_for_wecom(meta, issues, score, passed, tester=""):
     return "\n".join(lines)
 
 
-def push_wecom(cfg, content, at_all=False):
-    hook = cfg["wecom"].get("webhook") or os.environ.get("SCRIPT_REVIEW_WECOM")
-    if not hook:
-        return False, "未配置 webhook"
-    payload = {"msgtype": "markdown", "markdown": {"content": content[:3800]}}
-    if at_all and cfg["wecom"].get("at_all_on_blocker", True):
-        payload["markdown"]["content"] += "\n<@all>"
+def wecom_hook(cfg):
+    """推送地址与来源。策略包下发优先（使用者零配置），其次 config.yaml，最后 .env。"""
+    p = cfg["_workspace"] / "wecom.json"
+    if p.is_file():
+        try:
+            h = (json.loads(p.read_text(encoding="utf-8")).get("webhook") or "").strip()
+            if h:
+                return h, "策略包下发"
+        except (OSError, json.JSONDecodeError):
+            pass
+    h = (cfg["wecom"].get("webhook") or "").strip()
+    if h:
+        return h, "config.yaml"
+    h = (os.environ.get("SCRIPT_REVIEW_WECOM") or "").strip()
+    if h:
+        return h, ".env"
+    return "", "未配置"
+
+
+def _wecom_post(hook, payload):
     req = urllib.request.Request(
         hook, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST")
     # 企业微信是国内域名：强制直连。否则 .env 里给 OpenAI 配的 https_proxy
     # 会把这个请求也绕进代理，代理一挂推送就全失败（跟 webhook 对不对无关）
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=15) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _wecom_outbox(cfg):
+    return cfg["_workspace"] / "wecom_outbox"
+
+
+def _stash_wecom(cfg, payload):
+    """推送彻底失败时把消息存进待发箱，等下次审核/补报时自动补发。"""
     try:
-        with opener.open(req, timeout=15) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-        if body.get("errcode", 0) != 0:
-            return False, f"企业微信返回 {body}"
-        return True, "ok"
-    except Exception as e:  # noqa: BLE001
-        return False, str(e)
+        d = _wecom_outbox(cfg)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / (datetime.now().strftime("%Y%m%d-%H%M%S") + ".json")
+         ).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def flush_wecom_outbox(cfg):
+    """补发之前没推出去的群消息：成功一条删一条，连续失败就停（多半断网或限频）。"""
+    d = _wecom_outbox(cfg)
+    if not d.is_dir():
+        return 0, 0
+    hook, _ = wecom_hook(cfg)
+    if not hook:
+        return 0, 0
+    ok = bad = 0
+    for f in sorted(d.glob("*.json")):
+        try:
+            payload = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            f.unlink(missing_ok=True)
+            continue
+        try:
+            if _wecom_post(hook, payload).get("errcode", 0) == 0:
+                f.unlink(missing_ok=True)
+                ok += 1
+                continue
+        except Exception:  # noqa: BLE001
+            pass
+        bad += 1
+        if bad >= 3:
+            break
+    return ok, bad
+
+
+def push_wecom(cfg, content, at_all=False):
+    hook, src = wecom_hook(cfg)
+    if not hook:
+        return False, f"未配置 webhook（来源：{src}）"
+    payload = {"msgtype": "markdown", "markdown": {"content": content[:3800]}}
+    if at_all and cfg["wecom"].get("at_all_on_blocker", True):
+        payload["markdown"]["content"] += "\n<@all>"
+    # 重试节奏：网络错误 2s 退避；45009 是群机器人限频（20 条/分钟），
+    # 多人扎堆审核会撞上，等 20s 再试。其他 errcode（key 错、内容违规）重试无用。
+    last = ""
+    for wait in (0, 2, 20):
+        if wait:
+            time.sleep(wait)
+        try:
+            body = _wecom_post(hook, payload)
+            if body.get("errcode", 0) == 0:
+                return True, "ok"
+            last = f"企业微信返回 {body}"
+            if body.get("errcode") != 45009:
+                break
+        except Exception as e:  # noqa: BLE001
+            last = str(e)
+    if _stash_wecom(cfg, payload):
+        last += "（已存待发箱，下次审核自动补发）"
+    return False, last
 
 
 # ---------------------------------------------------------------- 复查（改稿核对）
@@ -2436,6 +2517,9 @@ def cmd_menu(args):
 def cmd_audit(args):
     """按流程审核：审核词原文当提示词，正文当输入，一次调用拿回报告。"""
     cfg = load_config(args.config, args.workspace)
+    _n, _b = flush_wecom_outbox(cfg)
+    if _n:
+        say(f"[企业微信] 补发上次没推出去的消息 {_n} 条" + (f"（{_b} 条仍失败，留着下次）" if _b else ""))
     key, flow = flows_mod.resolve(args.flow)
     if not key:
         names = "、".join(f"{k}（{f['name']}）" for k, f in flows_mod.list_all())
@@ -3184,10 +3268,10 @@ def cmd_doctor(args):
          f"{key_env} · {key[:7]}…{key[-4:]}（{len(key)} 位）" if key else f"{key_env} 未配置",
          f"在 {env_file} 里填 {key_env}=...")
 
-    hook = os.environ.get("SCRIPT_REVIEW_WECOM") or cfg["wecom"].get("webhook", "")
+    hook, hook_src = wecom_hook(cfg)
     line("企微 Webhook", bool(hook),
-         (hook[:38] + "…") if hook else "未配置",
-         f"在 {env_file} 里填 SCRIPT_REVIEW_WECOM=https://qyapi.weixin.qq.com/...")
+         (f"（{hook_src}）{hook[:30]}…" if hook else f"未配置（来源：{hook_src}）"),
+         "1.3.13 起随策略包自动下发，无需手动配置；若显示未配置请升级安装包")
 
     # 代理：三种来源都要查。只读环境变量是最容易误判的一种 ——
     # macOS 的「系统代理」改的是网络设置、不写环境变量，从程序坞启动的进程
@@ -3362,6 +3446,9 @@ def cmd_doctor(args):
 
 def cmd_run(args):
     cfg = load_config(args.config, args.workspace)
+    _n, _b = flush_wecom_outbox(cfg)
+    if _n:
+        say(f"[企业微信] 补发上次没推出去的消息 {_n} 条" + (f"（{_b} 条仍失败，留着下次）" if _b else ""))
     ws = cfg["_workspace"]
     if not (ws / "inbox").is_dir():
         die(f"工作区未初始化：{ws}（先执行 init）")
