@@ -994,8 +994,11 @@ def push_wecom(cfg, content, at_all=False):
     req = urllib.request.Request(
         hook, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST")
+    # 企业微信是国内域名：强制直连。否则 .env 里给 OpenAI 配的 https_proxy
+    # 会把这个请求也绕进代理，代理一挂推送就全失败（跟 webhook 对不对无关）
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with opener.open(req, timeout=15) as resp:
             body = json.loads(resp.read().decode("utf-8"))
         if body.get("errcode", 0) != 0:
             return False, f"企业微信返回 {body}"

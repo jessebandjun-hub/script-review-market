@@ -1,7 +1,7 @@
 {
   "format": "script-review-policy/1",
   "version": "1.0.0",
-  "issued_at": "2026-10-31T17:03:30+08:00",
+  "issued_at": "2026-10-31T17:07:24+08:00",
   "issuer": "sandy",
   "notes": "首版 —— 内容合规 + 结构节奏双规则包，每日 10 次、每月 200 次",
   "policy": {
@@ -11,8 +11,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "892b357a370431fd",
-      "token_hash": "6921dcf6bcdcc51cf4829df29325724d7ef7484440c5015eae6e07d94fcad634"
+      "salt": "5f2147e71ecfe21c",
+      "token_hash": "2d93ef3e74127d1083277d94247a926bbc1c0b0f105d8140e4dfc711a60a48f9"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -25,7 +25,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "28fd70f61f81dbe8513aaa5fb9bdd7d48b248cd71d2e15cea1d8dcde34e4acea",
+    "scripts/review.py": "c0228a2873c9b8564cc4a4c1875365b381419a2b59fcf92b666d76e471451909",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "19ab8001b20ad8a82c6c16fee47bc500415ee7e48336a1b0225ccdb5f0388b05",
     "scripts/envutil.py": "81473464c661d6bd409ae869fd2018e080a0e74181b344211cb2f6761cae9708",
