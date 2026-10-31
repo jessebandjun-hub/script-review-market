@@ -73,6 +73,7 @@ PROVIDER_DEFAULTS = {
         "label": "团团AI 中转",
         "base_url": "https://hk1.heliumlabz.com/v1",
         "key_env": "TUANTUAN_API_KEY",
+        "proxy": "direct",
     },
 }
 
@@ -1557,7 +1558,7 @@ def cmd_doctor(args):
     prov, pspec = provider_spec(cfg)
     key_env = pspec.get("key_env") or "OPENAI_API_KEY"
     key = os.environ.get(key_env, "") or os.environ.get("OPENAI_API_KEY", "")
-    line("接入供应商", True,
+    line("供应商", True,
          f"{pspec.get('label', prov)}  ({prov})",
          "")
     line("接入点", True, str(pspec.get("base_url") or "-"), "")
@@ -1571,7 +1572,10 @@ def cmd_doctor(args):
          f"在 {env_file} 里填 SCRIPT_REVIEW_WECOM=https://qyapi.weixin.qq.com/...")
 
     proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY") or ""
-    if proxy:
+    if str(pspec.get("proxy") or "").lower() == "direct":
+        # 供应商要求直连（中转域名国内可达），环境里的代理对它不生效
+        line("代理", True, "直连（供应商指定，不走代理）", "")
+    elif proxy:
         from urllib.parse import urlparse
         u = urlparse(proxy if "//" in proxy else "http://" + proxy)
         host, port = u.hostname or "127.0.0.1", u.port or 80
@@ -1604,7 +1608,7 @@ def cmd_doctor(args):
                 f"或在 {env_file} 换成能出去的代理端口")
     else:
         _fix = f"连不上 {_host} —— 确认网络能直达该域名；地址换了就改 config.yaml 的 providers 段"
-    line("接入点可达性", reachable, why, _fix)
+    line("网络可达性", reachable, why, _fix)
 
     rules = sorted(p.stem for p in (ws / "rules").glob("*.y*ml") if not p.name.startswith("._")) if (ws / "rules").is_dir() else []
     rules += sorted(p.stem for p in (SKILL_DIR / "rules").glob("*.y*ml") if not p.name.startswith("._"))
