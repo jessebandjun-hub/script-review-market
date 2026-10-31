@@ -1,7 +1,7 @@
 {
   "format": "script-review-policy/1",
   "version": "1.0.0",
-  "issued_at": "2026-10-31T18:56:15+08:00",
+  "issued_at": "2026-10-31T19:09:24+08:00",
   "issuer": "sandy",
   "notes": "首版 —— 内容合规 + 结构节奏双规则包，每日 10 次、每月 200 次",
   "policy": {
@@ -11,8 +11,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "77a4e3623fed339c",
-      "token_hash": "75f63695ef2d1414a01811951656e842266a33d61a9ffef77fbbc4c0f11c3edf"
+      "salt": "11e87f8c5f4664ae",
+      "token_hash": "4f534cc85f35fe179c9e70d46e86e518383c6e5770739b49bb549127214ca796"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -25,18 +25,22 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "c0228a2873c9b8564cc4a4c1875365b381419a2b59fcf92b666d76e471451909",
+    "scripts/review.py": "3100958dcebe25d949563a2547b80ddbbba69e726a6229af0ae096c6de4075f9",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "19ab8001b20ad8a82c6c16fee47bc500415ee7e48336a1b0225ccdb5f0388b05",
     "scripts/envutil.py": "81473464c661d6bd409ae869fd2018e080a0e74181b344211cb2f6761cae9708",
     "scripts/yamlmini.py": "ae1a15a1de2e332ad451a400bd072b3b8f29b80b30277645bb73542fd3b97014",
-    "scripts/flows.py": "541339fadca587a6ff19f81757046bec708f7c63adc14b6023bd1bff1cdbc771",
-    "gateway/server.py": "5489dd0fc5f8a6af8f2ee85f872618ecbb475003d6db4718461d2a1f01f9d558",
+    "scripts/flows.py": "288548a7bd982dbcebf492c45c6be7d1e9444a8c571aca2a9887fb455fbbe276",
+    "gateway/server.py": "613ac2057ac1cd85c6b338c948d7cc4179be3d944cd01235570dad4b565b1b19",
     "gateway/gateway.yaml": "b3fe83c0802d3d38c222bade9ce11349ce9cf08a5229d8b50b8815b2c5df986e",
-    "SKILL.md": "f2e702c5a532de0bbd0780c60ac7939bda423b3864f048cf4251fb954a53702c",
+    "SKILL.md": "734816304bd11358c1d24b35243099faec6f31fbafacb333adfec36b1bbeef22",
     "rubrics/overseas-topic.md": "0fbdd32357e0877591f73d7a9a26dc566f527796f1319d60f21364b73212995f",
     "rubrics/overseas-card1.md": "527acec621bdc97104299c8e3bf292878d1d27abe07f391cf91992449ad2cffa",
     "rubrics/overseas-card2.md": "59367302c6787437d9deb58feba9aea9dec326b2ce2bdebafd1faec243c16952",
-    "rubrics/overseas-full.md": "2de2e9dac750371823d537d43a90eccc3564af3860f0f14f67728937ab8910f5"
+    "rubrics/overseas-full.md": "2de2e9dac750371823d537d43a90eccc3564af3860f0f14f67728937ab8910f5",
+    "rubrics/domestic-topic.md": "bd0697f4536d923c3da8e64a75712c896566e6bab653c746d2b69c9f3f62ae4a",
+    "rubrics/domestic-card1.md": "1806c77731a011b2b9a7b5a366dbc4b96344ff274979fb8df74b62aae465d112",
+    "rubrics/domestic-card2.md": "c0cc70232c085c21b8c059dd7ef58598f05ac493e32dc57460fcacca03ebe37b",
+    "rubrics/domestic-full.md": "d9f6dc8e50c018da84b70a4de33627a6b97d1852c27f20ac35d0f5d99007b6d6"
   }
 }

@@ -1,6 +1,6 @@
 ---
 name: script-review
-description: 私有剧本审核。用户说「帮我选题审核」「帮我一卡审核」「帮我二卡审核」「帮我全本审核」，或说「审一下这个剧本」「这个剧本能不能过」「按标准审剧本」并给出剧本文件时触发。用内置海外审核词作为提示词，读取本机剧本原文（txt/md/docx）调用 GPT，按审核词规定的结构出报告，直接把报告贴在对话里，并推送企业微信、把记录写进资料库。用户说「我的 key 是 sk-…」「配一下密钥」「审核配额」「查看审核记录」时也用本技能。
+description: 私有剧本审核，海外与国内两套标准共八个流程（海外选题/一卡/二卡/全本、国内选题/一卡/二卡/全本）。用户说「帮我选题审核」「帮我一卡审核」「帮我二卡审核」「帮我全本审核」「帮我审国内选题」「国内一卡/二卡/全本」，或说「审一下这个剧本」「这个剧本能不能过」「按标准审剧本」并给出剧本文件时触发。用内置审核词作为提示词，读取本机剧本原文（txt/md/docx）调用 GPT，按审核词规定的结构出报告，直接把报告贴在对话里，并推送企业微信、把记录写进资料库。用户说「我的 key 是 sk-…」「配一下密钥」「审核配额」「查看审核记录」时也用本技能。
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep
 ---
 
@@ -92,9 +92,16 @@ pkill -f "gateway/server.py" 2>/dev/null; true   # 让网关重读新配置
 | 帮我**一卡**审核 / 审一下一卡 | card1 | `audit --flow card1 --script 文件` |
 | 帮我**二卡**审核 / 审二卡 | card2 | `audit --flow card2 --script 一卡 --base 一卡` |
 | 帮我**全本**审核 / 审全本、完本 | full | `audit --flow full --script 全文 --base 一卡 --base 二卡` |
+| 帮我审**国内选题** | topic_cn | `audit --flow topic_cn --script 文件` |
+| 帮我审**国内一卡** | card1_cn | `audit --flow card1_cn --script 文件` |
+| 帮我审**国内二卡** | card2_cn | `audit --flow card2_cn --script 二卡 --base 一卡` |
+| 帮我审**国内全本/国内完本** | full_cn | `audit --flow full_cn --script 全文 --base 一卡 --base 二卡` |
 
-- `--flow` 写 `topic/card1/card2/full` 或中文「选题审核/一卡审核/二卡审核/全本审核」都行。
-- 用户没说流程、只丢了个文件 → 按文件名猜：含「选题」→ topic，含「一卡」→ card1，含「二卡」→ card2，含「全本/完本/全文」→ full。猜不出来就问一句「这是哪个环节的稿子？选题 / 一卡 / 二卡 / 全本」。
+**两套标准不能混用。** 海外看跨地区融梗、欧美本土化、英文配音、TikTok；国内看抖音与微信视频号双端、国内内容导向与合规。同一个「一卡」在两个标准下的分数不可比。
+
+- `--flow` 写英文 id（`topic/card1/card2/full/topic_cn/card1_cn/card2_cn/full_cn`）或中文都行；中文要带「国内」才落到国内那套（「一卡审核」= 海外，「国内一卡」= 国内）。
+- 用户没说国内/海外 → 先看稿子：出现抖音、微信视频号、国内平台、国内合规 → 国内；出现 TikTok、海外平台、英文台词、欧美背景 → 海外。两样都没有就问一句「这是我们国内的稿子，还是海外的？」别默认。
+- 用户没说流程、只丢了个文件 → 按文件名猜：含「选题」→ topic，含「一卡」→ card1，含「二卡」→ card2，含「全本/完本/全文」→ full；文件名带「国内」或前面已确认是国内，就换成对应 `_cn` 流程。猜不出来就问一句「这是哪个环节的稿子？选题 / 一卡 / 二卡 / 全本」。
 - 二卡、全本需要基稿。用户没给基稿**照样跑**（提示词里会标注"本次未提供"，审核词规定缺料时只能说无法核实，不会编造）。只在报告开头提醒一句「这次没给一卡基稿，基稿比对部分无法核实」。
 - `--base` 顺序固定：第一个一卡、第二个二卡。别调换。
 
@@ -332,14 +339,20 @@ pkill -f "gateway/server.py" 2>/dev/null; true
 
 标准 = `rubrics/*.md` 原文，换标准就是换文件。
 
-| 流程 | 文件 |
-| --- | --- |
-| 选题 | `rubrics/overseas-topic.md` |
-| 一卡 | `rubrics/overseas-card1.md` |
-| 二卡 | `rubrics/overseas-card2.md` |
-| 全本 | `rubrics/overseas-full.md` |
+| 流程 | id | 文件 | 通过线 |
+| --- | --- | --- | --- |
+| 海外选题 | `topic` | `rubrics/overseas-topic.md` | 90 |
+| 海外一卡 | `card1` | `rubrics/overseas-card1.md` | 80 |
+| 海外二卡 | `card2` | `rubrics/overseas-card2.md` | 80 |
+| 海外全本 | `full` | `rubrics/overseas-full.md` | 80 |
+| 国内选题 | `topic_cn` | `rubrics/domestic-topic.md` | 90 |
+| 国内一卡 | `card1_cn` | `rubrics/domestic-card1.md` | 80 |
+| 国内二卡 | `card2_cn` | `rubrics/domestic-card2.md` | 80 |
+| 国内全本 | `full_cn` | `rubrics/domestic-full.md` | 80 |
 
-这些文件在签名保护范围内，使用者改不了。分发者更新：替换文件 → 改 `scripts/flows.py` 的 `rubric_ver` → `python3 build/policy_tool.py sign` → `python3 build/policy_tool.py pack`。
+「通过线」只决定记录里写「通过」还是「未通过」，以及企微推送要不要 @ 人，**不参与打分**——分是审核词自己算的。选题两版都是 90 分唯一通过线（90 以下一律不通过），一卡/二卡/全本都是 80 分及格线且另有硬性过稿条件。改通过线改 `flows.py` 的 `pass_score`。
+
+这些文件在签名保护范围内（共 17 个），使用者改不了。分发者更新：替换文件 → 改 `scripts/flows.py` 的 `rubric_ver` → `python3 build/policy_tool.py sign` → `python3 build/policy_tool.py pack`。
 
 ### 标准放在资料库，这里负责拉下来
 
@@ -353,7 +366,7 @@ python3 build/sync_rubrics.py pull --all --apply    # 确认后真写入
 python3 build/sync_rubrics.py diff --flow card1     # 看某个流程的逐行差异
 ```
 
-映射写在 `build/sync_rubrics.py` 的 `MAPPING` 里（流程 → 资料库 node id → 本地文件）。资料库里还有 6 份本地没有对应流程的（国内 5 份 + 海外集纲），`list` 会列出来。
+映射写在 `build/sync_rubrics.py` 的 `MAPPING` 里（流程 → 资料库 node id → 本地文件），八份都已对应。资料库里还剩 2 份没接流程：海外剧本集纲、国内集纲审核词——按用户要求「集纲暂不加入流程」，只当草稿放着，`list` 会把它们列出来。
 
 **执行顺序不能乱**：`pull --apply` → 改 `flows.py` 的 `rubric_ver`（审核词修订日期变了才需要）→ `sign` → `pack` → `make_installer`。漏了重签，下次启动会因完整性校验失败而拒绝运行。
 

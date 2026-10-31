@@ -1354,7 +1354,9 @@ def cmd_audit(args):
     pushed = False
     if not args.no_push:
         summary = wecom_summary(flow, script_path.name, score, verdict, report_path, missing)
-        ok, msg = push_wecom(cfg, summary, at_all=(score is not None and score < 80))
+        ok, msg = push_wecom(cfg, summary,
+                            at_all=(score is not None
+                                    and score < flows_mod.pass_score(flow)))
         say(f"[企业微信] {'已推送' if ok else '未推送：' + msg}")
         pushed = ok
 
@@ -1376,8 +1378,9 @@ def cmd_audit(args):
         "flow": flow["name"], "rule": flow["rubric"], "rule_ver": flow["rubric_ver"],
         "model": model,
         "scenes": 0, "episodes": count_episodes(body), "chars": len(body),
-        "score": score if score is not None else 0,
-        "passed": bool(score is not None and score >= 80), "issues": 0, "blockers": 0,
+        "score": score,
+        "passed": bool(score is not None and score >= flows_mod.pass_score(flow)),
+        "issues": 0, "blockers": 0,
         "tokens": tokens,
         "prompt_tokens": prompt_n, "cached_tokens": cached_n, "completion_tokens": out_n,
         "cost_cny": cost_cny(model, prompt_n, cached_n, out_n) if not args.mock else 0,
@@ -1637,10 +1640,14 @@ def cmd_doctor(args):
     line("规则包", bool(rules), ", ".join(rules) if rules else "未找到", "执行 init 复制内置规则包")
     try:
         _def = (cfg.get("models") or {}).get("default") or "-"
-        _pairs = [f"{f['name'].replace('审核', '')} {flows_mod.model_for(f, prov, _def)}"
-                  for _, f in flows_mod.list_all()]
-        line("流程模型", True, f"[{prov}] " + " · ".join(_pairs),
+        _ov = [f"{f['name'].replace('审核', '').replace('国内', '')} {flows_mod.model_for(f, prov, _def)}"
+               for k, f in flows_mod.list_all() if not k.endswith("_cn")]
+        _cn = [f"{f['name'].replace('审核', '').replace('国内', '')} {flows_mod.model_for(f, prov, _def)}"
+               for k, f in flows_mod.list_all() if k.endswith("_cn")]
+        line("流程模型", True, f"[{prov}] 海外 " + " · ".join(_ov),
              "改 scripts/flows.py 里各流程的 models 映射")
+        line("国内流程", True, " · ".join(_cn) if _cn else "未接入",
+             "国内四份审核词同时受签名保护，改完要重签")
     except Exception:
         pass
 
@@ -1822,7 +1829,8 @@ def main():
         for k, f in flows_mod.list_all():
             bases = "、".join(l for _, l in f["bases"]) or "无"
             _m = flows_mod.model_for(f, _prov)
-            print(f"{k:8s} {f['name']:8s} 审核词 {f['rubric']}  v{f['rubric_ver']}  "
+            print(f"{k:10s} {f['name']:12s} 审核词 {f['rubric']:22s} v{f['rubric_ver']}  "
+                  f"通过线 {flows_mod.pass_score(f)}  "
                   f"基稿：{bases}  模型[{_prov}]：{_m}")
         return 0
     return cmd_run(args)

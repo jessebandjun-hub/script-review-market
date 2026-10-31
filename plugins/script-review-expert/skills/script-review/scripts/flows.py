@@ -3,6 +3,10 @@
 一个流程 = 一份审核词（提示词）+ 一份待审正文 + 可选基稿。
 不做规则拆解，审核词原文整体作为 system prompt 发给模型。
 
+pass_score 字段 = 该流程的通过线（满分 100）。选题两版用 90（唯一正式通过线），
+一卡/二卡/全本用 80（及格线，且仍有硬性过稿条件）。这个值只决定记录里写「通过」
+还是「未通过」，不参与打分——打分永远由审核词决定。
+
 model 字段 = 该流程默认用的模型（openai 官方），按任务难度分级：
   轻量判断（选题）→ 便宜模型够用；重判断（二卡、全本）→ 顶配模型。
 models 字段 = 其它供应商（中转）上的模型 ID 映射，键为供应商名：
@@ -24,6 +28,7 @@ FLOWS = {
         "script_label": "选题内容",
         "bases": [],
         "tier": "轻",
+        "pass_score": 90,
         "model": "gpt-6-luna",
         "models": {"tuantuan": "gpt-6.1-sol"},
     },
@@ -60,6 +65,56 @@ FLOWS = {
         "model": "gpt-6-astra",
         "models": {"tuantuan": "gpt-6-astra"},
     },
+    # ── 国内四流程（2026-10-31 接入）──────────────────────────────
+    # 审核词来自资料库「国内选题／一卡／二卡／完本」，与海外是两套独立标准，
+    # 不要混用：国内看抖音与微信视频号双端、国内内容导向与合规；
+    # 海外看跨地区融梗、欧美本土化与 TikTok。选题两版都是 90 分唯一通过线，
+    # 一卡/二卡/完本都是 80 分及格线 + 硬性过稿条件。
+    "topic_cn": {
+        "name": "国内选题审核",
+        "alias": ["国内选题审核", "国内选题", "内销选题", "国内选题申报"],
+        "rubric": "domestic-topic.md",
+        "rubric_ver": "2026-10-31",
+        "script_label": "选题内容",
+        "bases": [],
+        "tier": "轻",
+        "pass_score": 90,
+        "model": "gpt-6-luna",
+        "models": {"tuantuan": "gpt-6.1-sol"},
+    },
+    "card1_cn": {
+        "name": "国内一卡审核",
+        "alias": ["国内一卡审核", "国内一卡", "内销一卡"],
+        "rubric": "domestic-card1.md",
+        "rubric_ver": "2026-10-27",
+        "script_label": "一卡正文",
+        "bases": [],
+        "tier": "中",
+        "model": "gpt-6-luna",
+        "models": {"tuantuan": "gpt-6.1-sol"},
+    },
+    "card2_cn": {
+        "name": "国内二卡审核",
+        "alias": ["国内二卡审核", "国内二卡", "内销二卡"],
+        "rubric": "domestic-card2.md",
+        "rubric_ver": "2026-10-27",
+        "script_label": "二卡正文",
+        "bases": [("card1_cn", "一卡正文")],
+        "tier": "重",
+        "model": "gpt-6-luna",
+        "models": {"tuantuan": "gpt-6.1-sol"},
+    },
+    "full_cn": {
+        "name": "国内全本审核",
+        "alias": ["国内全本审核", "国内完本审核", "国内全本", "国内完本", "内销全本"],
+        "rubric": "domestic-full.md",
+        "rubric_ver": "2026-10-27",
+        "script_label": "全文正文",
+        "bases": [("card1_cn", "一卡正文"), ("card2_cn", "二卡正文")],
+        "tier": "重",
+        "model": "gpt-6-astra",
+        "models": {"tuantuan": "gpt-6-astra"},
+    },
 }
 
 
@@ -68,6 +123,16 @@ def model_for(flow, provider=None, default=None):
     prov = str(provider or "openai").strip().lower()
     per = (flow.get("models") or {}) if isinstance(flow, dict) else {}
     return per.get(prov) or (flow.get("model") if isinstance(flow, dict) else None) or default
+
+
+def pass_score(flow, default=80):
+    """该流程的通过线。没写就按 80（多数流程的及格线）。"""
+    if isinstance(flow, dict):
+        try:
+            return int(flow.get("pass_score") or default)
+        except (TypeError, ValueError):
+            return default
+    return default
 
 
 def known_models():

@@ -151,7 +151,9 @@ def get_opener():
                 handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
                 _OPENER = urllib.request.build_opener(handler)
             else:
-                _OPENER = urllib.request.build_opener()
+                # 直连时必须显式清空代理：build_opener() 默认会读环境里的
+                # http_proxy/https_proxy，代理软件一关就变成「连不上中转」
+                _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         return _OPENER
 
 
