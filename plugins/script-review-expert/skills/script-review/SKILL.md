@@ -234,13 +234,52 @@ cd "<技能目录>" && python3 build/migrate.py export
 | 全本审核 | 重 | `gpt-6-astra` | 全局一致性判断，代价最高，用最强模型 |
 
 用户说「这次用 xxx 模型」→ 加 `--model xxx`，只影响这一次。
-用户要改默认 → 改 `scripts/flows.py` 里该流程的 `model` 字段，再 `policy_tool.py sign` + `pack`。
+用户要改默认 → 改 `scripts/flows.py` 里该流程的 `model`（官方用）或 `models.<供应商>`（中转用），再 `policy_tool.py sign` + `pack`。
 
 **报 `model not found` 就是账号里没有这个 ID**，换成账号实际有的；`doctor` 会列出每个流程当前用的模型，方便核对。
 
 **单次输入超过 272,000 token** 时，GPT-6 / 5.6 / 5.5 系列按整个请求 2 倍输入、1.5 倍输出计价。全本特别长时先 `--dry-run` 看规模。
 
 每次审核结束后会打印一行 `[费用] 本次约 ¥x.xx`，金额由 `review.py` 里的 `PRICES` 表按当时价格算出并固化进记录，改价不影响历史。实际单价以账号账单为准。
+
+---
+
+## 换供应商（官方 / 中转）
+
+默认走 OpenAI 官方。也支持 OpenAI 兼容的中转站，已内置两家：
+
+| 供应商 | 接入点 | Key 变量 | 代理 |
+| --- | --- | --- | --- |
+| `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | 需要 |
+| `tuantuan` | `https://hk1.heliumlabz.com/v1` | `TUANTUAN_API_KEY` | 直连，不用代理 |
+
+用户说「换团团 / 用中转站 / 我买了个 API 中转」时，只改 `~/.script-review/.env` 一处：
+
+```
+SR_PROVIDER=tuantuan
+TUANTUAN_API_KEY=sk-...
+```
+
+改完必须重启网关（网关只在启动时读配置）：
+
+```bash
+pkill -f "gateway/server.py" 2>/dev/null; true
+```
+
+**不要为了换供应商去改 `gateway.yaml` 或 `server.py`** —— 那些文件在签名保护里，改了会直接拒绝运行。
+
+各流程在两家的模型映射写在 `scripts/flows.py` 的 `models` 段：
+
+| 流程 | openai | tuantuan |
+| --- | --- | --- |
+| 选题审核 | `gpt-6-luna` | `gpt-6.1-terra` |
+| 一卡审核 | `gpt-6-luna` | `gpt-6.1-terra` |
+| 二卡审核 | `gpt-6-luna` | `gpt-6.1-sol` |
+| 全本审核 | `gpt-6-astra` | `gpt-6.1-sol` |
+
+换第三家中转：在 `config.yaml` 加一段 `providers.<名字>`（`base_url` + `key_env`），`SR_PROVIDER` 填那个名字，代码不用动。
+
+`doctor` 会显示当前供应商、接入点，以及每个流程实际用的模型 ID，先跑它再排查。
 
 ---
 

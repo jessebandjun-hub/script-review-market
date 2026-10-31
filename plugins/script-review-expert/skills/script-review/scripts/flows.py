@@ -3,10 +3,13 @@
 一个流程 = 一份审核词（提示词）+ 一份待审正文 + 可选基稿。
 不做规则拆解，审核词原文整体作为 system prompt 发给模型。
 
-model 字段 = 该流程默认用的模型，按任务难度分级：
+model 字段 = 该流程默认用的模型（openai 官方），按任务难度分级：
   轻量判断（选题）→ 便宜模型够用；重判断（二卡、全本）→ 顶配模型。
+models 字段 = 其它供应商（中转）上的模型 ID 映射，键为供应商名：
+  供应商由 .env 的 SR_PROVIDER 指定（openai / tuantuan），换一家不用改代码。
+  某家没写映射就回落到 model 字段。
   命令行 --model 可临时覆盖；设为 None 表示回退到 config.yaml 的 models.default。
-  注意：账号里没有的模型 ID 会直接报错，改这里即可，不必重签之外的其它地方。
+  注意：账号里没有的模型 ID 会直接报错，改这里即可。
 """
 
 FLOWS = {
@@ -19,6 +22,8 @@ FLOWS = {
         "bases": [],
         "tier": "轻",
         "model": "gpt-6-luna",
+        # 团团AI 没有 luna，轻活给 terra
+        "models": {"tuantuan": "gpt-6.1-terra"},
     },
     "card1": {
         "name": "一卡审核",
@@ -29,6 +34,7 @@ FLOWS = {
         "bases": [],
         "tier": "中",
         "model": "gpt-6-luna",
+        "models": {"tuantuan": "gpt-6.1-terra"},
     },
     "card2": {
         "name": "二卡审核",
@@ -39,6 +45,7 @@ FLOWS = {
         "bases": [("card1", "一卡正文")],
         "tier": "重",
         "model": "gpt-6-luna",
+        "models": {"tuantuan": "gpt-6.1-sol"},
     },
     "full": {
         "name": "全本审核",
@@ -49,8 +56,26 @@ FLOWS = {
         "bases": [("card1", "一卡正文"), ("card2", "二卡正文")],
         "tier": "重",
         "model": "gpt-6-astra",
+        "models": {"tuantuan": "gpt-6.1-sol"},
     },
 }
+
+
+def model_for(flow, provider=None, default=None):
+    """按供应商取该流程该用的模型 ID。没配映射就回落到 model / default。"""
+    prov = str(provider or "openai").strip().lower()
+    per = (flow.get("models") or {}) if isinstance(flow, dict) else {}
+    return per.get(prov) or (flow.get("model") if isinstance(flow, dict) else None) or default
+
+
+def known_models():
+    """所有出现过的模型 ID，供 doctor 展示。"""
+    out = []
+    for f in FLOWS.values():
+        for m in [f.get("model")] + list((f.get("models") or {}).values()):
+            if m and m not in out:
+                out.append(m)
+    return out
 
 
 def resolve(name):

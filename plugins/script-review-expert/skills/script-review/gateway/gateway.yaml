@@ -1,8 +1,21 @@
-# 网关配置 —— 部署在唯一能访问 OpenAI 的机器上
-# 敏感项优先用环境变量：OPENAI_API_KEY、SCRIPT_REVIEW_TOKEN
+# 网关配置 —— 部署在唯一能访问模型接口的机器上
+# 敏感项优先用环境变量：OPENAI_API_KEY / TUANTUAN_API_KEY、SCRIPT_REVIEW_TOKEN
 
 listen_host: 127.0.0.1   # 只有本机编排就保持 127.0.0.1；要让局域网其他机器调用，改成 0.0.0.0 并务必设置 token
 listen_port: 8081
+
+# ---------------- 供应商 ----------------
+# 切哪家：在 ~/.script-review/.env 里写 SR_PROVIDER=tuantuan（一处生效，编排层也读这个）
+# 内置两家，不写下面 providers 段也能用：
+#   openai    OpenAI 官方，https://api.openai.com/v1，需要代理
+#   tuantuan  团团AI 中转，https://hk1.heliumlabz.com/v1，国内直连
+# 换别的中转站：加一段 name -> base_url / key_env 即可，不用改代码
+provider: openai
+providers:
+  tuantuan:
+    base_url: https://hk1.heliumlabz.com/v1
+    key_env: TUANTUAN_API_KEY
+    proxy: direct          # 中转域名国内可达，强制直连，避免被本地代理绕一圈
 
 # 代理：填本机翻墙工具的 HTTP 端口（Clash 常见 7890，V2Ray 常见 10809）
 # 填 "env" 表示读取环境变量 https_proxy；填具体地址则固定走该端口
@@ -21,5 +34,5 @@ max_output_tokens: 16000  # 整篇送审的报告输出上限
 # 填 off 关闭；老模型/中转站不认这个参数时网关会自动剥掉重试
 prompt_cache_retention: 24h
 
-# openai_api_key: sk-...   # 不建议写文件，用环境变量 OPENAI_API_KEY
+# openai_api_key: sk-...   # 不建议写文件，用环境变量写进 ~/.script-review/.env
 # token: 编排层调用网关时用的 Bearer token，用环境变量 SCRIPT_REVIEW_TOKEN

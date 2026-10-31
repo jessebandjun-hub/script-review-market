@@ -46,6 +46,27 @@ MAX_PROMPT_CHARS = 600000
 VALID_SEVERITY = {"blocker", "major", "minor"}
 RETRY_STATUS = {429, 500, 502, 503, 504}
 
+# 内置供应商：不写配置也能用。providers 段可覆盖或新增。
+# 中转（团团AI）是 OpenAI 兼容接口，域名在国内可直连，不需要代理。
+DEFAULT_PROVIDERS = {
+    "openai": {
+        "label": "OpenAI 官方",
+        "base_url": "https://api.openai.com/v1",
+        "key_env": "OPENAI_API_KEY",
+    },
+    "tuantuan": {
+        "label": "团团AI 中转",
+        "base_url": "https://hk1.heliumlabz.com/v1",
+        "key_env": "TUANTUAN_API_KEY",
+    },
+}
+
+# 400 报错里出现这些字样，说明是「参数不被支持」，值得降级重试而不是直接失败
+_CACHE_PARAM_HINTS = ("prompt_cache", "unknown_parameter", "unsupported_parameter",
+                      "unrecognized", "unknown field", "extra fields", "additional properties")
+_EXTRA_FIELD_HINTS = ("unknown_parameter", "unrecognized request argument", "unknown field",
+                      "extra fields not permitted", "additional properties")
+
 
 def load_settings():
     cfg = {}
@@ -68,11 +89,47 @@ def load_settings():
     cfg.setdefault("proxy", "")
     if cfg.get("proxy") and not str(cfg["proxy"]).startswith(("http://", "socks5://", "https://")):
         cfg["proxy"] = f"http://{cfg['proxy']}"
-    cfg["_api_key"] = os.environ.get("OPENAI_API_KEY") or cfg.get("openai_api_key") or ""
     cfg["_token"] = os.environ.get("SCRIPT_REVIEW_TOKEN") or cfg.get("token") or ""
-    # 中转/兼容接口：环境变量优先级最高，方便切换 base_url 而不用改签名内的配置
+
+    # ---------------- 供应商（官方 / 中转） ----------------
+    # 切换方式：.env 里写 SR_PROVIDER=tuantuan，或 gateway.yaml 里写 provider: tuantuan
+    providers = {k: dict(v) for k, v in DEFAULT_PROVIDERS.items()}
+    for name, spec in (cfg.get("providers") or {}).items():
+        if isinstance(spec, dict):
+            merged = providers.get(str(name)) or {}
+            merged.update({k: v for k, v in spec.items() if v is not None})
+            providers[str(name)] = merged
+    cfg["providers"] = providers
+
+    provider = (os.environ.get("SR_PROVIDER") or cfg.get("provider") or "openai")
+    provider = str(provider).strip().lower()
+    if provider not in providers:
+        provider = "openai"
+    cfg["provider"] = provider
+    spec = providers[provider]
+
+    # 接入点：环境变量 > 供应商定义 > 老字段 openai_base_url
+    base_url = spec.get("base_url") or cfg.get("openai_base_url") or DEFAULT_PROVIDERS["openai"]["base_url"]
     if os.environ.get("OPENAI_BASE_URL"):
-        cfg["openai_base_url"] = os.environ["OPENAI_BASE_URL"]
+        base_url = os.environ["OPENAI_BASE_URL"]
+    cfg["openai_base_url"] = str(base_url).rstrip("/")
+
+    # 密钥：先按供应商指定的变量名找，再退回 OPENAI_API_KEY
+    key = ""
+    key_env = spec.get("key_env")
+    if key_env:
+        key = os.environ.get(key_env) or ""
+    key = key or os.environ.get("OPENAI_API_KEY") or spec.get("api_key") or cfg.get("openai_api_key") or ""
+    cfg["_api_key"] = key
+
+    # 代理：供应商可写 proxy: direct 强制直连（中转域名国内可达，走代理反而慢/失败）
+    pxy = spec.get("proxy")
+    if pxy == "direct":
+        cfg["proxy"] = ""
+    elif pxy:
+        cfg["proxy"] = pxy if str(pxy).startswith(("http://", "socks5://", "https://")) else f"http://{pxy}"
+    cfg["label"] = spec.get("label") or provider
+
     if os.environ.get("OPENAI_MODEL"):
         cfg["model"] = os.environ["OPENAI_MODEL"]
     return cfg
@@ -310,7 +367,9 @@ def call_openai(payload):
         })
 
     req = _new_req()
-    degraded = False
+    # 兼容层：中转/第三方兼容接口可能不认某些官方参数，遇到 400 就摘掉再试，最多两次
+    _MAX_DEGRADE = 2
+    degraded = 0
 
     retries = int(SETTINGS.get("retries", 3))
     last = None
@@ -330,6 +389,7 @@ def call_openai(payload):
             if is_prompt:
                 audit({"event": "prompt.ok", "request_id": payload.get("request_id"),
                        "flow": payload.get("flow"), "model": payload.get("model"),
+                       "provider": SETTINGS.get("provider"),
                        "chars": len(content or ""),
                        "tokens": usage.get("total_tokens"),
                        "prompt_tokens": prompt_n, "cached_tokens": cached_n,
@@ -347,18 +407,37 @@ def call_openai(payload):
         except urllib.error.HTTPError as e:
             last = e
             detail = e.read().decode("utf-8", "ignore")[:300]
+            low = detail.lower()
             audit({"event": "openai.http_error", "status": e.code, "detail": detail,
                    "attempt": attempt + 1})
-            # 兼容不认 prompt_cache_* 的中转网关：剥掉这两个字段再试一次
-            if e.code == 400 and "prompt_cache" in detail and not degraded:
-                dropped = [f for f in ("prompt_cache_retention", "prompt_cache_key") if f in req_body]
-                for f in dropped:
-                    req_body.pop(f, None)
-                if dropped:
-                    degraded = True
+            if e.code == 400 and degraded < _MAX_DEGRADE:
+                # 1) 不认 prompt_cache_* 的接口：摘掉这两个字段
+                drop = [f for f in ("prompt_cache_retention", "prompt_cache_key") if f in req_body]
+                if drop and any(h in low for h in _CACHE_PARAM_HINTS):
+                    for f in drop:
+                        req_body.pop(f, None)
+                    degraded += 1
                     retries += 1
                     req = _new_req()
-                    audit({"event": "openai.cache_param_unsupported", "dropped": dropped})
+                    audit({"event": "openai.cache_param_unsupported", "dropped": drop})
+                    continue
+                # 2) 老参数名 max_tokens 被拒：换成 max_completion_tokens
+                if "max_tokens" in req_body and "max_tokens" in low:
+                    req_body["max_completion_tokens"] = req_body.pop("max_tokens")
+                    degraded += 1
+                    retries += 1
+                    req = _new_req()
+                    audit({"event": "openai.max_tokens_unsupported", "provider": SETTINGS.get("provider")})
+                    continue
+                # 3) 整个请求体被指认有未知字段：只留核心字段再试
+                if any(h in low for h in _EXTRA_FIELD_HINTS):
+                    keep = ("model", "messages", "temperature", "max_tokens", "max_completion_tokens")
+                    for f in [k for k in req_body if k not in keep]:
+                        req_body.pop(f, None)
+                    degraded += 1
+                    retries += 1
+                    req = _new_req()
+                    audit({"event": "openai.extra_fields_dropped"})
                     continue
             if e.code in RETRY_STATUS and attempt < retries - 1:
                 time.sleep(2 ** attempt)
@@ -419,6 +498,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/healthz":
             return self._json(200, {
                 "status": "ok",
+                "provider": SETTINGS.get("provider"),
+                "provider_label": SETTINGS.get("label"),
+                "base_url": SETTINGS.get("openai_base_url"),
                 "api_key": bool(SETTINGS["_api_key"]),
                 "proxy": SETTINGS.get("proxy") or "(direct)",
                 "model": SETTINGS["model"],
@@ -492,6 +574,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     host, port = SETTINGS["listen_host"], int(SETTINGS["listen_port"])
     print(f"网关启动: http://{host}:{port}  (代理: {SETTINGS.get('proxy') or '直连'})")
+    print(f"  供应商: {SETTINGS.get('label')} → {SETTINGS.get('openai_base_url')}")
     print(f"  API Key: {'已配置' if SETTINGS['_api_key'] else '未配置（设置 OPENAI_API_KEY 后重启）'}")
     print(f"  鉴权 token: {'已启用' if SETTINGS['_token'] else '未启用（仅限本机使用）'}")
     print(f"  审计日志: {AUDIT_LOG}")

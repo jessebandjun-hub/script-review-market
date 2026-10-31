@@ -61,6 +61,21 @@ EPISODE_RE = re.compile(r"^\s*第\s*[0-9０-９一二三四五六七八九十百
 
 # 模型价目（美元 / 100 万 token）：(输入, 缓存输入, 输出)
 # 只用于把每次审核的花费固化进记录，避免以后调价把历史成本算错。改价只改这里。
+# 内置供应商。和 gateway/server.py 的 DEFAULT_PROVIDERS 保持一致：
+# 中转是 OpenAI 兼容接口，换一家只需要在 .env 里改 SR_PROVIDER。
+PROVIDER_DEFAULTS = {
+    "openai": {
+        "label": "OpenAI 官方",
+        "base_url": "https://api.openai.com/v1",
+        "key_env": "OPENAI_API_KEY",
+    },
+    "tuantuan": {
+        "label": "团团AI 中转",
+        "base_url": "https://hk1.heliumlabz.com/v1",
+        "key_env": "TUANTUAN_API_KEY",
+    },
+}
+
 PRICES = {
     "gpt-6-astra": (10.00, 1.00, 50.00),
     "gpt-6.1-sol": (2.00, 0.10, 10.00),
@@ -135,7 +150,21 @@ def load_config(explicit=None, workspace=None, create_default=False):
     cfg["_workspace"] = Path(str(ws)).expanduser().resolve()
     cfg.setdefault("gateway", {})
     cfg.setdefault("wecom", {})
+    # 供应商：.env 里的 SR_PROVIDER 优先，其次 config.yaml 的 provider，默认官方
+    prov = os.environ.get("SR_PROVIDER") or cfg.get("provider") or "openai"
+    cfg["_provider"] = str(prov).strip().lower() or "openai"
     return cfg
+
+
+def provider_spec(cfg):
+    """当前供应商的接入点与密钥变量名。config.yaml 的 providers 段可覆盖内置值。"""
+    prov = cfg.get("_provider") or "openai"
+    spec = dict(PROVIDER_DEFAULTS.get(prov) or PROVIDER_DEFAULTS["openai"])
+    over = (cfg.get("providers") or {}).get(prov)
+    if isinstance(over, dict):
+        spec.update({k: v for k, v in over.items() if v})
+    spec["name"] = prov
+    return prov, spec
 
 
 def resolve_rule(cfg, rule):
@@ -1228,8 +1257,10 @@ def cmd_audit(args):
     user = "\n".join(user_parts)
 
     est_in = int((len(rubric) + len(user)) / 1.6)
-    model = (args.model or flow.get("model")
-             or (cfg.get("models") or {}).get("default") or "gpt-4.1")
+    model = (args.model
+             or flows_mod.model_for(flow, cfg.get("_provider"),
+                                    (cfg.get("models") or {}).get("default"))
+             or "gpt-4.1")
     say(f"[流程] {flow['name']} · 审核词 {flow['rubric']} v{flow['rubric_ver']}")
     say(f"[材料] 正文 {len(body):,} 字 · 基稿 {len(bases)} 份"
         + (f"（缺：{'、'.join(missing)}）" if missing else ""))
@@ -1523,10 +1554,16 @@ def cmd_doctor(args):
     line("目录结构", not miss, "缺失 " + ",".join(miss) if miss else "inbox / rules / reports 齐全",
          "执行 python3 review.py init")
 
-    key = os.environ.get("OPENAI_API_KEY", "")
-    line("OpenAI Key", bool(key),
-         f"{key[:7]}…{key[-4:]}（{len(key)} 位）" if key else "未配置",
-         f"在 {env_file} 里填 OPENAI_API_KEY=sk-...")
+    prov, pspec = provider_spec(cfg)
+    key_env = pspec.get("key_env") or "OPENAI_API_KEY"
+    key = os.environ.get(key_env, "") or os.environ.get("OPENAI_API_KEY", "")
+    line("接入供应商", True,
+         f"{pspec.get('label', prov)}  ({prov})",
+         "")
+    line("接入点", True, str(pspec.get("base_url") or "-"), "")
+    line("接入 Key", bool(key),
+         f"{key_env} · {key[:7]}…{key[-4:]}（{len(key)} 位）" if key else f"{key_env} 未配置",
+         f"在 {env_file} 里填 {key_env}=...")
 
     hook = os.environ.get("SCRIPT_REVIEW_WECOM") or cfg["wecom"].get("webhook", "")
     line("企微 Webhook", bool(hook),
@@ -1541,6 +1578,9 @@ def cmd_doctor(args):
         up = port_open(host, port)
         line("代理", up, f"{proxy} → 端口{'通' if up else '不通'}",
              f"代理端口 {port} 连不上，确认 Clash/V2Ray 已启动；换端口就改 {env_file} 的 https_proxy")
+    elif prov == "tuantuan":
+        # 中转域名国内可直连，没有代理反而是正常状态
+        line("代理", True, "未设置（中转可直连）", "")
     else:
         line("代理", False, "未设置",
              f"国内访问 api.openai.com 需要代理，在 {env_file} 填 https_proxy=http://127.0.0.1:7890")
@@ -1555,11 +1595,16 @@ def cmd_doctor(args):
              f"最近 {cs['runs']} 次 {cs['rate']:.0f}%"
              f"（{cs['cached']:,} / {cs['prompt']:,} 输入 tokens 走了缓存）")
 
-    # 真正决定能不能干活的一项：OpenAI 到底打不打得到
-    reachable, why = probe_openai(proxy)
-    line("OpenAI 可达性", reachable, why,
-         f"当前代理 {proxy or '(直连)'} 连不上 api.openai.com —— 检查代理软件是否启动，"
-         f"或在 {env_file} 换成能出去的代理端口")
+    # 真正决定能不能干活的一项：当前接入点到底打不打得到
+    _base = str(pspec.get("base_url") or "")
+    _host = _base.split("//")[-1].split("/")[0] or "接入点"
+    reachable, why = probe_openai(proxy, _base)
+    if prov == "openai":
+        _fix = (f"当前代理 {proxy or '(直连)'} 连不上 {_host} —— 检查代理软件是否启动，"
+                f"或在 {env_file} 换成能出去的代理端口")
+    else:
+        _fix = f"连不上 {_host} —— 确认网络能直达该域名；地址换了就改 config.yaml 的 providers 段"
+    line("接入点可达性", reachable, why, _fix)
 
     rules = sorted(p.stem for p in (ws / "rules").glob("*.y*ml") if not p.name.startswith("._")) if (ws / "rules").is_dir() else []
     rules += sorted(p.stem for p in (SKILL_DIR / "rules").glob("*.y*ml") if not p.name.startswith("._"))
@@ -1567,9 +1612,10 @@ def cmd_doctor(args):
     line("规则包", bool(rules), ", ".join(rules) if rules else "未找到", "执行 init 复制内置规则包")
     try:
         _def = (cfg.get("models") or {}).get("default") or "-"
-        _pairs = [f"{f['name'].replace('审核', '')} {f.get('model') or _def}"
+        _pairs = [f"{f['name'].replace('审核', '')} {flows_mod.model_for(f, prov, _def)}"
                   for _, f in flows_mod.list_all()]
-        line("流程模型", True, " · ".join(_pairs), "改 scripts/flows.py 里各流程的 model 字段")
+        line("流程模型", True, f"[{prov}] " + " · ".join(_pairs),
+             "改 scripts/flows.py 里各流程的 models 映射")
     except Exception:
         pass
 
@@ -1746,9 +1792,13 @@ def main():
     if args.cmd == "audit":
         return cmd_audit(args)
     if args.cmd == "flows":
+        _cfg = load_config(getattr(args, "config", None), getattr(args, "workspace", None))
+        _prov = _cfg.get("_provider") or "openai"
         for k, f in flows_mod.list_all():
             bases = "、".join(l for _, l in f["bases"]) or "无"
-            print(f"{k:8s} {f['name']:8s} 审核词 {f['rubric']}  v{f['rubric_ver']}  基稿：{bases}")
+            _m = flows_mod.model_for(f, _prov)
+            print(f"{k:8s} {f['name']:8s} 审核词 {f['rubric']}  v{f['rubric_ver']}  "
+                  f"基稿：{bases}  模型[{_prov}]：{_m}")
         return 0
     return cmd_run(args)
 

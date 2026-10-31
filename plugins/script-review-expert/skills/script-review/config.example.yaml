@@ -6,9 +6,20 @@ workspace: ~/.script-review
 # 默认规则包 id（位于 workspace/rules/ 下）
 default_rule: content-compliance
 
+# 供应商：openai（官方，需代理） / tuantuan（团团AI 中转，国内直连）
+# 实际以 ~/.script-review/.env 里的 SR_PROVIDER 为准；这里只是没设环境变量时的兜底
+provider: openai
+
+# 想加别家中转：写进去即可，name 随便取，SR_PROVIDER 填这个名字
+providers:
+  tuantuan:
+    base_url: https://hk1.heliumlabz.com/v1
+    key_env: TUANTUAN_API_KEY
+
 models:
   # 兜底模型：流程没有单独指定 model 时用它
   # 各流程的模型在 scripts/flows.py 里按难度分级设置（选题轻、二卡全本重）
+  # flows.py 里的 models 段按供应商分别映射，换中转不用改代码
   default: gpt-6.1-sol
 
 gateway:

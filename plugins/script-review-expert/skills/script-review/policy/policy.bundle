@@ -1,7 +1,7 @@
 {
   "format": "script-review-policy/1",
   "version": "1.0.0",
-  "issued_at": "2026-10-31T10:57:42+08:00",
+  "issued_at": "2026-10-31T16:42:26+08:00",
   "issuer": "sandy",
   "notes": "首版 —— 内容合规 + 结构节奏双规则包，每日 10 次、每月 200 次",
   "policy": {
@@ -11,8 +11,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "0e3eea27a09ecec6",
-      "token_hash": "0e193545fad7282cbbc520538a0d5ce27d46694a480fdf689d943908b658fc77"
+      "salt": "0bf9b4e8a6e1e285",
+      "token_hash": "7cdbce6ac3ed12895a6d2f1fdf82ece477e69898fc9e7b7e85b6d181a338b1e7"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -25,15 +25,15 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "3f7cda0cc19b8f11cdb04f1fd40ff084d0f55251713191cdc7d461ca12984792",
+    "scripts/review.py": "fd206e2355e3276609255ffeb804c62da37d4a7d0b6b84e29e374713fe9fda47",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "19ab8001b20ad8a82c6c16fee47bc500415ee7e48336a1b0225ccdb5f0388b05",
     "scripts/envutil.py": "81473464c661d6bd409ae869fd2018e080a0e74181b344211cb2f6761cae9708",
     "scripts/yamlmini.py": "ae1a15a1de2e332ad451a400bd072b3b8f29b80b30277645bb73542fd3b97014",
-    "scripts/flows.py": "933600171b59086cf6911ec8e8600340390150c85588306ab0e6da4d39db8db1",
-    "gateway/server.py": "387a2f0cfc1c11de6c151b1a8367437ccc6d9fc33a1369852a1c31817b4aa51f",
-    "gateway/gateway.yaml": "24766921a15b03b30116f186d56d4273fc62515d0ebc81155e2fd615cb2137f0",
-    "SKILL.md": "9747e90999dae80ceb82c994de73c22ac0921e324e6be2e946a64453f88e679a",
+    "scripts/flows.py": "3f416ed102c1054db440ccae73865bfec6d6d2c752e7b66f4acde222d25f9065",
+    "gateway/server.py": "ffa9867a8465f6b60a7dc9cf1541709c6c86bc6c0e71a79f1bb2cd91073bc2ec",
+    "gateway/gateway.yaml": "ef3ecc5033051d593459b59a990a1d04a6f9b18497b580eb7f98278ed1aadc08",
+    "SKILL.md": "b4f45b993fb9b135f1b7e38c2474b3b276c83e0d5e6eb4340a76a620b048ba8e",
     "rubrics/overseas-topic.md": "4adc774c6b94cf7d7197b83dae5d2f174e4bca26771d4658c77ec2ddbc47c027",
     "rubrics/overseas-card1.md": "527acec621bdc97104299c8e3bf292878d1d27abe07f391cf91992449ad2cffa",
     "rubrics/overseas-card2.md": "59367302c6787437d9deb58feba9aea9dec326b2ce2bdebafd1faec243c16952",
