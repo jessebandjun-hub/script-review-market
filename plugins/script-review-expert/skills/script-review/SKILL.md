@@ -201,7 +201,7 @@ python3 $CLI audit --flow 6 --script "文件" --tester "Jesse"
 
 ---
 
-## 审核记录上报资料库（已自动化，不用手动跑）
+## 审核记录上报资料库（默认自动，失败必须说清）
 
 `audit` 跑完会自己完成上报，你不需要再敲任何命令：
 
@@ -215,20 +215,52 @@ python3 $CLI audit --flow 6 --script "文件" --tester "Jesse"
 - **规模**：剧本字数 / 剧集数 / 场次数
 - **质量**：得分 / 结论 / 问题数 / 阻断项 / 耗时
 
-要手动补推（比如当时选在终端外跑、没有登录态）：
+**上报失败时你必须做的（不许含糊过去）**：只要输出里出现 `[资料库] ❌`、`上报链路不可用`
+或 `这条没进资料库`，就说明记录**没有进表、报告也没有在线页面**。回复用户时必须明确讲两件事：
+「这次记录只在你这台机器上」「报告留在 <本地路径>」，然后给补报办法。
+**不要写成「已归档」「已同步」「已记录到资料库」**——那会让人以为库里有，等月底对账才发现少几条。
+
+要手动补推（比如当时没登录、跑在 WorkBuddy 外面）：
 
 ```bash
 CLI="<技能目录>/scripts/review.py"   # 见《路径约定》
 python3 $CLI records push                  # 上报全部待上报的，含报告上传
 python3 $CLI records push --no-report      # 只写表，不传报告文件
 python3 $CLI records pending               # 先看有哪些积压
+python3 $CLI records where                 # 卡在哪：组件 / 目标 / 可用性
 ```
 
 `audit` 的两个开关：`--no-records` 完全不动资料库；`--no-report-upload` 只写表不传报告。
 
+### 资料库上报失败怎么补
+
+根因只有三类，`records where` 会直接说：
+
+| `records where` 说 | 含义 | 怎么办 |
+|---|---|---|
+| 没找到 space_api.py | 本机没有客户端组件，或装在非常规位置 | 重开/重装 WorkBuddy 客户端（组件自带）；仍找不到就 `SCRIPT_REVIEW_SPACE_API=<绝对路径>`，或写进 `config.yaml` 的 `records.space_api` |
+| 客户端模式，脚本不能直连 | 新版组件要求会话内换票，Python 进程自取不到 token | 由 agent 用 library 技能写表，见下面四步 |
+| 上报目标未配置 | 策略包 `records/settings.json` 丢了 | `python3 $CLI policy verify` 看是否被改坏，不一致就找发布方重发 |
+
+agent 侧补报（客户端模式，换票后 `$TOKEN`、`$SPACE_API` 已就绪，后者路径用 `records where` 第一行拿）：
+
+```bash
+python3 $CLI records payload --wrap > /tmp/rows.json       # 待上报的行，已包好 databaseId
+printf '%s\n%s' "$TOKEN" "$(cat /tmp/rows.json)" \
+  | python3 $SPACE_API space.database.batch-add-records --token-stdin --stdin
+python3 $CLI records set-url --ids <记录id> --url <报告链接>   # 报告传上去后回填
+python3 $CLI records mark --ids <记录id>                      # 确认写进去了再标
+```
+
+**顺序不能变**：先确认写表返回 `success: true`，再 `records mark`。没写进去就标已上报，
+这条记录就永久丢了（本地不会再重推）。报告文件同理：`get-upload-credential` → PUT 到
+`uploadUrl` → `import-local-file`，拿到 `url` 再 `set-url` 回填。
+
+`records payload`（不加 `--wrap`）只输出行数组，给 `--help` 或对账时用。
+
 **表格选项兼容**：表里「流程」还是老的 4 个选项（没有国内/国外前缀）时，脚本会自动退回「一卡审核」这类基础值，并另填一列「标准」= 国内/国外，不会写失败。表改成 8 个选项后自动走新值，无需再改代码。
 
-上报接口只在 WorkBuddy 客户端内可用（走客户端登录态）。真失败时不要标已上报，告诉用户「记录先留在本机，等你被加进『剧本审核记录』空间后再补报」。
+上报接口只在 WorkBuddy 客户端内可用（走客户端登录态）。**任何一步失败都不要把记录标成已上报**。
 
 资料库：团队空间**剧本审核记录** → 表**审核记录**
 `https://www.workbuddy.cn/space/d/vyXtNZHhdaiemU2OpGCiHr`

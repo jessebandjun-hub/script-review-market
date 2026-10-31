@@ -488,74 +488,218 @@ def _row_of(rec, fmap):
 
 # ---------------- 资料库上报（写表 + 传报告） ----------------
 # 目标空间/表格由签名策略包下发的 records/settings.json 决定，使用者不用配。
-# 认证走 WorkBuddy 自带的 library 技能脚本，所以必须在 WorkBuddy 会话里运行。
+# 认证走 WorkBuddy 自带的 library 技能脚本 space_api.py，所以必须在 WorkBuddy 里运行。
+#
+# 「找 space_api.py」本身就是一类 bug 的温床：客户端装在哪、组件是被解包到
+# app.asar.unpacked 还是落在 ~/.workbuddy/plugins 下、Windows 是 per-user 还是
+# Program Files，每种组合都不一样。最早只认 macOS 的 /Applications 一个位置，
+# Windows 上就报「找不到组件」——记录全掉在本地，报告也传不上去。
+# 现在的查找顺序：显式指定 → 上次找到的（缓存）→ 用户级插件目录 → 应用目录 →
+# 有界递归兜底。并且区分组件是「能直接调」还是「客户端模式要换票」两种形态。
 
-def find_space_api():
-    """定位客户端自带的 space_api.py。跨版本、跨平台都尽量找到。"""
-    env = os.environ.get("SCRIPT_REVIEW_SPACE_API", "").strip()
-    if env and Path(env).is_file():
-        return env
-    home = Path.home()
-    rel = Path("resources/app.asar.unpacked/resources/plugins/workbuddy-builtin"
-               "/skills/library/space_api.py")
-    cands = [
-        Path("/Applications/WorkBuddy.app/Contents") / rel,
-        home / "Applications/WorkBuddy.app/Contents" / rel,
-    ]
-    for base in (os.environ.get("LOCALAPPDATA"), os.environ.get("PROGRAMFILES"),
-                 os.environ.get("PROGRAMFILES(X86)")):
-        if base:
-            cands.append(Path(base) / "Programs/WorkBuddy" / rel)
-            cands.append(Path(base) / "WorkBuddy" / rel)
-    for c in cands:
-        if c.is_file():
-            return str(c)
-    for root in ("/Applications", str(home / "Applications")):
-        p = Path(root)
-        if not p.is_dir():
-            continue
-        for hit in p.glob("WorkBuddy*.app/Contents" / rel):
-            return str(hit)
-    return ""
+_SPACE_API_REL = Path("resources/app.asar.unpacked/resources/plugins/workbuddy-builtin"
+                      "/skills/library/space_api.py")
+SPACE_API_CACHE = Path.home() / ".script-review" / "space_api.path"
 
 
-def space_call(api_name, body, timeout=90):
-    """调一个 space agent API，返回 data。失败抛 RuntimeError。"""
-    api = find_space_api()
-    if not api:
-        raise RuntimeError("找不到 space_api.py，无法上报资料库")
+class SpaceError(RuntimeError):
+    """资料库上报失败。code 用来区分处置方式：找不到组件 / 要换票 / 接口报错。"""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def space_api_kind(path):
+    """legacy=能直接调；token=客户端模式，必须由 agent 换票、从 stdin 首行喂进去。"""
     try:
-        proc = subprocess.run(
-            [sys.executable, api, api_name, "--stdin"],
-            input=json.dumps(body, ensure_ascii=False),
-            capture_output=True, text=True, timeout=timeout)
+        head = Path(path).read_text(encoding="utf-8", errors="replace")[:40000]
+    except OSError:
+        return "unknown"
+    if "token_stdin" in head or "--token-stdin" in head or "acquire_token" in head:
+        return "token"
+    return "legacy"
+
+
+def library_token():
+    """agent 换票后临时注入的 token。不落盘、不写配置文件，只在这一个进程里活着。"""
+    return os.environ.get("SCRIPT_REVIEW_LIBRARY_TOKEN", "").strip()
+
+
+def _known_space_api_paths():
+    """已知位置，按命中概率排序。用户级插件目录放最前，因为它不随安装位置变。"""
+    home = Path.home()
+    out = []
+    plugins = home / ".workbuddy" / "plugins"
+    for pat in ("marketplaces/*/skills/library/space_api.py",
+                "cache/*/skill-library/*/space_api.py",
+                "cache/*/*/skills/library/space_api.py",
+                "*/skills/library/space_api.py"):
+        out += sorted(plugins.glob(pat))
+
+    if sys.platform == "darwin":
+        out += [Path("/Applications/WorkBuddy.app/Contents") / _SPACE_API_REL,
+                home / "Applications/WorkBuddy.app/Contents" / _SPACE_API_REL]
+        out += sorted(Path("/Applications").glob("WorkBuddy*.app/Contents/" + str(_SPACE_API_REL)))
+    elif os.name == "nt":
+        subs = ("Programs/WorkBuddy", "Programs/workbuddy", "WorkBuddy", "workbuddy")
+        for key in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "APPDATA", "PROGRAMDATA"):
+            base = os.environ.get(key)
+            if not base:
+                continue
+            for sub in subs:
+                out.append(Path(base) / sub / _SPACE_API_REL)
+    else:
+        for base in ("/opt", "/usr/local", "/usr/lib", str(home / ".local/share")):
+            out += [Path(base) / "WorkBuddy" / _SPACE_API_REL,
+                    Path(base) / "workbuddy" / _SPACE_API_REL]
+    return out
+
+
+def _deep_find_space_api(max_depth=7, budget=60000):
+    """已知位置全没命中时的兜底：只在少数几个根下有限深度地找，不做全盘扫描。"""
+    roots = [Path.home() / ".workbuddy" / "plugins"]
+    if sys.platform == "darwin":
+        roots.append(Path("/Applications"))
+    elif os.name == "nt":
+        for key in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"):
+            base = os.environ.get(key)
+            if base:
+                roots.append(Path(base))
+    skip = {"node_modules", "__pycache__", "Cache", "GPUCache", "logs", "dist"}
+    hits, seen = [], 0
+    for root in roots:
+        if not root.is_dir():
+            continue
+        base_depth = len(root.parts)
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            seen += 1
+            if seen > budget or len(hits) >= 5:
+                return hits
+            if len(Path(dirpath).parts) - base_depth >= max_depth:
+                dirnames[:] = []
+                continue
+            dirnames[:] = [d for d in dirnames if d not in skip and not d.startswith(".")]
+            if "space_api.py" in filenames:
+                hits.append(Path(dirpath) / "space_api.py")
+    return hits
+
+
+def space_api_candidates(cfg=None, deep=True):
+    """按可用性排序的组件路径。能不用换票直接调的排前面。"""
+    seen, found = set(), []
+
+    def add(p):
+        if not p:
+            return
+        try:
+            p = Path(str(p)).expanduser()
+        except (TypeError, ValueError):
+            return
+        if str(p) in seen or not p.is_file():
+            return
+        seen.add(str(p))
+        found.append(p)
+
+    add(os.environ.get("SCRIPT_REVIEW_SPACE_API", ""))
+    add(((cfg or {}).get("records") or {}).get("space_api", ""))
+    if SPACE_API_CACHE.is_file():
+        try:
+            add(SPACE_API_CACHE.read_text(encoding="utf-8").strip())
+        except OSError:
+            pass
+    for p in _known_space_api_paths():
+        add(p)
+    if not found and deep:
+        for p in _deep_find_space_api():
+            add(p)
+    found.sort(key=lambda p: space_api_kind(p) == "token")
+    if found:
+        try:
+            SPACE_API_CACHE.parent.mkdir(parents=True, exist_ok=True)
+            SPACE_API_CACHE.write_text(str(found[0]), encoding="utf-8")
+        except OSError:
+            pass
+    return found
+
+
+def find_space_api(cfg=None):
+    """可用的组件路径（字符串）。找不到返回空串。"""
+    cands = space_api_candidates(cfg)
+    return str(cands[0]) if cands else ""
+
+
+def space_preflight(cfg):
+    """跑审核前先确认上报链路，返回 (可用, 原因, 补救办法)。"""
+    st = record_settings(cfg)
+    if not st.get("space_id") or not st.get("database_id"):
+        return False, "策略包没下发上报目标（缺 space_id / database_id）", ""
+    cands = space_api_candidates(cfg)
+    if not cands:
+        return (False, "本机没找到资料库上报组件 space_api.py",
+                "记录和报告都会留在本地，补报见 SKILL.md《资料库上报失败怎么补》")
+    if not library_token() and all(space_api_kind(p) == "token" for p in cands):
+        return (False, "资料库上报组件是客户端模式，脚本不能直连（要 agent 换票）",
+                "本次记录会留在本地；对 agent 说「补报资料库」即可")
+    return True, "", ""
+
+
+def space_call(api_name, body, timeout=90, cfg=None):
+    """调一个 space agent API，返回 data。失败抛 SpaceError。"""
+    cands = space_api_candidates(cfg)
+    if not cands:
+        raise SpaceError("no_api", "找不到 WorkBuddy 的资料库上报组件 space_api.py"
+                                   "（本机常见位置已逐个找过）")
+    token, api, kind, blocked = library_token(), "", "", ""
+    for p in cands:
+        k = space_api_kind(p)
+        if k == "token" and not token:
+            blocked = str(p)
+            continue
+        api, kind = str(p), k
+        break
+    if not api:
+        raise SpaceError("need_token",
+                         f"资料库上报组件是客户端模式（{blocked}），"
+                         f"调用前需要 agent 换票，脚本无法自取")
+    args = [sys.executable, api, api_name, "--stdin"]
+    payload = json.dumps(body, ensure_ascii=False)
+    stdin_text = payload
+    if kind == "token":
+        args.append("--token-stdin")
+        stdin_text = token + "\n" + payload
+    try:
+        proc = subprocess.run(args, input=stdin_text, capture_output=True, text=True,
+                              timeout=timeout, encoding="utf-8", errors="replace")
     except subprocess.TimeoutExpired:
-        raise RuntimeError(f"{api_name} 超时")
-    raw = (proc.stdout or proc.stderr or "").strip()
+        raise SpaceError("timeout", f"{api_name} 超时（{timeout}s）")
+    raw = (proc.stdout or "").strip()
+    tail = (proc.stderr or "").strip()
     if not raw:
-        raise RuntimeError(f"{api_name} 无输出")
+        raise SpaceError("no_output",
+                         f"{api_name} 无输出" + (f"：{tail[:160]}" if tail else ""))
     try:
         env = json.loads(raw)
     except json.JSONDecodeError:
-        raise RuntimeError(f"{api_name} 返回无法解析：{raw[:160]}")
+        raise SpaceError("bad_json", f"{api_name} 返回无法解析：{raw[:160]}")
     if env.get("error"):
-        raise RuntimeError(str(env["error"]))
+        raise SpaceError("api_error", f"{api_name}：{env['error']}")
     return env.get("data") or {}
 
 
-def upload_report(space_id, path, title=""):
-    """把报告文件传进空间，返回可点开的网址。失败抛 RuntimeError。"""
+def upload_report(space_id, path, title="", cfg=None):
+    """把报告文件传进空间，返回可点开的网址。失败抛 SpaceError。"""
     p = Path(path)
     if not p.is_file():
         return ""
     data = p.read_bytes()
     cred = space_call("space.importer.get-upload-credential",
                       {"fileName": p.name, "fileSize": len(data),
-                       "parentId": space_id})
+                       "parentId": space_id}, cfg=cfg)
     url = (cred.get("uploadUrl") or "").strip()
     cos_key = (cred.get("cosKey") or "").strip()
     if not url or not cos_key:
-        raise RuntimeError("上传凭证缺少 uploadUrl / cosKey")
+        raise SpaceError("no_credential", "上传凭证缺少 uploadUrl / cosKey")
     req = urllib.request.Request(url, data=data, method="PUT")
     try:
         # 显式直连：腾讯云 COS 国内可直达，套一层代理只会更慢，
@@ -586,11 +730,11 @@ def push_record(cfg, rec, fmap, st, want_report=True):
     if want_report and not rec.get("report_url") and rec.get("report_path"):
         try:
             url = upload_report(space_id, rec["report_path"],
-                                title=Path(rec["report_path"]).stem)
+                                title=Path(rec["report_path"]).stem, cfg=cfg)
             if url:
                 rec["report_url"] = url
-        except RuntimeError as e:
-            say(f"[资料库] 报告上传失败，先继续写表：{e}")
+        except SpaceError as e:
+            say(f"[资料库] 报告没传上去，先继续写表：{e}")
 
     row = _row_of(rec, fmap)
     row = _blank_row(row, fmap)
@@ -601,7 +745,7 @@ def push_record(cfg, rec, fmap, st, want_report=True):
     def _add(r):
         # 注意：批量写表即使单条被拒，HTTP 也是 200，拒绝原因藏在 results[].success 里
         out = space_call("space.database.batch-add-records",
-                         {"databaseId": db_id, "records": [r]})
+                         {"databaseId": db_id, "records": [r]}, cfg=cfg)
         for item in out.get("results") or []:
             if not item.get("success"):
                 raise RuntimeError(str(item.get("error") or "写入被拒"))
@@ -609,6 +753,8 @@ def push_record(cfg, rec, fmap, st, want_report=True):
 
     try:
         _add(row)
+    except SpaceError as e:
+        return False, str(e)
     except RuntimeError as e:
         msg = str(e)
         # 库里还是老的 4 个选项：退回基础四值，国内另填「标准」列
@@ -636,6 +782,13 @@ def push_pending(cfg, ids=None, want_report=True):
     if ids:
         keep = set(ids)
         todo = [r for r in todo if r.get("id") in keep]
+    if not todo:
+        return 0, 0, []
+    # 组件缺失 / 要换票这类问题是全局的，逐条报同一句话没有意义，先统一拦一次
+    ready, why, fix = space_preflight(cfg)
+    if not ready:
+        return 0, len(todo), [f"❌ {len(todo)} 条记录没上报：{why}"
+                              + (f"（{fix}）" if fix else "")]
     ok = bad = 0
     detail = []
     for r in todo:
@@ -695,17 +848,53 @@ def cmd_records(args):
                           "url": st.get("database_url", "")}, ensure_ascii=False, indent=2))
         return 0
 
+    if args.action == "where":
+        # 上报链路到底卡在哪：组件、目标、可用性，一次说清
+        cands = space_api_candidates(cfg)
+        if not cands:
+            say("没找到资料库上报组件 space_api.py（本机常见位置已逐个找过）")
+            say("  装好 WorkBuddy 客户端后重试，或用 SCRIPT_REVIEW_SPACE_API=<绝对路径> 指定")
+        for p in cands:
+            say(f"  {space_api_kind(p):<7}{p}")
+        st = record_settings(cfg)
+        say(f"上报目标  {st.get('space_id') or '-'} / {st.get('database_id') or '-'}")
+        ok, why, fix = space_preflight(cfg)
+        say(f"可用性    {'可用' if ok else '不可用：' + why}")
+        if not ok and fix:
+            say(f"补救      {fix}")
+        return 0
+
+    if args.action == "set-url":
+        url = (args.url or "").strip()
+        if not args.ids or not url:
+            say("用法：records set-url --ids <记录id> --url <报告链接>")
+            return 2
+        keep, n = set(args.ids), 0
+        for r in recs:
+            if r.get("id") not in keep:
+                continue
+            f = cfg["_workspace"] / "records" / r.pop("_file")
+            r["report_url"] = url
+            f.write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
+            n += 1
+        say(f"已回填报告链接：{n} 条")
+        return 0
+
     if args.action == "payload":
         # 输出资料库 batch-add-records 直接可用的 JSON 数组（字段名 → 值）
         # 目标表格由签名策略包下发到 records/settings.json，使用者无需配置
-        fmap = record_settings(cfg).get("fields") or {}
+        st = record_settings(cfg)
+        fmap = st.get("fields") or {}
         need = [r for r in recs if not r.get("synced") and r.get("mode") == "live"]
         out = []
         for r in need:
             row = _row_of(r, fmap)
             if row:
                 out.append(row)
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        # --wrap 时直接给出整个请求体，agent 侧可以原样传给 batch-add-records
+        body = ({"databaseId": st.get("database_id", ""), "records": out}
+                if getattr(args, "wrap", False) else out)
+        print(json.dumps(body, ensure_ascii=False, indent=2))
         return 0
 
     if args.action == "push":
@@ -718,6 +907,9 @@ def cmd_records(args):
             say("没有待上报的记录")
         else:
             say(f"上报完成：成功 {ok} 条，失败 {bad} 条")
+            if bad:
+                say("补报方法：python3 $CLI records where 看卡在哪；"
+                    "或对 agent 说「补报资料库」，用 library 技能写表")
         return 0 if bad == 0 else 1
 
     if args.action == "mark":
@@ -1975,6 +2167,13 @@ def cmd_audit(args):
             say(f"[额度] {quota_msg}")
             return 1
         say(f"[额度] {quota_msg}")
+        # 花钱之前先说清「这份报告进不进资料库」。以前是跑完才报错，
+        # 用户以为记录已经进表了，过几天发现库里少一条。
+        if not getattr(args, "no_records", False):
+            ready, why, fix = space_preflight(cfg)
+            if not ready:
+                say(f"[资料库] 上报链路不可用：{why}")
+                say(f"[资料库] {fix}——报告和记录都会留在本地，不影响这次审核结果")
         ensure_gateway_or_die(cfg)
 
     request_id = hashlib.sha256(f"{key}{time.time()}".encode()).hexdigest()[:16]
@@ -2106,6 +2305,10 @@ def cmd_audit(args):
                 want_report=not getattr(args, "no_report_upload", False))
             for line in detail:
                 say(f"[资料库] {line}")
+            if bad_p:
+                say(f"[资料库] 这条没进资料库。报告还在本机：{report_path}")
+                say(f"[资料库] 补报：python3 {Path(__file__).name} records push"
+                    f" --ids {rec['id']}")
         except Exception as e:  # 上报失败不影响审核结果，记录留本地等下次重推
             say(f"[资料库] 自动上报未完成（记录已留本地，可稍后 records push 重推）：{e}")
     say(f"[完成] 耗时 {time.time() - t0:.1f}s")
@@ -2585,6 +2788,33 @@ def cmd_doctor(args):
     rules += sorted(p.stem for p in (SKILL_DIR / "rules").glob("*.y*ml") if not p.name.startswith("._"))
     rules = sorted(set(rules))
     line("规则包", bool(rules), ", ".join(rules) if rules else "未找到", "执行 init 复制内置规则包")
+
+    # 资料库上报：组件在不在、目标配没配、接口通不通。
+    # 任意一项挂了，审核照样能跑完，但记录会悄悄留在本地 —— 所以必须在这里
+    # 显式暴露，而不是等几天后翻表发现少了几条。
+    cands = space_api_candidates(cfg)
+    if cands:
+        kind0 = space_api_kind(cands[0])
+        note = "（客户端模式，需换票，脚本不能直连）" if kind0 == "token" else ""
+        line("上报组件", True, f"{cands[0]}{note}")
+    else:
+        line("上报组件", False, "没找到 space_api.py",
+             "装好 WorkBuddy 客户端（自带该组件），或用环境变量 SCRIPT_REVIEW_SPACE_API=<绝对路径> 指定")
+    rst = record_settings(cfg)
+    line("上报目标", bool(rst.get("space_id") and rst.get("database_id")),
+         rst.get("database_url") or "未配置",
+         "策略包没下发上报目标，先跑 python3 review.py policy verify 看是不是被改坏了")
+    ok_s, why_s, fix_s = space_preflight(cfg)
+    if ok_s:
+        try:
+            _db = space_call("space.database.get-database",
+                             {"databaseId": rst.get("database_id")}, timeout=15, cfg=cfg)
+            line("上报连通", True, f"可写 · {_db.get('name') or _db.get('title') or '表'}")
+        except SpaceError as e:
+            line("上报连通", False, str(e)[:70],
+                 "确认已在本机登录 WorkBuddy，且账号在该团队空间里")
+    else:
+        line("上报连通", False, why_s, fix_s)
     try:
         _def = (cfg.get("models") or {}).get("default") or "-"
         _all = list(flows_mod.list_all())
@@ -2791,11 +3021,16 @@ def main():
     p.add_argument("--force", action="store_true", help="忽略幂等缓存，强制重跑")
 
     p = sub.add_parser("records", help="审核记录：查看 / 上报 / 标记已上报")
-    p.add_argument("action", choices=["list", "pending", "payload", "target", "push", "mark"])
+    p.add_argument("action",
+                   choices=["list", "pending", "payload", "target", "push", "mark",
+                            "where", "set-url"])
     p.add_argument("--json", action="store_true", help="以 JSON 输出（供自动上报使用）")
-    p.add_argument("--ids", nargs="*", help="push/mark 时指定记录 id")
+    p.add_argument("--ids", nargs="*", help="push/mark/set-url 时指定记录 id")
     p.add_argument("--all", action="store_true", help="mark 时标记全部待上报记录")
     p.add_argument("--no-report", action="store_true", help="push 时只写表，不上传报告文件")
+    p.add_argument("--wrap", action="store_true",
+                   help="payload 时输出 batch-add-records 的完整请求体")
+    p.add_argument("--url", help="set-url 时回填的报告链接")
     p.add_argument("--config")
     p.add_argument("--workspace")
 
