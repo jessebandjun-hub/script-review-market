@@ -7,17 +7,24 @@ pass_score 字段 = 该流程的通过线（满分 100）。选题两版用 90�
 一卡/二卡/全本用 80（及格线，且仍有硬性过稿条件）。这个值只决定记录里写「通过」
 还是「未通过」，不参与打分——打分永远由审核词决定。
 
-model 字段 = 该流程默认用的模型（openai 官方），按任务难度分级：
-  轻量判断（选题）→ 便宜模型够用；重判断（二卡、全本）→ 顶配模型。
-models 字段 = 其它供应商（中转）上的模型 ID 映射，键为供应商名：
-  供应商由 .env 的 SR_PROVIDER 指定（openai / tuantuan），换一家不用改代码。
-  团团AI 实测（2026-10-31）：luna 在该 key 的分组下不可用（404 model_not_found
-  for this group），可用的有 gpt-6-astra / gpt-6-sol / gpt-6.1-sol / gpt-6.1-terra。
-  因此轻活也走 sol，全本走 astra；后台给该 key 开通 luna 后把映射改回 luna 即可。
-  某家没写映射就回落到 model 字段。
-  命令行 --model 可临时覆盖；设为 None 表示回退到 config.yaml 的 models.default。
-  注意：账号里没有的模型 ID 会直接报错，改这里即可。
+model 字段 = 该流程在 openai 官方接口上用的模型 ID（按难度分级）。
+  官方没有 terra / sol 这些名字，切回官方时靠它兜底。
+models 字段 = 流程级覆盖，键为供应商名。**八个流程默认都不写**，
+  统一吃下面的 SUPPLIER_DEFAULT，所以换模型只改一处。
+  只有某个流程要特殊对待（比如全本想单独上更强的）才在这里写一行。
+
+供应商由 ~/.script-review/.env 的 SR_PROVIDER 指定（openai / tuantuan），
+换一家不用改代码。命令行 --model 可临时覆盖，优先级最高。
 """
+
+# ── 供应商默认模型（2026-10-31 起全部流程统一走 gpt-6.1-terra）─────────────
+# 改模型只改这一行，八个流程同时生效；某个流程要特殊对待，就在该流程里写
+# "models": {"tuantuan": "gpt-6.1-sol"} 覆盖。
+# 团团AI 实测可用清单（2026-10-31）：gpt-6-astra / gpt-6-sol / gpt-6.1-sol /
+# gpt-6.1-terra / gpt-5.6-sol / gpt-5.6-terra；gpt-6-luna 在该 key 分组下 404。
+# terra 冷启动约 38s，预热后单轮约 7s；整篇审核（1–4 分钟）影响可忽略。
+SUPPLIER_DEFAULT = {"tuantuan": "gpt-6.1-terra"}
+
 
 FLOWS = {
     "topic": {
@@ -34,7 +41,6 @@ FLOWS = {
         "price": "¥0.6–1.0",
         "pass_score": 90,
         "model": "gpt-6-luna",
-        "models": {"tuantuan": "gpt-6.1-sol"},
     },
     "card1": {
         "name": "一卡审核",
@@ -49,7 +55,6 @@ FLOWS = {
         "needs": "一卡正文（全部分集）",
         "price": "¥1.5–3",
         "model": "gpt-6-luna",
-        "models": {"tuantuan": "gpt-6.1-sol"},
     },
     "card2": {
         "name": "二卡审核",
@@ -64,7 +69,6 @@ FLOWS = {
         "needs": "二卡正文 + 一卡正文（建议给）",
         "price": "¥2–4",
         "model": "gpt-6-luna",
-        "models": {"tuantuan": "gpt-6.1-sol"},
     },
     "full": {
         "name": "全本审核",
@@ -79,7 +83,6 @@ FLOWS = {
         "needs": "全文 + 一卡/二卡（建议给）",
         "price": "¥6–10",
         "model": "gpt-6-astra",
-        "models": {"tuantuan": "gpt-6-astra"},
     },
     # ── 国内四流程（2026-10-31 接入）──────────────────────────────
     # 审核词来自资料库「国内选题／一卡／二卡／完本」，与海外是两套独立标准，
@@ -100,7 +103,6 @@ FLOWS = {
         "price": "¥0.6–1.0",
         "pass_score": 90,
         "model": "gpt-6-luna",
-        "models": {"tuantuan": "gpt-6.1-sol"},
     },
     "card1_cn": {
         "name": "国内一卡审核",
@@ -115,7 +117,6 @@ FLOWS = {
         "needs": "一卡正文（全部分集）",
         "price": "¥1.5–3",
         "model": "gpt-6-luna",
-        "models": {"tuantuan": "gpt-6.1-sol"},
     },
     "card2_cn": {
         "name": "国内二卡审核",
@@ -130,7 +131,6 @@ FLOWS = {
         "needs": "二卡正文 + 一卡正文（建议给）",
         "price": "¥2–4",
         "model": "gpt-6-luna",
-        "models": {"tuantuan": "gpt-6.1-sol"},
     },
     "full_cn": {
         "name": "国内全本审核",
@@ -145,16 +145,27 @@ FLOWS = {
         "needs": "全文 + 一卡/二卡（建议给）",
         "price": "¥6–10",
         "model": "gpt-6-astra",
-        "models": {"tuantuan": "gpt-6-astra"},
     },
 }
 
 
 def model_for(flow, provider=None, default=None):
-    """按供应商取该流程该用的模型 ID。没配映射就回落到 model / default。"""
+    """按供应商取该流程该用的模型 ID。
+
+    优先级：流程级 models[供应商] > 全局 SUPPLIER_DEFAULT[供应商] > 流程 model（官方）> default。
+    八个流程都不写 models，全部吃全局默认；要单独调某个流程再写 models 覆盖。
+    """
     prov = str(provider or "openai").strip().lower()
     per = (flow.get("models") or {}) if isinstance(flow, dict) else {}
-    return per.get(prov) or (flow.get("model") if isinstance(flow, dict) else None) or default
+    return (per.get(prov)
+            or SUPPLIER_DEFAULT.get(prov)
+            or (flow.get("model") if isinstance(flow, dict) else None)
+            or default)
+
+
+def has_mapping(flow, provider=None):
+    """该流程在这个供应商下是否拿得到模型 ID（用于 doctor 判红）。"""
+    return bool(model_for(flow, provider))
 
 
 def pass_score(flow, default=80):
@@ -169,7 +180,7 @@ def pass_score(flow, default=80):
 
 def known_models():
     """所有出现过的模型 ID，供 doctor 展示。"""
-    out = []
+    out = list(SUPPLIER_DEFAULT.values())
     for f in FLOWS.values():
         for m in [f.get("model")] + list((f.get("models") or {}).values()):
             if m and m not in out:

@@ -25,7 +25,7 @@ models:
   # 兜底模型：流程没有单独指定 model 时用它
   # 各流程的模型在 scripts/flows.py 里按难度分级设置（选题轻、二卡全本重）
   # flows.py 里的 models 段按供应商分别映射，换中转不用改代码
-  default: gpt-6.1-sol
+  default: gpt-6.1-terra   # 兜底；实际模型见 scripts/flows.py 的 SUPPLIER_DEFAULT
 
 gateway:
   # 网关就跑在本机；如果编排层在其他机器，填那台机器的 IP

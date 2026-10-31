@@ -308,19 +308,18 @@ cd "<技能目录>" && python3 build/migrate.py export
 
 ## 模型分级
 
-四个流程按难度配好了默认模型，用户不需要每次指定：
+**2026-10-31 起八个流程统一走 `gpt-6.1-terra`**（团团中转），不再按难度分档。原因很实在：分档的价值远小于换模型的麻烦，而且混用不同模型会让分数不可比——同一个剧本换个档位复审判分不同，评审就会先怀疑工具。
 
-| 流程 | 档位 | 默认模型 | 依据 |
-| --- | --- | --- | --- |
-| 选题审核 | 轻 | `gpt-6-luna` | 判断创意与对标，输入约 8k token，便宜模型够用 |
-| 一卡审核 | 中 | `gpt-6-luna` | 逐集抓逻辑漏洞 |
-| 二卡审核 | 中 | `gpt-6-luna` | 跟一卡基稿逐条对照 |
-| 全本审核 | 重 | `gpt-6-astra` | 全局一致性判断，代价最高，用最强模型 |
+| 场景 | 实际模型 |
+| --- | --- |
+| 中转（`SR_PROVIDER=tuantuan`，当前） | `gpt-6.1-terra` × 八个流程 |
+| 官方（`SR_PROVIDER=openai`） | 各流程 `model` 字段：选题/一卡/二卡 `gpt-6-luna`，全本 `gpt-6-astra` |
 
 用户说「这次用 xxx 模型」→ 加 `--model xxx`，只影响这一次。
-用户要改默认 → 改 `scripts/flows.py` 里该流程的 `model`（官方用）或 `models.<供应商>`（中转用），再 `policy_tool.py sign` + `pack`。
 
-**报 `model not found` 就是账号里没有这个 ID**，换成账号实际有的；`doctor` 会列出每个流程当前用的模型，方便核对。
+**改默认模型只改一处**：`scripts/flows.py` 顶部的 `SUPPLIER_DEFAULT`，八个流程同时生效。某个流程要特殊对待（比如全本单独上更强的），才在该流程里写 `"models": {"tuantuan": "gpt-6-astra"}` 覆盖。改完要 `policy_tool.py sign` + `pack` 重新分发——模型清单在签名保护范围内，这是为了防止使用者把调用改成更贵的型号烧成本。
+
+`doctor` 会显示当前统一用的是哪个模型，并**直接问供应商要模型清单核对**：名字不存在时当场标红，不用等审核跑到一半才报 `model not found`。
 
 **单次输入超过 272,000 token** 时，GPT-6 / 5.6 / 5.5 系列按整个请求 2 倍输入、1.5 倍输出计价。全本特别长时先 `--dry-run` 看规模。
 
@@ -354,20 +353,19 @@ python3 $CLI gateway restart
 
 **不要为了换供应商去改 `gateway.yaml` 或 `server.py`** —— 那些文件在签名保护里，改了会直接拒绝运行。
 
-各流程在两家的模型映射写在 `scripts/flows.py` 的 `models` 段：
+各流程用的模型由 `scripts/flows.py` 顶部的 `SUPPLIER_DEFAULT` 统一决定，流程级 `models` 只作覆盖：
 
-| 流程 | openai | tuantuan |
+| 供应商 | 八个流程实际用的模型 | 配置位置 |
 | --- | --- | --- |
-| 选题审核 | `gpt-6-luna` | `gpt-6.1-sol` |
-| 一卡审核 | `gpt-6-luna` | `gpt-6.1-sol` |
-| 二卡审核 | `gpt-6-luna` | `gpt-6.1-sol` |
-| 全本审核 | `gpt-6-astra` | `gpt-6-astra` |
+| `tuantuan`（中转，当前） | `gpt-6.1-terra` | `SUPPLIER_DEFAULT["tuantuan"]` |
+| `openai`（官方） | 各流程 `model`：选题/一卡/二卡 `gpt-6-luna`，全本 `gpt-6-astra` | 各流程的 `model` 字段 |
 
 团团的网站上会列出 luna，但**当前这个 key 所属的分组拿不到它**，调用直接返回
-`404 model_not_found: not available for this group`。实测该 key 能用的只有
-`gpt-6-astra` / `gpt-6-sol` / `gpt-6.1-sol` / `gpt-6.1-terra` 四个。
-所以轻活也走 sol（terra 输出更贵，不划算），全本走 astra。
-如果哪天后台给这个 key 开了 luna，把 `models` 里那几行改成 `gpt-6-luna` 再 `sign` + `pack` 即可。
+`404 model_not_found: not available for this group`。实测该 key 可用：
+`gpt-6-astra` / `gpt-6-sol` / `gpt-6.1-sol` / `gpt-6.1-terra` / `gpt-5.6-sol` / `gpt-5.6-terra`。
+
+换模型的动作就一步：改 `SUPPLIER_DEFAULT` 那一行 → `sign` + `pack` → 分发。
+名字写错不用等审核跑完才发现，`doctor` 会拿供应商的模型清单核对并当场标红。
 
 换第三家中转：在 `config.yaml` 加一段 `providers.<名字>`（`base_url` + `key_env`），`SR_PROVIDER` 填那个名字，代码不用动。
 

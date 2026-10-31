@@ -89,6 +89,7 @@ PROVIDER_DEFAULTS = {
 }
 
 PRICES = {
+    "gpt-6.1-terra": (2.00, 0.10, 10.00),   # 暂按 sol 档估，等团团账单出来再校准
     "gpt-6-astra": (10.00, 1.00, 50.00),
     "gpt-6.1-sol": (2.00, 0.10, 10.00),
     "gpt-6-luna": (0.10, 0.01, 0.50),
@@ -2389,6 +2390,37 @@ def cache_stats(n=30):
             "rate": (ct / pt * 100.0) if pt else 0.0}
 
 
+def _check_models_exist(cfg, prov, ids, timeout=8):
+    """问供应商要模型清单，返回其中不存在的 ID。
+
+    拿不到清单（中转不提供 /models、网络不通、没配 Key）时返回 None，
+    表示「无法判断」而不是「全部不存在」—— 误判会让人去改本来正确的配置。
+    """
+    ids = [m for m in (ids or []) if m]
+    if not ids:
+        return None
+    try:
+        _prov, pspec = provider_spec(cfg)
+        base = str(pspec.get("base_url") or "").rstrip("/")
+        key_env = pspec.get("key_env") or "OPENAI_API_KEY"
+        key = os.environ.get(key_env, "") or os.environ.get("OPENAI_API_KEY", "")
+        if not base or not key:
+            return None
+        # 供应商指定了代理就照它来（中转多为 direct）；没指定就实测挑一个能通的
+        _p = pspec.get("proxy")
+        pxy = netutil.normalize(_p) if _p else netutil.choose(base + "/models", timeout=4)
+        req = urllib.request.Request(base + "/models",
+                                     headers={"Authorization": f"Bearer {key}"})
+        with netutil.open_url(req, proxy=pxy, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        have = {str(x.get("id")) for x in (data.get("data") or []) if x.get("id")}
+        if not have:
+            return None
+        return [m for m in ids if m not in have]
+    except Exception:
+        return None
+
+
 def cmd_doctor(args):
     """一条命令体检：密钥、代理、网关、规则包全查一遍。"""
     cfg = load_config(args.config, args.workspace)
@@ -2502,23 +2534,30 @@ def cmd_doctor(args):
     line("规则包", bool(rules), ", ".join(rules) if rules else "未找到", "执行 init 复制内置规则包")
     try:
         _def = (cfg.get("models") or {}).get("default") or "-"
-        _ov = [f"{f['name'].replace('审核', '').replace('国内', '')} {flows_mod.model_for(f, prov, _def)}"
-               for k, f in flows_mod.list_all() if not k.endswith("_cn")]
-        _cn = [f"{f['name'].replace('审核', '').replace('国内', '')} {flows_mod.model_for(f, prov, _def)}"
-               for k, f in flows_mod.list_all() if k.endswith("_cn")]
-        line("流程模型", True, f"[{prov}] 海外 " + " · ".join(_ov),
-             "改 scripts/flows.py 里各流程的 models 映射")
-        # 切供应商时最容易忘的不是代理，是模型 ID。没配专属映射的流程会回落到
-        # 默认模型名，而那个名字往往只在中转站存在 —— 官方接口会报 model not found，
-        # 报错看着像 Key 或权限问题，实际是模型不存在。
-        _nomap = [k for k, f in flows_mod.list_all() if prov not in (f.get("models") or {})]
-        if _nomap:
-            line(f"{prov} 模型映射", False,
-                 f"{len(_nomap)}/{len(list(flows_mod.list_all()))} 个流程回落到 {_def}",
-                 f"切到 {prov} 前先确认 {_def} 在该供应商真实存在，没有就补 "
-                 f"scripts/flows.py 的 models.{prov}，否则每次调用都报 model not found")
-        line("国内流程", True, " · ".join(_cn) if _cn else "未接入",
-             "国内四份审核词同时受签名保护，改完要重签")
+        _all = list(flows_mod.list_all())
+        _ids = {k: flows_mod.model_for(f, prov, _def) for k, f in _all}
+        _uniq = sorted({v for v in _ids.values() if v})
+        if len(_uniq) == 1:
+            line("流程模型", True, f"[{prov}] 八个流程统一 {_uniq[0]}",
+                 "换模型改 scripts/flows.py 的 SUPPLIER_DEFAULT，一处全生效")
+        else:
+            _ov = [f"{f['name'].replace('审核', '').replace('国内', '')} {_ids[k]}"
+                   for k, f in _all if not k.endswith("_cn")]
+            _cn = [f"{f['name'].replace('审核', '').replace('国内', '')} {_ids[k]}"
+                   for k, f in _all if k.endswith("_cn")]
+            line("流程模型", True, f"[{prov}] 海外 " + " · ".join(_ov),
+                 "改 scripts/flows.py 的 SUPPLIER_DEFAULT 或单个流程的 models")
+            line("国内流程", True, " · ".join(_cn) if _cn else "未接入",
+                 "国内四份审核词同时受签名保护，改完要重签")
+
+        # 模型 ID 是最容易在换供应商时炸的东西，而且报错长得像 Key 失效。
+        # 这里直接问供应商要清单，对不上就当场说清楚是哪个名字不存在。
+        _missing = _check_models_exist(cfg, prov, _uniq)
+        if _missing is not None:
+            line("模型可用性", not _missing,
+                 "全部存在" if not _missing else "不存在：" + "、".join(_missing),
+                 "改 scripts/flows.py 的 SUPPLIER_DEFAULT 换成该供应商真实有的名字，"
+                 "否则每次调用都报 model not found")
     except Exception:
         pass
 

@@ -31,8 +31,9 @@ providers:
 proxy: env
 
 openai_base_url: https://api.openai.com/v1
-# 兜底模型：仅当请求里没带 model 时使用。实际按流程分级，见 scripts/flows.py
-model: gpt-6.1-sol
+# 兜底模型：仅当请求里没带 model 时使用。实际模型由 scripts/flows.py 的
+# SUPPLIER_DEFAULT 统一指定（当前八个流程都是 gpt-6.1-terra），这里只是兜底。
+model: gpt-6.1-terra
 timeout: 900            # 整篇送审时模型要写完整报告；全本可能 10 分钟以上，留足
 retries: 3
 max_output_tokens: 16000  # 整篇送审的报告输出上限
