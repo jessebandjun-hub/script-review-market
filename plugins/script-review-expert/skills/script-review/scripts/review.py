@@ -380,6 +380,19 @@ def agent_version():
     return str((b or {}).get("version") or "dev")
 
 
+def day_attempt(cfg, user, ts=""):
+    """当天第几次：数本机历史记录里同人同日的条数 +1。按日期取前缀，第二天自然清零。"""
+    day = (ts or datetime.now().strftime("%Y-%m-%d %H:%M:%S"))[:10]
+    who = (user or "").strip() or current_user()
+    try:
+        n = sum(1 for r in _load_records(cfg)
+                if (str(r.get("user") or "").strip() or current_user()) == who
+                and str(r.get("ts") or "")[:10] == day)
+    except Exception:  # noqa: BLE001  数不出来就当第 1 次，记录不能因为计数挂掉
+        return 1
+    return n + 1
+
+
 def write_record(cfg, info):
     """每次审核产出一条元数据记录，供 WorkBuddy 里的 agent 写入资料库。
 
@@ -387,10 +400,14 @@ def write_record(cfg, info):
     剧本内容留在使用者本机，这是共享记录的前提。
     """
     fp = str(info.get("fingerprint") or "")
+    ts = info.get("ts") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    user = info.get("user") or current_user()
     rec = {
         "id": f"{datetime.now():%Y%m%d%H%M%S}-{fp[:6]}",
-        "ts": info.get("ts") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "user": info.get("user") or current_user(),
+        "ts": ts,
+        "user": user,
+        # 当天第几次（同人同日从 1 递增，跨天清零重算）
+        "attempt": day_attempt(cfg, user, ts),
         "file": info.get("file", ""),
         "fingerprint": fp[:12],
         "flow": info.get("flow", ""),

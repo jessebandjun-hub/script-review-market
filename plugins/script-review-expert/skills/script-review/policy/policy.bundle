@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "1.3.13",
-  "issued_at": "2026-11-01T07:23:47+08:00",
+  "version": "1.3.14",
+  "issued_at": "2026-11-01T07:33:35+08:00",
   "issuer": "sandy",
-  "notes": "企微 webhook 随签名包下发（使用者零配置，根治「每台机器都要配」导致的漏消息）；推送失败自动重试（限频退避 20s），彻底失败落待发箱、下次审核/补报自动补发",
+  "notes": "审核记录表新增「当天第几次」列（同人同日从 1 递增、跨天清零），看板上直接看出每人当天测到第几轮",
   "policy": {
     "quota": {
       "total": 3,
@@ -13,8 +13,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "db285ce41fb16bcc",
-      "token_hash": "356c976fe05055206d71106902ae81f05de9c58c9b2dee94e26071509f88d27b"
+      "salt": "adb15e6d32e8f2df",
+      "token_hash": "29658b6ffde38d3e37c7be6fabb9b204705580ad6902f4782e536a535da01098"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -31,9 +31,9 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "a4165dbf78ba0fe1f2ebf26774a75c17c36385aa07e4191569edee7e7fa526ed",
+    "scripts/review.py": "1b1ed438ee410e9d9136a82086f12d45c6e8c4f011c50e0d874450edbc7ba2df",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
-    "scripts/policy_guard.py": "cc9267196570c9378885d1388d13c0e5d6f57d62ac06edec885cdaeb3eb70e72",
+    "scripts/policy_guard.py": "245e816541172c1329c2c1273e0b7fd95aa4b70324ac23b0ac5f8fbc1d738fd6",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "c405a6140652f18853ebc1bf833eacb164b8fa2c1c2f267f033847e20d6984ee",

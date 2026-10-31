@@ -148,6 +148,8 @@ RECORDS_TARGET = {
     "fields": {
         "ts": {"name": "审核时间", "type": "text"},
         "user": {"name": "使用者", "type": "text"},
+        # 当天这个人的第几次测试（同人同日从 1 递增，跨天清零重算）
+        "attempt": {"name": "当天第几次", "type": "number"},
         "file": {"name": "剧本文件", "type": "text"},
         "fingerprint": {"name": "文件指纹", "type": "text"},
         "flow": {"name": "流程", "type": "select"},
