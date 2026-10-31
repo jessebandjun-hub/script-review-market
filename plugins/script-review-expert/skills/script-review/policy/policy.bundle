@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "1.3.3",
-  "issued_at": "2026-10-31T21:41:35+08:00",
+  "version": "1.3.5",
+  "issued_at": "2026-10-31T22:22:27+08:00",
   "issuer": "sandy",
-  "notes": "每日次数上限 10 → 20（每人 3 个剧本的总额度不变）；八个流程仍统一走 gpt-6.1-terra",
+  "notes": "关闭审核词外泄路径（menu --show 只给元信息、删除 --save-prompt）；交互改为直接开审，菜单降级为兜底",
   "policy": {
     "quota": {
       "total": 3,
@@ -13,8 +13,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "644d4f3a0bd8f3bf",
-      "token_hash": "8e04cabd8ab0fc01f60d8af701afa822fc6e93e89da58bed43b7b87dc4e2e822"
+      "salt": "2141d2b82818ef56",
+      "token_hash": "70e0e97e2b8772f2408da36e38bacf056f4ce14d1887e9c1817fbabfe4f6b906"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -27,7 +27,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "8c0ab1289ae0c71c72a4953ce1f3f4558fd4d9ef7ddfadcbc59903260f3fbae1",
+    "scripts/review.py": "e9e986f8d9f3fbf37b746dbd70b16631ad955c432ccb91ab196f7e728db757ce",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "1e221579090aad689d16cb205b111c5b18c77917628954ddf4c2fdb7413d5754",
     "scripts/envutil.py": "81473464c661d6bd409ae869fd2018e080a0e74181b344211cb2f6761cae9708",
@@ -36,7 +36,7 @@
     "scripts/netutil.py": "091a182056bfd9cc74f5b20488c6b1ca249a0a49535c9728a767498a3e163f78",
     "gateway/server.py": "c305638125cdd3fd14ae7f592c59a5b1d9e93f25d754a72e758901cd3f9b280c",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "69dfe17937103a6425c1c4b84bacaad8ae18c03fb5338f0e620a11447d0e4133",
+    "SKILL.md": "0e5150f4fa77b6556be86d15e9b4c1412dca80756d18abc4108bef8c4d43f84a",
     "rubrics/overseas-topic.md": "0fbdd32357e0877591f73d7a9a26dc566f527796f1319d60f21364b73212995f",
     "rubrics/overseas-card1.md": "527acec621bdc97104299c8e3bf292878d1d27abe07f391cf91992449ad2cffa",
     "rubrics/overseas-card2.md": "59367302c6787437d9deb58feba9aea9dec326b2ce2bdebafd1faec243c16952",

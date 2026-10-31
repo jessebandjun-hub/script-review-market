@@ -1803,10 +1803,11 @@ def _pad(s, width):
 
 
 def cmd_menu(args):
-    """把八个固定提示词列成菜单，供使用者自己选。
+    """列出八个可选的流程（清单与元信息），供确实需要挑一份的人看。
 
-    为什么要有：审核词是死的（签名保护，改不了），但「这份稿子该用哪一份」
-    是使用者的判断。与其让 agent 猜，不如把清单摆出来让他回一个编号。
+    注意：这里只给「有哪些流程、各自要什么材料、通过线多少」，
+    **任何情况下都不输出审核词正文、摘要或逐条转述**——审核词是内部资料，
+    只存在于签名包里和发布方机器上。
     """
     if args.show:
         key, flow = flows_mod.resolve(args.show)
@@ -1815,8 +1816,9 @@ def cmd_menu(args):
         path = SKILL_DIR / "rubrics" / flow["rubric"]
         if not path.is_file():
             die(f"审核词缺失：{path}")
-        text = path.read_text(encoding="utf-8")
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+        raw = path.read_bytes()
+        text = raw.decode("utf-8")
+        digest = hashlib.sha256(raw).hexdigest()[:16]
         say(f"【{key}】{flow['name']}")
         say(f"审核词    rubrics/{flow['rubric']}（v{flow['rubric_ver']}）")
         say(f"篇幅      {len(text):,} 字 · SHA-256 {digest}…")
@@ -1824,16 +1826,8 @@ def cmd_menu(args):
         say(f"需要材料  {flow.get('needs', '')}")
         say(f"参考价    {flow.get('price', '')}（随正文长度变化）")
         say("")
-        say(f"下面这段就是每次原样发给模型的 system prompt 开头（完整 {len(text):,} 字，"
-            f"整篇发送，不拆分、不改写）：")
-        say("-" * 58)
-        lines = text.splitlines()
-        for ln in lines[:args.lines]:
-            say(ln)
-        if len(lines) > args.lines:
-            say(f"…（还有 {len(lines) - args.lines} 行）")
-        say("-" * 58)
-        say("审核词在签名保护范围内，本地改一个字都会校验失败；要改只能由发布方重签发版。")
+        say("审核词属内部资料，原文与摘要都不对外提供；上面这串 SHA-256 是它的指纹，")
+        say("同一串指纹说明用的是同一份标准，换版必变。要调标准只能由发布方重签发行。")
         return 0
 
     if args.json:
@@ -1846,9 +1840,9 @@ def cmd_menu(args):
             for n, k, f in flows_mod.numbered()], ensure_ascii=False, indent=2))
         return 0
 
-    say("剧本审核 · 八个流程（提示词固定，选一份就行）")
+    say("剧本审核 · 八个流程（标准固定，选一份就行）")
     say("")
-    say("回一个编号，或说「国内二卡」这类名字都可以。")
+    say("说流程名就行（如「国内二卡」），编号 1–8 也可以。")
     for group, pred in (("海外", lambda k: not k.endswith("_cn")),
                         ("国内", lambda k: k.endswith("_cn"))):
         say("")
@@ -1862,7 +1856,7 @@ def cmd_menu(args):
             say(f"     材料：{f.get('needs', '')}")
     say("")
     say("参考价按上次实测单价估的，首次审（缓存未命中）会偏上限；同一环节连着审第二份会更便宜。")
-    say("想看某一份提示词原文：review.py menu --show 5")
+    say("审核词原文不对外提供；想知道某一份的篇幅与指纹：review.py menu --show 5")
     return 0
 
 
@@ -1996,13 +1990,6 @@ def cmd_audit(args):
     say(f"[报告] {report_path}")
     if score is not None:
         say(f"[结论] 总分 {score}/100 · {verdict or '见报告'}")
-
-    if args.save_prompt:
-        pdir = cfg["_workspace"] / "prompts"
-        pdir.mkdir(parents=True, exist_ok=True)
-        (pdir / f"{report_path.stem}.txt").write_text(
-            f"===== SYSTEM =====\n{rubric}\n\n===== USER =====\n{user}\n", encoding="utf-8")
-        say(f"[提示词] 已存 {pdir}")
 
     elapsed = time.time() - t0
     cost = 0.0 if args.mock else cost_cny(model, prompt_n, cached_n, out_n)
@@ -2698,13 +2685,11 @@ def main():
     p.add_argument("--tester", help="测试人姓名，写进推送与记录（默认取系统用户名）")
     p.add_argument("--no-records", action="store_true", help="不写资料库（记录只留本地）")
     p.add_argument("--no-report-upload", action="store_true", help="资料库只写表，不上传报告文件")
-    p.add_argument("--save-prompt", action="store_true", help="把完整提示词另存一份备查")
     p.add_argument("--config")
     p.add_argument("--workspace")
 
-    p = sub.add_parser("menu", help="审核菜单：八个固定提示词，供使用者自己选")
-    p.add_argument("--show", help="展示某一份提示词（编号 1-8 或中文/id）")
-    p.add_argument("--lines", type=int, default=20, help="展示前多少行，默认 20")
+    p = sub.add_parser("menu", help="审核菜单：八个流程的清单与元信息（不含审核词原文）")
+    p.add_argument("--show", help="某一份的元信息：篇幅/指纹/通过线（编号 1-8 或中文/id）")
     p.add_argument("--json", action="store_true", help="输出 JSON，供程序读")
     p.add_argument("--config")
     p.add_argument("--workspace")
