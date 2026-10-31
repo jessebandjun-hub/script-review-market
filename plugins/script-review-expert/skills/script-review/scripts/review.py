@@ -692,15 +692,43 @@ def space_call(api_name, body, timeout=90, cfg=None):
     return env.get("data") or {}
 
 
-def upload_report(space_id, path, title="", cfg=None):
-    """把报告文件传进空间，返回可点开的网址。失败抛 SpaceError。"""
+def date_folder(cfg, space_id, day=None):
+    """当天的日期文件夹：有就复用，没有就当场建一个。返回文件夹节点 id。
+
+    报告在推送的那一刻就要归进日期文件夹，不能事后归档——所以这一步
+    是上传报告的前置动作，不是收尾整理。失败抛 SpaceError。
+    """
+    title = (day or datetime.now().strftime("%Y-%m-%d")).strip()
+    # 先找：同名的直接复用，避免一次审核传多份报告时反复建文件夹
+    try:
+        data = space_call("space.workspace.list-nodes",
+                          {"spaceId": space_id, "limit": 200}, cfg=cfg)
+        nodes = data.get("nodes") or []
+        hit = next((n for n in nodes
+                    if (n.get("title") or "").strip() == title), None)
+        if hit:
+            return hit.get("id") or ""
+    except SpaceError:
+        pass  # 列表失败不拦着建，真建重了也只是同名文件夹，可手动合
+    out = space_call("space.importer.create-doc",
+                     {"title": title, "nodeKind": "folder",
+                      "spaceId": space_id, "markdown": "."}, cfg=cfg)
+    fid = (out.get("nodeBlockId") or out.get("nodeId") or "").strip()
+    if not fid:
+        raise SpaceError("no_folder", "建日期文件夹没返回 nodeBlockId")
+    return fid
+
+
+def upload_report(space_id, path, title="", cfg=None, parent_id=""):
+    """把报告文件传进空间（parent_id 指定落点文件夹），返回可点开的网址。失败抛 SpaceError。"""
     p = Path(path)
     if not p.is_file():
         return ""
+    parent = (parent_id or space_id).strip()
     data = p.read_bytes()
     cred = space_call("space.importer.get-upload-credential",
                       {"fileName": p.name, "fileSize": len(data),
-                       "parentId": space_id}, cfg=cfg)
+                       "parentId": parent}, cfg=cfg)
     url = (cred.get("uploadUrl") or "").strip()
     cos_key = (cred.get("cosKey") or "").strip()
     if not url or not cos_key:
@@ -716,7 +744,8 @@ def upload_report(space_id, path, title="", cfg=None):
         raise RuntimeError(f"上传报告失败：{e}")
     info = space_call("space.importer.import-local-file",
                       {"spaceId": space_id, "cosKey": cos_key,
-                       "fileName": p.name, "title": title or p.stem})
+                       "fileName": p.name, "title": title or p.stem,
+                       "parentId": parent})
     return (info.get("url") or "").strip()
 
 
@@ -733,11 +762,20 @@ def push_record(cfg, rec, fmap, st, want_report=True):
     flow = flows_mod.by_name(rec.get("flow")) or {}
 
     if want_report and not rec.get("report_url") and rec.get("report_path"):
+        # 上传前先解析/建当天的日期文件夹，报告直接落进去，根目录不再堆报告。
+        # 文件夹建不成时退回空间根目录——报告总要送到，只是少了分类，当场说出来。
+        parent = ""
+        try:
+            parent = date_folder(cfg, space_id)
+        except SpaceError as e:
+            say(f"[资料库] 日期文件夹没建成（{e}），报告先放空间根目录")
         try:
             url = upload_report(space_id, rec["report_path"],
-                                title=Path(rec["report_path"]).stem, cfg=cfg)
+                                title=Path(rec["report_path"]).stem, cfg=cfg,
+                                parent_id=parent)
             if url:
                 rec["report_url"] = url
+                rec["report_folder"] = parent or space_id
         except SpaceError as e:
             say(f"[资料库] 报告没传上去，先继续写表：{e}")
 

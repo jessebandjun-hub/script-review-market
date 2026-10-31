@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "1.3.9",
-  "issued_at": "2026-11-01T06:34:30+08:00",
+  "version": "1.3.10",
+  "issued_at": "2026-11-01T06:58:05+08:00",
   "issuer": "sandy",
-  "notes": "二卡/全本改稿复查：新增 rubrics/_recheck.md 附录与 --recheck，逐条闭环上次问题（已修复不重复扣分、未修改再次指出、禁止前后矛盾），报告出稿后做清单闭合与分数自洽机器校验",
+  "notes": "报告推送即归类：上报前自动解析/创建当天日期文件夹（形如 2026-11-01），报告直接落进文件夹，空间根目录只留看板与日期文件夹；文件夹建不成时退回根目录并当场提示",
   "policy": {
     "quota": {
       "total": 3,
@@ -13,8 +13,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "70300473a3dff721",
-      "token_hash": "827bdb8d11588fa35d51b42fd396e43681882aa453355158242132b61512284e"
+      "salt": "330228738d01bc1e",
+      "token_hash": "c5ce14cd16dbe2063ba762f65fdaaacdbb25c2d49483c6916c7a9b19de2077aa"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -27,7 +27,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "96adb35fcdb9e2d306cbffc340772d024953f5f5f58ae57593254d6fbf55c703",
+    "scripts/review.py": "08287a03a13b8606767d61269b4e4ee2c200d49b3f6e080c1fd72fa57cfe80c8",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "1e221579090aad689d16cb205b111c5b18c77917628954ddf4c2fdb7413d5754",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -36,7 +36,7 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "c305638125cdd3fd14ae7f592c59a5b1d9e93f25d754a72e758901cd3f9b280c",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "0aea1db8b0ecc00001334d6bbfa78345b725edf18ea0e1e0b42c32c2082227eb",
+    "SKILL.md": "205c113c4ba787cbfa21bdebaf6791ce2789d9cf70e76c5fbb411a8c2d84c6dc",
     "rubrics/_recheck.md": "84de4da802e5476fb00a0255394e184884b2a1555554821acf79388427a714ef",
     "rubrics/overseas-topic.md": "0fbdd32357e0877591f73d7a9a26dc566f527796f1319d60f21364b73212995f",
     "rubrics/overseas-card1.md": "527acec621bdc97104299c8e3bf292878d1d27abe07f391cf91992449ad2cffa",
