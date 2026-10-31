@@ -1,2 +1,8 @@
 .DS_Store
 **/.DS_Store
+
+# 运行时产物，不该进版本库
+*.pid
+**/gateway.log
+**/__pycache__/
+**/*.pyc

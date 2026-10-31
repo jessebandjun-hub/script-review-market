@@ -1,18 +1,20 @@
 {
   "format": "script-review-policy/1",
-  "version": "1.0.0",
-  "issued_at": "2026-10-31T20:24:10+08:00",
+  "version": "1.3.1",
+  "issued_at": "2026-10-31T21:19:03+08:00",
   "issuer": "sandy",
-  "notes": "首版 —— 内容合规 + 结构节奏双规则包，每日 10 次、每月 200 次",
+  "notes": "每人 3 个剧本额度（按剧本计次）+ 签名加额码；代理跨平台自动识别与择优（macOS 系统代理 / Windows 注册表 / PAC 提示）；新增 gateway restart",
   "policy": {
     "quota": {
+      "total": 3,
+      "count_mode": "script",
       "daily": 10,
       "monthly": 200,
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "5909d4fda08f77d1",
-      "token_hash": "2c7b938ed03c2a846313efb4bb2ed3f6dfd32e24d6750b45be1864a6d6e591b2"
+      "salt": "536641155b02c71a",
+      "token_hash": "c63766b72bb41d2d31a1b4c9ade149fb327cadfc794f293032449db25650df9e"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -25,15 +27,16 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "7d6dba0c68f47d47244c93c6f078a54f0b807e8d7bb866222d3c28ce71165621",
+    "scripts/review.py": "366e88147f916c67c9d75a02a0649b8a1b462305d36023deeb148565cd1c9ca7",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
-    "scripts/policy_guard.py": "11617361163e37e48c16aa135d8fceaf5b36711bf2ace4623f983d30a5547662",
+    "scripts/policy_guard.py": "1e221579090aad689d16cb205b111c5b18c77917628954ddf4c2fdb7413d5754",
     "scripts/envutil.py": "81473464c661d6bd409ae869fd2018e080a0e74181b344211cb2f6761cae9708",
     "scripts/yamlmini.py": "ae1a15a1de2e332ad451a400bd072b3b8f29b80b30277645bb73542fd3b97014",
     "scripts/flows.py": "21e40639b1409375e1bbec8fff4aa2b19f8207eb7ae07f5a72e09b3ebaea1414",
-    "gateway/server.py": "613ac2057ac1cd85c6b338c948d7cc4179be3d944cd01235570dad4b565b1b19",
-    "gateway/gateway.yaml": "b3fe83c0802d3d38c222bade9ce11349ce9cf08a5229d8b50b8815b2c5df986e",
-    "SKILL.md": "941e1a8ba1511c95beec8b147cf9f928b1828dcad8225218f3df9e68e2d261b1",
+    "scripts/netutil.py": "091a182056bfd9cc74f5b20488c6b1ca249a0a49535c9728a767498a3e163f78",
+    "gateway/server.py": "c305638125cdd3fd14ae7f592c59a5b1d9e93f25d754a72e758901cd3f9b280c",
+    "gateway/gateway.yaml": "8c4aa2c53a67725503694cc02c12cc004d3c40d04fd16d02351346ccf203f8f8",
+    "SKILL.md": "71569833e19d70b0f79c13092c30f91eef6a27ead4e98952464ab93a4536ce49",
     "rubrics/overseas-topic.md": "0fbdd32357e0877591f73d7a9a26dc566f527796f1319d60f21364b73212995f",
     "rubrics/overseas-card1.md": "527acec621bdc97104299c8e3bf292878d1d27abe07f391cf91992449ad2cffa",
     "rubrics/overseas-card2.md": "59367302c6787437d9deb58feba9aea9dec326b2ce2bdebafd1faec243c16952",

@@ -126,6 +126,8 @@ def quota_text(quota, admin) -> str:
     return "\n".join([
         "# 本文件由签名策略包自动生成，手工修改会在下次启动时被覆盖",
         "limits:",
+        f"  total: {int(quota.get('total', 3))}",
+        f"  count_mode: {quota.get('count_mode', 'script')}",
         f"  daily: {int(quota.get('daily', 0))}",
         f"  monthly: {int(quota.get('monthly', 0))}",
         f"enforcement: {quota.get('enforcement', 'hard')}",
@@ -198,6 +200,8 @@ def policy_summary(bundle):
         "version": bundle.get("version", "?"),
         "issued_at": bundle.get("issued_at", "?"),
         "issuer": bundle.get("issuer", "?"),
+        "total": q.get("total", 0),
+        "count_mode": q.get("count_mode", "script"),
         "daily": q.get("daily", 0),
         "monthly": q.get("monthly", 0),
         "enforcement": q.get("enforcement", "hard"),

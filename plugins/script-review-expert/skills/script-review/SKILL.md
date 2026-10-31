@@ -52,10 +52,18 @@ python3 $CLI doctor
 | doctor 说 | 你要做的 |
 | --- | --- |
 | 缺 Key / 供应商没配 | 按上面问到的渠道写 `.env`（见下方片段）：官方写 `OPENAI_API_KEY`（+ 可选 `https_proxy`）；中转写 `SR_PROVIDER=tuantuan` 与 `TUANTUAN_API_KEY`。写完 **重启网关**，再跑一次 `doctor` 确认。 |
-| 连不上 OpenAI | 官方才需要代理。问端口写进 `https_proxy`；走中转请把 `https_proxy` 注释掉，否则请求会被绕进代理直接失败。 |
+| 连不上 OpenAI | 官方才需代理。`doctor` 的「切官方可行」会把机器上**所有**代理来源逐个实测并告诉你哪个通，把通的那个写进 `gateway.yaml` 的 `proxy` 即可。开了 Clash 的「系统代理」就够了，不必再 export 环境变量。 |
+| 网关活着却报 502 | 系统代理把 `127.0.0.1` 也接走了。新版已强制本机直连；仍报就 `python3 $CLI gateway restart`。 |
+| 切了供应商就全部超时 | 十有八九是代理没跟上。先 `doctor` 看「切官方可行」一行；两个代理端口只有一个通是常态，网关启动时会自动挑可用的那个。 |
 | 工作区不存在 | `python3 $CLI init` |
 | 企微 Webhook 未配置 | **不要主动要**。用户没提就别配；用户说要推群，再教他去企业微信群加机器人拿 webhook（个人微信群没有官方 webhook）。 |
-| 网关未启动 | 不用管，审核时自动拉起；改了 `.env` 才需要 `pkill -f "gateway/server.py"` 让它重读。 |
+| 网关未启动 | 不用管，审核时自动拉起；改了 `.env` 或代理才需要 `python3 $CLI gateway restart` 让它重读。 |
+
+**Windows 和 macOS 的差异，只有三处需要留意**：
+
+1. **系统代理的来源不同**。macOS 读「网络 → 代理」，Windows 读注册表（Internet 选项 → 局域网设置）。两者都不经过环境变量，所以工具自己去读，用户不用 `set HTTPS_PROXY`。唯一读不出来的是公司网络的 **PAC 自动配置脚本**，`doctor` 会明说「检测到 PAC」，此时手动把端口填进 `gateway.yaml` 的 `proxy`。
+2. **停网关的命令**在不同系统上不一样，所以统一走 `python3 $CLI gateway restart`，别用 `pkill`（Windows 没有）或任务管理器（会留下 PID 文件）。
+3. **Windows 控制台是 GBK**，输出里的 ✅ 📊 这类符号可能显示成 `?`，只是显示问题，审核结果不受影响。
 
 **写密钥的正确方式**（不要用 echo 拼字符串，避免转义出错）：
 
@@ -76,7 +84,7 @@ p.write_text(txt, encoding="utf-8")
 os.chmod(p, 0o600)
 print("ok")
 PY
-pkill -f "gateway/server.py" 2>/dev/null; true   # 让网关重读新配置
+python3 $CLI gateway restart   # 让网关重读新配置
 ```
 
 密钥落盘后**不要回显完整 Key**，只说「已存好」。
@@ -241,8 +249,9 @@ python3 $CLI records pending               # 先看有哪些积压
 
 | 用户说 | 你做什么 |
 | --- | --- |
-| 还能审几次 / 配额 | `python3 $CLI quota show`，用一句话报「今日 x/10，本月 y/200」 |
-| 改配额 | 要管理口令，`quota set --daily 20 --monthly 300 --admin-token 口令`。默认口令见策略包，问用户要 |
+| 还能审几次 / 额度 | `python3 $CLI quota show`，一句话报「已用 x/3 个剧本，还剩 y 个」 |
+| 额度用完要加 | 让对方找管理员要加额码，`quota redeem SR1.xxxx.yyyy` 兑完立刻生效，不用重装 |
+| 管理员发加额码 | `quota issue --name 张三 --add 3`，把整行码发给对方（只有发行机能签） |
 | 看审核记录 | `python3 $CLI records list`，列成小表格 |
 | 换模型 | 见《模型分级》，`--model xxx` 只影响这一次，不改默认 |
 | 先看看要花多少 | `--dry-run`，报 token 规模与本次用的模型，不花钱 |
@@ -325,8 +334,10 @@ cd "<技能目录>" && python3 build/migrate.py export
 
 | 供应商 | 接入点 | Key 变量 | 代理 |
 | --- | --- | --- | --- |
-| `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | 需要 |
-| `tuantuan` | `https://hk1.heliumlabz.com/v1` | `TUANTUAN_API_KEY` | 直连，不用代理 |
+| `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | 需要（自动检测系统代理） |
+| `tuantuan` | `https://hk1.heliumlabz.com/v1` | `TUANTUAN_API_KEY` | 强制直连，不用代理 |
+
+代理跟着供应商自动切：每家可以单独写 `proxy`（中转那家内置了 `direct`），没写的沿用全局。所以换供应商时**不需要手动改代理** —— 唯一要确认的是网络真能通，跑一次 `doctor` 看「切官方可行」即可。
 
 用户说「换团团 / 用中转站 / 我买了个 API 中转」时，只改 `~/.script-review/.env` 一处：
 
@@ -338,7 +349,7 @@ TUANTUAN_API_KEY=sk-...
 改完必须重启网关（网关只在启动时读配置）：
 
 ```bash
-pkill -f "gateway/server.py" 2>/dev/null; true
+python3 $CLI gateway restart
 ```
 
 **不要为了换供应商去改 `gateway.yaml` 或 `server.py`** —— 那些文件在签名保护里，改了会直接拒绝运行。
@@ -432,11 +443,26 @@ python3 build/sync_rubrics.py diff --flow card1     # 看某个流程的逐行�
 
 ## 配额与成本护栏
 
-默认每日 10 次、每月 200 次。只有真实调用才计次（`--mock`/`--dry-run` 不计）。改配额需管理口令，每次变更写 `logs/quota-audit.log`。
+**每人 3 个剧本额度**（默认，`quota.yaml` 的 `limits.total`）。口径是「按剧本算」：同一个剧本审选题、一卡、二卡、全本只扣 1 次，第 4 个剧本才需要申请。真实调用才计次，`--mock`/`--dry-run` 不计；**跑失败也不计**——只有出了报告才记。
+
+| 场景 | 命令 |
+| --- | --- |
+| 看还剩几次 | `python3 $CLI quota show` |
+| 使用者兑换加额码 | `python3 $CLI quota redeem SR1.xxxx.yyyy` |
+| 管理员签发加额码 | `python3 $CLI quota issue --name 张三 --add 3`（仅发行机） |
+| 这台电脑换了人用 | `python3 $CLI quota rebind --name 李四`（仅发行机） |
+| 管理员重置某人计数 | `python3 $CLI quota reset --period all --admin-token 口令` |
+
+**额度绑在「人」上。** 首次运行把使用者名字锁进 `~/.script-review/usage-mirror.json`，之后改 `config.yaml` 的 `user.name` 不会重新给额度，只会报「身份已绑定」。想靠改名重来这条路是堵死的。
+
+**计数双副本。** `state.db` 的 usage 表 + `~/.script-review/usage-mirror.json`，读取取两者较大值。删库、删工作区重装，次数还在。
+
+**加额码是签过名的。** 发行机用 `signing.key` 签，客户端用内置公钥验。改一个字符就失效；码里带名字标识，别人的码兑不了；过期也不行。
+
+**能挡住什么**：误操作、随手改配置、删库重装、改名重来、拿别人的码。
+**挡不住什么**：直接改 Python 源码绕过校验。但要同时伪造 `policy.bundle` 签名，得拿到私钥，算力上做不到。
 
 三道成本防线：单剧本最多 60 块；本地日 60 万 / 月 600 万 token；网关侧熔断（超限 429）。第三道在网关进程内，改上层代码绕不过。
-
-**能力边界**：本地校验挡得住误操作和随手改，挡不住文件主人改脚本。真正的硬约束是按人发 OpenAI Project Key 并在后台设月度限额。两者一起用才闭环。
 
 ## 排查
 

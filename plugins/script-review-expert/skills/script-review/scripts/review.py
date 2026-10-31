@@ -9,6 +9,7 @@
 """
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -22,8 +23,17 @@ import html
 import zipfile
 import urllib.request
 import urllib.error
-from datetime import datetime
+import urllib.parse
+from datetime import datetime, timedelta
 from pathlib import Path
+
+# Windows 的管道/控制台默认用 GBK，输出里的 ✅ 📊 会抛 UnicodeEncodeError
+# 直接中断命令。改成编码不了就替换成 ?，宁可显示成问号也不要让审核挂掉。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="replace")
+    except (AttributeError, ValueError, OSError):
+        pass
 
 HERE = Path(__file__).resolve().parent
 SKILL_DIR = HERE.parent
@@ -33,6 +43,7 @@ from envutil import load_dotenv  # noqa: E402
 import policy_guard  # noqa: E402
 import ed25519  # noqa: E402
 import flows as flows_mod  # noqa: E402
+import netutil  # noqa: E402
 
 # 受控分发模式下由签名策略包填充；为空表示开发模式（本地配置说了算）
 POLICY = {"bundle": None}
@@ -205,6 +216,18 @@ def db_conn(cfg):
             file TEXT, rulepack TEXT, model TEXT,
             tokens INTEGER DEFAULT 0, status TEXT)"""
     )
+    # 老库补列：user 是谁审的（按人算额度必须有），stem 是剧本名归一后的值
+    have = {r[1] for r in conn.execute("PRAGMA table_info(usage)")}
+    for col in ("user", "stem"):
+        if col not in have:
+            conn.execute(f"ALTER TABLE usage ADD COLUMN {col} TEXT")
+    # 每人追加的额度（管理员加额码兑换后累加），与 limits.total 相加才是上限
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS entitlement(
+            user TEXT PRIMARY KEY,
+            granted INTEGER DEFAULT 0,
+            note TEXT, updated TEXT)"""
+    )
     return conn
 
 
@@ -234,13 +257,19 @@ def save_run(cfg, rec):
 QUOTA_FILE = "quota.yaml"
 
 DEFAULT_QUOTA = """# 审核配额与授权
-# 修改本文件请走命令：python3 review.py quota set --daily N --admin-token 你的口令
+# 修改本文件请走命令：python3 review.py quota set --total N --admin-token 你的口令
 # 直接手改文件会绕过口令校验，但改动仍会记进 logs/quota-audit.log 之外的差异无法追溯
 
 limits:
-  # 每天/每月最多审核多少个剧本；0 表示不限
-  daily: 10
-  monthly: 200
+  # 每人总共能审几个（0 表示不限）。用完需管理员发加额码。
+  total: 3
+  # 计次口径：
+  #   script = 按剧本算，同一个剧本审选题/一卡/二卡/全本只扣 1 次（推荐）
+  #   run    = 每点一次审核扣 1 次
+  count_mode: script
+  # 每天/每月最多审核多少个剧本；0 表示不限（成本护栏，一般不用动）
+  daily: 0
+  monthly: 0
 
 # hard = 超限直接拒绝；soft = 只告警仍放行
 enforcement: hard
@@ -250,6 +279,28 @@ admin:
   salt: ""
   token_hash: ""
 """
+
+# 剧本名归一用的后缀：把「XX-一卡」「XX v2」「XX终稿」都收敛成「XX」，
+# 这样同一个剧本走几个流程只算一个额度。
+_STEM_TAIL = re.compile(
+    r"([-_ ]*(选题|一卡|二卡|全本|完本|集纲|大纲|分集))+$"
+    r"|([-_ ]*[vV]\d+(\.\d+)?)+$"
+    r"|([-_ ]*(终稿|定稿|修改版|修改稿|修改|新版|旧版|最终版|第\d+版))+$"
+)
+
+
+def script_stem(name):
+    """把文件名收敛成剧本标识，用于「同一剧本只扣一次」。"""
+    raw = Path(str(name or "")).stem.strip()
+    if not raw:
+        return ""
+    out = raw
+    for _ in range(3):  # 后缀可能叠加，比如「XX-一卡 v2」
+        new = _STEM_TAIL.sub("", out).strip()
+        if new == out or not new:
+            break
+        out = new
+    return out or raw
 
 
 # ---------------------------------------------------------------- 审核记录（供上报资料库）
@@ -486,7 +537,9 @@ def upload_report(space_id, path, title=""):
         raise RuntimeError("上传凭证缺少 uploadUrl / cosKey")
     req = urllib.request.Request(url, data=data, method="PUT")
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        # 显式直连：腾讯云 COS 国内可直达，套一层代理只会更慢，
+        # 而且代理软件对云存储域名的分流规则经常是错的（走代理反而 403）。
+        with netutil.open_url(req, timeout=120, proxy="") as resp:
             if getattr(resp, "status", 200) not in (200, 201):
                 raise RuntimeError(f"上传失败 HTTP {resp.status}")
     except urllib.error.URLError as e:
@@ -678,15 +731,28 @@ def load_quota(cfg):
             os.chmod(p, 0o600)
         except OSError:
             pass
-    return load_yaml_file(p) or {}
+    q = load_yaml_file(p) or {}
+    # 老版本只有 daily/monthly，没有「每人总额度」，读到时自动补齐并回写
+    lim = q.get("limits") or {}
+    if "total" not in lim or "count_mode" not in lim:
+        lim.setdefault("total", 3)
+        lim.setdefault("count_mode", "script")
+        q["limits"] = lim
+        try:
+            save_quota(cfg, q)
+        except OSError:
+            pass
+    return q
 
 
 def save_quota(cfg, quota):
     p = quota_path(cfg)
     lines = ["# 审核配额与授权（由 review.py quota 命令维护）", "", "limits:"]
     lim = quota.get("limits") or {}
-    lines.append(f"  daily: {int(lim.get('daily', 0))}")
-    lines.append(f"  monthly: {int(lim.get('monthly', 0))}")
+    lines.append(f"  total: {int(lim.get('total') or 0)}")
+    lines.append(f"  count_mode: {str(lim.get('count_mode') or 'script')}")
+    lines.append(f"  daily: {int(lim.get('daily') or 0)}")
+    lines.append(f"  monthly: {int(lim.get('monthly') or 0)}")
     lines.append("")
     lines.append(f"enforcement: {quota.get('enforcement', 'hard')}")
     lines.append("")
@@ -748,12 +814,199 @@ def usage_counts(cfg):
             "today": today, "month_key": month}
 
 
+def mirror_path():
+    """额度账本的影子副本。故意放在 ~/.script-review 而不是工作区：
+    工作区是使用者天天打开的地方，删库重建太容易；这个目录他不会碰。"""
+    return Path.home() / ".script-review" / "usage-mirror.json"
+
+
+def mirror_raw():
+    try:
+        return json.loads(mirror_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def mirror_save(data):
+    p = mirror_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+
+
+def read_mirror(user):
+    return ((mirror_raw().get("users") or {}).get(user)) or {}
+
+
+def write_mirror(user, used, granted):
+    """只增不减：本地库被删、换机器重装，这里的数字还留着。"""
+    data = mirror_raw()
+    users = data.setdefault("users", {})
+    cur = users.get(user) or {}
+    users[user] = {
+        "used": max(int(cur.get("used") or 0), int(used or 0)),
+        "granted": max(int(cur.get("granted") or 0), int(granted or 0)),
+        "updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    mirror_save(data)
+
+
+def reset_mirror(user):
+    data = mirror_raw()
+    users = data.get("users") or {}
+    if user in users:
+        users[user] = {"used": 0, "granted": int(users[user].get("granted") or 0),
+                       "updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+        mirror_save(data)
+
+
+def quota_identity(cfg):
+    """额度绑在「人」上：首次运行锁定，之后改配置里的名字不会重新给额度。
+
+    这一条是整套限制的地基。名字能从 config.yaml 随手改，不锁住的话
+    改个名就又是 3 次，前面做的全白费。
+    """
+    name = tester_name(cfg)
+    data = mirror_raw()
+    ident = data.get("identity") or {}
+    bound = str(ident.get("name") or "").strip()
+    if not bound:
+        data["identity"] = {"name": name, "osuser": current_user(),
+                            "bound_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+        mirror_save(data)
+        return name
+    if bound == name:
+        return name
+    if policy_guard._is_developer_machine():
+        say(f"[身份] 开发机切换身份：{bound} → {name}（额度按新人重新开始）")
+        data["identity"]["name"] = name
+        mirror_save(data)
+        return name
+    die(f"身份已绑定为「{bound}」，与当前配置的「{name}」不一致。\n"
+        f"  额度按人计算，改名字不会重置。\n"
+        f"  如果确实换了人用这台电脑，请联系管理员重新绑定。")
+
+
+
+def quota_state(cfg, user=None):
+    """某人现在的额度状况。已用次数取「库」与「影子副本」的较大值。"""
+    user = user or quota_identity(cfg)
+    q = load_quota(cfg)
+    lim = q.get("limits") or {}
+    base = int(lim.get("total") or 0)
+    mode = str(lim.get("count_mode") or "script").strip().lower()
+    with db_conn(cfg) as conn:
+        row = conn.execute("SELECT granted FROM entitlement WHERE user=?", (user,)).fetchone()
+        granted = int(row[0]) if row else 0
+        if mode == "run":
+            used = conn.execute("SELECT COUNT(*) FROM usage WHERE user=?", (user,)).fetchone()[0]
+        else:
+            used = conn.execute(
+                "SELECT COUNT(DISTINCT COALESCE(NULLIF(stem,''), file))"
+                " FROM usage WHERE user=?", (user,)).fetchone()[0]
+    mirror = read_mirror(user)
+    used = max(int(used or 0), int(mirror.get("used") or 0))
+    granted = max(granted, int(mirror.get("granted") or 0))
+    limit = (base + granted) if base else 0
+    return {
+        "user": user, "base": base, "granted": granted, "limit": limit,
+        "used": used, "left": (limit - used) if base else 0,
+        "mode": mode, "unlimited": not base,
+    }
+
+
+# ---------------------------------------------------------------- 加额码
+
+CODE_PREFIX = "SR1"
+
+
+def _b32e(raw):
+    return base64.b32encode(raw).decode("ascii").rstrip("=").lower()
+
+
+def _b32d(text):
+    s = str(text).strip().upper()
+    return base64.b32decode(s + "=" * ((-len(s)) % 8))
+
+
+def name_tag(name):
+    """名字压成 8 位标识：码里不出现真名，转发到群里也认不出是谁。"""
+    return hashlib.sha256(str(name).strip().encode("utf-8")).hexdigest()[:8]
+
+
+def signing_seed():
+    p = Path.home() / ".script-review" / "signing.key"
+    if not p.is_file():
+        die(f"没有签名私钥：{p}（只有发行机能签发加额码）")
+    try:
+        seed = bytes.fromhex(p.read_text(encoding="utf-8").strip())
+    except ValueError:
+        die("签名私钥格式不对（应为 64 位 hex）")
+    if len(seed) != 32:
+        die("签名私钥长度不对")
+    return seed
+
+
+def quota_code_make(name, add, days=365):
+    """签发加额码。用私钥签，只有发行机能做——使用者改代码也造不出码。"""
+    add = int(add)
+    if add <= 0:
+        die("加的次数要大于 0：--add 3")
+    exp = (datetime.now() + timedelta(days=int(days))).strftime("%Y%m%d")
+    body = f"{name_tag(name)}|{add}|{exp}"
+    sig = ed25519.sign(signing_seed(), body.encode("utf-8"))
+    return body, f"{CODE_PREFIX}.{_b32e(body.encode())}.{_b32e(sig)}"
+
+
+def quota_code_read(code, user):
+    """验签 + 核对是不是发给当前这个人 + 看有没有过期。"""
+    parts = str(code).strip().replace("\n", "").replace(" ", "").split(".")
+    if len(parts) != 3 or parts[0].upper() != CODE_PREFIX:
+        die("加额码格式不对，应形如 SR1.xxxx.yyyy，请整条复制，别漏掉点号后的部分")
+    try:
+        body = _b32d(parts[1]).decode("utf-8")
+        sig = _b32d(parts[2])
+    except Exception:  # noqa: BLE001
+        die("加额码内容损坏，请让管理员重新发一个")
+    pk = bytes.fromhex(policy_guard.PUBKEY_HEX)
+    if pk == b"\x00" * 32 or not ed25519.verify(pk, body.encode("utf-8"), sig):
+        die("加额码签名无效：不是本工具官方签发，请核对来源后再用")
+    try:
+        tag, add, exp = body.split("|")
+        add = int(add)
+    except ValueError:
+        die("加额码内容损坏，请让管理员重新发一个")
+    if tag != name_tag(user):
+        die(f"这个码不是发给「{user}」的，请向管理员索取你本人的那一个")
+    if exp < datetime.now().strftime("%Y%m%d"):
+        die(f"加额码已过期（{exp[:4]}-{exp[4:6]}-{exp[6:]}），请让管理员重新签发")
+    return add, exp
+
+
+def grant_add(cfg, user, add, note=""):
+    """把加额记进库和影子副本，两边都加。"""
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_conn(cfg) as conn:
+        conn.execute(
+            "INSERT INTO entitlement(user, granted, note, updated) VALUES(?,?,?,?)"
+            " ON CONFLICT(user) DO UPDATE SET granted=granted+?,"
+            " note=?, updated=?",
+            (user, int(add), note, now, int(add), note, now))
+        row = conn.execute("SELECT granted FROM entitlement WHERE user=?", (user,)).fetchone()
+        total_granted = int(row[0]) if row else int(add)
+    st = quota_state(cfg, user)
+    write_mirror(user, st["used"], max(total_granted, st["granted"]))
+    return total_granted
+
+
 DEFAULT_GUARD = {
     "max_chunks_per_review": 60,
     "daily_tokens": 600000,
     "monthly_tokens": 6000000,
 }
-
 
 def guard_limits():
     """成本护栏来自签名策略包，使用者改不了。开发模式下用默认值。"""
@@ -764,7 +1017,7 @@ def guard_limits():
     return g
 
 
-def check_quota(cfg, quiet=False):
+def check_quota(cfg, quiet=False, user=None):
     """返回 (ok, 提示语)。soft 模式下永远 ok，只告警。"""
     q = load_quota(cfg)
     lim = q.get("limits") or {}
@@ -772,11 +1025,15 @@ def check_quota(cfg, quiet=False):
     monthly = int(lim.get("monthly") or 0)
     mode = str(q.get("enforcement") or "hard")
     c = usage_counts(cfg)
+    st = quota_state(cfg, user)
     g = guard_limits()
     day_tok_cap = int(g.get("daily_tokens") or 0)
     mon_tok_cap = int(g.get("monthly_tokens") or 0)
+    unit = "个剧本" if st["mode"] == "script" else "次"
 
     hit = []
+    if not st["unlimited"] and st["used"] >= st["limit"]:
+        hit.append(f"{st['user']} 的额度已用完（{st['used']}/{st['limit']} {unit}）")
     if daily and c["day"] >= daily:
         hit.append(f"今日已审 {c['day']}/{daily}")
     if monthly and c["month"] >= monthly:
@@ -788,6 +1045,8 @@ def check_quota(cfg, quiet=False):
 
     if not hit:
         left = []
+        if not st["unlimited"]:
+            left.append(f"剩 {st['left']}/{st['limit']} {unit}")
         if daily:
             left.append(f"今日剩 {daily - c['day']} 次")
         if monthly:
@@ -799,26 +1058,37 @@ def check_quota(cfg, quiet=False):
     msg = "；".join(hit)
     if mode == "soft":
         return True, f"{msg}（soft 模式放行）"
-    return False, (f"已达审核配额上限：{msg}\n"
-                   f"  次数配额次日/次月自动恢复；token 上限由策略包控制，本地无法调整。\n"
-                   f"  如需提额请联系分发者。")
+    return False, (f"额度不足：{msg}\n"
+                   f"  申请加额请联系管理员，索取加额码后在终端执行：\n"
+                   f"    python3 review.py quota redeem 加额码\n"
+                   f"  拿到码后额度立即生效，不用重装。")
 
 
-def record_usage(cfg, file_name, rulepack, model, tokens=0, status="done"):
+
+def record_usage(cfg, file_name, rulepack, model, tokens=0, status="done", user=None):
     now = datetime.now()
+    user = user or tester_name(cfg)
+    stem = script_stem(file_name)
     with db_conn(cfg) as conn:
         conn.execute(
-            "INSERT INTO usage(ts,day,month,file,rulepack,model,tokens,status) VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO usage(ts,day,month,file,rulepack,model,tokens,status,user,stem)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
             (now.strftime("%Y-%m-%d %H:%M:%S"), now.strftime("%Y-%m-%d"),
-             now.strftime("%Y-%m"), file_name, rulepack, model, int(tokens or 0), status))
+             now.strftime("%Y-%m"), file_name, rulepack, model, int(tokens or 0),
+             status, user, stem))
+    # 同步影子副本：只增不减，删库重装也回得来
+    try:
+        st = quota_state(cfg, user)
+        write_mirror(user, st["used"], st["granted"])
+    except Exception:  # noqa: BLE001  记账失败不能影响审核本身
+        pass
+    return stem
+
 
 
 def cmd_quota(args):
     cfg = load_config(args.config, args.workspace)
-    if POLICY.get("bundle") and args.action != "show":
-        die("当前为受控分发模式：配额与口令由签名策略包统一管理，本地无法修改。\n"
-            "  需要调整额度请联系分发者，拿到新策略包后执行：\n"
-            "  python3 review.py policy update --from 策略包目录")
+    dev = policy_guard._is_developer_machine()
     q = load_quota(cfg)
     c = usage_counts(cfg)
     lim = q.get("limits") or {}
@@ -830,12 +1100,78 @@ def cmd_quota(args):
         return f"{used}/{cap}" + ("（不限）" if not cap else "")
 
     if args.action == "show":
-        say(f"配额配置：{quota_path(cfg)}")
-        say(f"  今日   {fmt(c['day'], daily)}    token {c['day_tokens']:,}")
-        say(f"  本月   {fmt(c['month'], monthly)}    token {c['month_tokens']:,}")
+        user = quota_identity(cfg)
+        st = quota_state(cfg, user)
+        unit = "个剧本" if st["mode"] == "script" else "次"
+        say(f"使用者：{user}")
+        if st["unlimited"]:
+            say(f"  额度   不限（已用 {st['used']} {unit}）")
+        else:
+            extra = f"（含追加 {st['granted']}）" if st["granted"] else ""
+            say(f"  额度   {st['used']}/{st['limit']} {unit}　剩余 {st['left']} {unit}{extra}")
+        say("  口径   " + ("按剧本算（同一剧本多个流程只扣 1 次）"
+                           if st["mode"] == "script" else "每次审核都算一次"))
+        if daily or monthly:
+            say(f"  今日   {fmt(c['day'], daily)}    token {c['day_tokens']:,}")
+            say(f"  本月   {fmt(c['month'], monthly)}    token {c['month_tokens']:,}")
+        say(f"  配置   {quota_path(cfg)}")
         say(f"  超限策略 {mode}")
         adm = (q.get("admin") or {})
-        say(f"  管理口令 {'已设置' if adm.get('token_hash') else '未设置（任何人可改配额）'}")
+        say(f"  管理口令 {'已设置' if adm.get('token_hash') else '未设置（本机可改配额）'}")
+        return 0
+
+    if args.action == "issue":
+        if not dev:
+            die("只有发行机能签发加额码（本机没有签名私钥）")
+        if not args.name or not args.add:
+            die("签发需要指定：--name 张三 --add 3")
+        body, code = quota_code_make(args.name, args.add, args.days or 365)
+        exp = body.split("|")[2]
+        say(f"加额码：{args.name} +{args.add} 个剧本额度，有效至 {exp[:4]}-{exp[4:6]}-{exp[6:]}")
+        say("")
+        say(code)
+        say("")
+        say("把上面这一整行发给对方，他在终端执行：")
+        say(f"  python3 review.py quota redeem {code}")
+        if args.out:
+            out = Path(args.out).expanduser()
+            out.write_text(code + "\n", encoding="utf-8")
+            say(f"  已另存为文件：{out}（不方便粘贴长文本时，让对方用 --file 读取）")
+        audit_quota(cfg, "issue", f"{args.name} +{args.add} exp={exp}")
+        return 0
+
+    if args.action == "redeem":
+        code = args.code or getattr(args, "code_opt", None)
+        if args.file:
+            f = Path(args.file).expanduser()
+            if not f.is_file():
+                die(f"加额码文件不存在：{f}")
+            code = f.read_text(encoding="utf-8").strip()
+        if not code:
+            die("把管理员发给你的加额码整条贴进来：\n"
+                "  python3 review.py quota redeem SR1.xxxx.yyyy")
+        user = quota_identity(cfg)
+        add, exp = quota_code_read(code, user)
+        grant_add(cfg, user, add, note=f"code-exp-{exp}")
+        audit_quota(cfg, "redeem", f"{user} +{add}")
+        st = quota_state(cfg, user)
+        say(f"已为 {user} 增加 {add} 个额度")
+        say(f"  现在 {st['used']}/{st['limit']}，还剩 {st['left']} 个")
+        return 0
+
+    if args.action == "rebind":
+        if not dev:
+            die("只有发行机能重新绑定身份")
+        if not args.name:
+            die("需要指定新人名：--name 李四")
+        data = mirror_raw()
+        old = (data.get("identity") or {}).get("name") or "(未绑定)"
+        data["identity"] = {"name": args.name, "osuser": current_user(),
+                            "bound_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+        mirror_save(data)
+        audit_quota(cfg, "rebind", f"{old} → {args.name}")
+        say(f"身份已重新绑定：{old} → {args.name}（额度按新手重新计算）")
+        say("  只在这台电脑确实换了人时用；换人后旧人的额度记录仍在库里，可查。")
         return 0
 
     ok, why = is_admin(cfg, args.admin_token)
@@ -843,6 +1179,14 @@ def cmd_quota(args):
         die(why)
 
     if args.action == "set":
+        if POLICY.get("bundle") and not dev:
+            die("当前为受控分发模式：额度配置由管理员统一管理，本地无法修改。\n"
+                "  需要加额度请向管理员索取加额码后执行：\n"
+                "    python3 review.py quota redeem 加额码")
+        if args.total is not None:
+            lim["total"] = max(0, args.total)
+        if args.count_mode:
+            lim["count_mode"] = args.count_mode
         if args.daily is not None:
             lim["daily"] = max(0, args.daily)
         if args.monthly is not None:
@@ -851,12 +1195,15 @@ def cmd_quota(args):
         if args.enforcement:
             q["enforcement"] = args.enforcement
         save_quota(cfg, q)
-        audit_quota(cfg, "set", f"daily={lim.get('daily')} monthly={lim.get('monthly')} mode={q.get('enforcement')}")
-        say(f"已更新：每日 {lim.get('daily') or '不限'} · 每月 {lim.get('monthly') or '不限'} · {q.get('enforcement')}")
+        audit_quota(cfg, "set",
+                    f"total={lim.get('total')} mode={lim.get('count_mode')} "
+                    f"daily={lim.get('daily')} monthly={lim.get('monthly')}")
+        say(f"已更新：每人 {lim.get('total') or '不限'} 个剧本额度 · "
+            f"口径 {lim.get('count_mode')} · {q.get('enforcement')}")
         return 0
 
     if args.action == "passwd":
-        if not args.new_token or len(args.new_token) < 6:
+        if args.new_token is None or len(args.new_token) < 6:
             die("新口令至少 6 位：--new-token 你的新口令")
         salt = os.urandom(8).hex()
         q["admin"] = {"salt": salt, "token_hash": token_digest(args.new_token, salt)}
@@ -867,17 +1214,24 @@ def cmd_quota(args):
         return 0
 
     if args.action == "reset":
-        target = args.period or "day"
-        if target == "day":
-            with db_conn(cfg) as conn:
-                conn.execute("DELETE FROM usage WHERE day=?", (c["today"],))
-        else:
-            with db_conn(cfg) as conn:
-                conn.execute("DELETE FROM usage WHERE month=?", (c["month_key"],))
-        audit_quota(cfg, "reset", f"period={target}")
-        say(f"已重置{'今日' if target == 'day' else '本月'}的用量计数（仅清统计，不影响历史 runs 记录）")
+        target = args.period or "all"
+        user = quota_identity(cfg)
+        with db_conn(cfg) as conn:
+            if target == "day":
+                conn.execute("DELETE FROM usage WHERE day=? AND user=?", (c["today"], user))
+            elif target == "month":
+                conn.execute("DELETE FROM usage WHERE month=? AND user=?", (c["month_key"], user))
+            else:
+                conn.execute("DELETE FROM usage WHERE user=?", (user,))
+        if target == "all":
+            reset_mirror(user)
+        audit_quota(cfg, "reset", f"user={user} period={target}")
+        st = quota_state(cfg, user)
+        say(f"已重置 {user} 的{'' if target == 'all' else ('今日' if target == 'day' else '本月')}用量")
+        say(f"  现在 {st['used']}/{st['limit']}，还剩 {st['left']} 个")
         return 0
     return 0
+
 
 
 def cmd_policy(args):
@@ -894,7 +1248,8 @@ def cmd_policy(args):
         s = policy_guard.policy_summary(bundle)
         say(f"策略版本：v{s['version']}　签发于 {s['issued_at']}")
         say(f"签发者：{s['issuer'] or '(未填)'}")
-        say(f"配额：每日 {s['daily']} · 每月 {s['monthly']} · {s['enforcement']}")
+        say(f"额度：每人 {s.get('total') or '不限'} 个剧本（口径 {s.get('count_mode')}）"
+            f" · 每日 {s['daily']} · 每月 {s['monthly']} · {s['enforcement']}")
         say(f"规则包：{', '.join(s['rules'])}")
         say(f"完整性保护：{s['files_guarded']} 个文件")
         if bundle.get("notes"):
@@ -1016,6 +1371,17 @@ def chunk_scenes(scenes, max_chars=6000, overlap=200):
 
 # ---------------------------------------------------------------- 网关
 
+# 代理策略统一交给 netutil：本机直连、外部按「配置 > 环境变量 > 系统代理」。
+# 使用者电脑上装 Clash / 公司代理是常态，写死任何一边都会在另一台机器上炸。
+def _open(req, timeout):
+    """带代理策略的打开。本机地址强制直连，外部地址跟随系统代理。
+
+    曾踩过的坑：系统代理把 127.0.0.1:8081 也接走，网关活着却报 502；
+    反过来只写死直连，切到官方 api.openai.com 时又会因为不走代理而超时。
+    """
+    return netutil.open_url(req, timeout=timeout)
+
+
 def call_gateway(cfg, payload):
     gw = cfg["gateway"]
     url = str(gw.get("url", "")).rstrip("/")
@@ -1034,7 +1400,7 @@ def call_gateway(cfg, payload):
     for attempt in range(retries):
         req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _open(req, timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             last = e
@@ -1058,7 +1424,7 @@ def health(cfg):
     if not url:
         die("config.gateway.url 未配置")
     try:
-        with urllib.request.urlopen(url + "/healthz", timeout=5) as resp:
+        with _open(url + "/healthz", timeout=5) as resp:
             return resp.status, resp.read().decode("utf-8", "ignore")
     except Exception as e:  # noqa: BLE001
         return None, str(e)
@@ -1397,7 +1763,8 @@ def run_one(cfg, path, rulepack, rule_path, args):
     })
     if not args.mock:
         record_usage(cfg, path.name, rule_id, model, tokens_total,
-                     "done" if not failed else "partial")
+                     "done" if not failed else "partial",
+                     user=tester_name(cfg, getattr(args, "tester", None)))
         if tokens_total:
             say(f"[用量] 本次消耗 {tokens_total:,} tokens")
 
@@ -1564,12 +1931,13 @@ def cmd_audit(args):
         return 0
 
     if not args.mock:
-        ensure_gateway_or_die(cfg)
+        # 先算额度再启网关：已经用完就别把服务拉起来了，也省得等几十秒
         quota_ok, quota_msg = check_quota(cfg)
         if not quota_ok:
-            say(f"[配额] {quota_msg}")
+            say(f"[额度] {quota_msg}")
             return 1
-        say(f"[配额] {quota_msg}")
+        say(f"[额度] {quota_msg}")
+        ensure_gateway_or_die(cfg)
 
     request_id = hashlib.sha256(f"{key}{time.time()}".encode()).hexdigest()[:16]
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1667,9 +2035,17 @@ def cmd_audit(args):
         "request_id": request_id, "ts": ts,
     })
     if not args.mock:
-        record_usage(cfg, script_path.name, key, model, tokens, "done")
+        record_usage(cfg, script_path.name, key, model, tokens, "done", user=tester)
         if tokens:
             say(f"[用量] 本次消耗 {tokens:,} tokens")
+        try:
+            st = quota_state(cfg, tester)
+            if not st["unlimited"]:
+                unit = "个剧本" if st["mode"] == "script" else "次"
+                tail = "（这是最后一个，需要更多请联系管理员）" if st["left"] <= 0 else ""
+                say(f"[额度] 已用 {st['used']}/{st['limit']} {unit}，还剩 {st['left']} {unit}{tail}")
+        except Exception:  # noqa: BLE001
+            pass
 
     rec = write_record(cfg, {
         "ts": ts, "file": script_path.name, "user": tester,
@@ -1822,13 +2198,24 @@ def ensure_gateway(cfg, wait=20.0, quiet=False):
         return False, f"网关脚本缺失：{server}"
 
     log = SKILL_DIR / "gateway" / "gateway.log"
+    # 让网关活得比当前命令久。POSIX 用 start_new_session；Windows 上这个参数
+    # 会被静默忽略（不报错，但也不生效），必须改用 creationflags，否则父进程
+    # 一退出子进程可能被一起收走，表现为「刚启动就说网关未运行」。
+    spawn = {}
+    if sys.platform == "win32":
+        flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                 | getattr(subprocess, "DETACHED_PROCESS", 0))
+        if flags:
+            spawn["creationflags"] = flags
+    else:
+        spawn["start_new_session"] = True
     try:
         with open(log, "ab") as lf:
             subprocess.Popen(
                 [sys.executable, str(server)],
                 cwd=str(server.parent),
                 stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
-                start_new_session=True,   # 脱离当前会话，脚本退出后网关继续存活
+                **spawn,
             )
     except OSError as e:
         return False, f"网关启动失败：{e}"
@@ -1858,6 +2245,101 @@ def port_open(host, port, timeout=1.0):
             return True
     except OSError:
         return False
+
+
+def gateway_pids():
+    """在跑的网关进程号。优先读 PID 文件，读不到再按命令行扫。
+
+    Windows 上没有 pgrep，用 PowerShell 的 CIM 查询；老版本网关不写 PID 文件，
+    所以这条兜底路径不能省 —— 升级后第一次重启正好会走到它。
+    """
+    pid_file = SKILL_DIR / "gateway" / "gateway.pid"
+    try:
+        pid = int((pid_file.read_text(encoding="utf-8") or "").strip() or 0)
+    except (OSError, ValueError):
+        pid = 0
+    if pid:
+        try:
+            os.kill(pid, 0)          # Windows 上也支持，进程不在会抛 OSError
+            return [pid]
+        except OSError:
+            pass
+    try:
+        if sys.platform == "win32":
+            cmd = ["powershell", "-NoProfile", "-Command",
+                   "Get-CimInstance Win32_Process | "
+                   "Where-Object { $_.CommandLine -like '*gateway*server.py*' } | "
+                   "ForEach-Object { $_.ProcessId }"]
+        else:
+            cmd = ["pgrep", "-f", "gateway/server.py"]
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    pids = []
+    for tok in (out or "").split():
+        try:
+            n = int(tok.strip())
+        except ValueError:
+            continue
+        if n and n != os.getpid() and n not in pids:
+            pids.append(n)
+    return pids
+
+
+def stop_gateway():
+    """结束网关进程，返回 (找到几个, 说明)。"""
+    pids = gateway_pids()
+    if not pids:
+        return 0, "没找到正在运行的网关"
+    for pid in pids:
+        try:
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)],
+                               capture_output=True, timeout=15)
+            else:
+                os.kill(pid, 15)     # SIGTERM，让 atexit 清掉 PID 文件
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return len(pids), f"已结束 {len(pids)} 个网关进程"
+
+
+def gateway_endpoint(cfg):
+    u = str((cfg.get("gateway") or {}).get("url") or "http://127.0.0.1:8081")
+    p = urllib.parse.urlparse(u)
+    return p.hostname or "127.0.0.1", p.port or 8081
+
+
+def cmd_gateway(args):
+    """查看/重启网关。跨平台 —— 不用记 pkill 和 taskkill 的区别。"""
+    cfg = load_config(args.config, args.workspace)
+    host, port = gateway_endpoint(cfg)
+
+    if args.action == "status":
+        status, body = health(cfg)
+        if not status:
+            say(f"网关未运行　{cfg['gateway'].get('url')}")
+            return 1
+        info = {}
+        try:
+            info = json.loads(body)
+        except (json.JSONDecodeError, TypeError):
+            pass
+        say(f"网关运行中　{cfg['gateway'].get('url')}")
+        say(f"  供应商 {info.get('provider_label', '?')} · {info.get('base_url', '?')}")
+        say(f"  代理   {info.get('proxy', '?')}　来源 {info.get('proxy_source', '?')}")
+        return 0
+
+    found, msg = stop_gateway()
+    say(f"[网关] {msg}")
+    if found:
+        deadline = time.time() + 10
+        while port_open(host, port) and time.time() < deadline:
+            time.sleep(0.3)
+        if port_open(host, port):
+            say(f"[网关] 端口 {port} 仍被占用，可能有别的程序")
+    ok, msg2 = ensure_gateway(cfg)
+    say(f"[网关] {msg2}")
+    return 0 if ok else 1
 
 
 def probe_openai(proxy, base_url="https://api.openai.com/v1"):
@@ -1943,23 +2425,36 @@ def cmd_doctor(args):
          (hook[:38] + "…") if hook else "未配置",
          f"在 {env_file} 里填 SCRIPT_REVIEW_WECOM=https://qyapi.weixin.qq.com/...")
 
-    proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY") or ""
-    if str(pspec.get("proxy") or "").lower() == "direct":
-        # 供应商要求直连（中转域名国内可达），环境里的代理对它不生效
-        line("代理", True, "直连（供应商指定，不走代理）", "")
-    elif proxy:
-        from urllib.parse import urlparse
-        u = urlparse(proxy if "//" in proxy else "http://" + proxy)
-        host, port = u.hostname or "127.0.0.1", u.port or 80
-        up = port_open(host, port)
-        line("代理", up, f"{proxy} → 端口{'通' if up else '不通'}",
-             f"代理端口 {port} 连不上，确认 Clash/V2Ray 已启动；换端口就改 {env_file} 的 https_proxy")
-    elif prov == "tuantuan":
-        # 中转域名国内可直连，没有代理反而是正常状态
-        line("代理", True, "未设置（中转可直连）", "")
+    # 代理：三种来源都要查。只读环境变量是最容易误判的一种 ——
+    # macOS 的「系统代理」改的是网络设置、不写环境变量，从程序坞启动的进程
+    # 读不到终端里 export 的 HTTPS_PROXY，于是被判定成"没有代理"。
+    gw_yaml = SKILL_DIR / "gateway" / "gateway.yaml"
+    gw_pxy_cfg = ""
+    if gw_yaml.is_file():
+        gw_pxy_cfg = str((load_yaml_file(gw_yaml) or {}).get("proxy") or "").strip()
+    # 全局代理：gateway.yaml 写了具体地址就用它，写 env/system/auto 或留空则逐级去猜
+    global_pxy, global_src = netutil.resolve(gw_pxy_cfg)
+    if global_src == "配置":
+        global_src = "gateway.yaml"
+    prov_pxy = str(pspec.get("proxy") or "").strip()
+    if prov_pxy:
+        pxy, pxy_src = netutil.resolve(prov_pxy)
+        pxy_src = f"供应商 {prov} 指定"
     else:
-        line("代理", False, "未设置",
-             f"国内访问 api.openai.com 需要代理，在 {env_file} 填 https_proxy=http://127.0.0.1:7890")
+        pxy, pxy_src = global_pxy, global_src
+    if netutil.is_socks(pxy):
+        line("代理", False, f"{netutil.mask(pxy)}（SOCKS）",
+             "Python 标准库不支持 SOCKS5，换成 HTTP 端口：gateway.yaml 里写 proxy: http://127.0.0.1:7890")
+    elif pxy:
+        u = urllib.parse.urlparse(pxy)
+        up = port_open(u.hostname or "127.0.0.1", u.port or 80)
+        line("代理", up, f"{netutil.mask(pxy)}　来源: {pxy_src}",
+             f"代理端口连不上 —— 确认代理软件已启动、端口没变（来源: {pxy_src}）")
+    elif prov == "openai":
+        line("代理", False, "未检测到（直连）",
+             f"官方接口在国内直连不通。开代理，或在 gateway.yaml 写 proxy: http://127.0.0.1:7890")
+    else:
+        line("代理", True, f"直连　来源: {pxy_src}", "")
 
     status, body = health(cfg)
     gw_ok = bool(status)
@@ -1974,13 +2469,32 @@ def cmd_doctor(args):
     # 真正决定能不能干活的一项：当前接入点到底打不打得到
     _base = str(pspec.get("base_url") or "")
     _host = _base.split("//")[-1].split("/")[0] or "接入点"
-    reachable, why = probe_openai(proxy, _base)
+    reachable, why = probe_openai(pxy, _base)
     if prov == "openai":
-        _fix = (f"当前代理 {proxy or '(直连)'} 连不上 {_host} —— 检查代理软件是否启动，"
-                f"或在 {env_file} 换成能出去的代理端口")
+        _fix = (f"当前代理 {netutil.mask(pxy) or '(直连)'} 连不上 {_host} —— 检查代理软件是否启动，"
+                f"或在 gateway.yaml 换一个能出去的端口")
     else:
         _fix = f"连不上 {_host} —— 确认网络能直达该域名；地址换了就改 config.yaml 的 providers 段"
     line("网络可达性", reachable, why, _fix)
+
+    # 切换前先知道另一个人能不能到。当前用中转时，顺手验一下官方接口通不通 ——
+    # 否则切过去才发现没配代理，整条产线停在那里等超时。
+    if prov != "openai":
+        _o = "https://api.openai.com/v1/models"
+        _cands = netutil.candidates()
+        if not _cands:
+            line("切官方可行", False, "机器上没有任何可用代理",
+                 "切到官方接口前先开代理，并在 gateway.yaml 写 proxy: http://127.0.0.1:7890")
+        else:
+            _rows = [(p, why) + netutil.probe(_o, proxy=p, timeout=6) for p, why in _cands]
+            _good = [r for r in _rows if r[2]]
+            _detail = " · ".join(
+                f"{netutil.mask(p)}{'通' if ok else '不通'}" for p, why, ok, d, ms in _rows)
+            if _good:
+                _detail += f"　→ 切换时自动用 {netutil.mask(_good[0][0])}"
+            line("切官方可行", bool(_good), _detail,
+                 "当前所有代理都到不了 api.openai.com。切换供应商前先修好代理，"
+                 "否则网关会一路超时，报错看起来像 Key 失效")
 
     rules = sorted(p.stem for p in (ws / "rules").glob("*.y*ml") if not p.name.startswith("._")) if (ws / "rules").is_dir() else []
     rules += sorted(p.stem for p in (SKILL_DIR / "rules").glob("*.y*ml") if not p.name.startswith("._"))
@@ -1994,6 +2508,15 @@ def cmd_doctor(args):
                for k, f in flows_mod.list_all() if k.endswith("_cn")]
         line("流程模型", True, f"[{prov}] 海外 " + " · ".join(_ov),
              "改 scripts/flows.py 里各流程的 models 映射")
+        # 切供应商时最容易忘的不是代理，是模型 ID。没配专属映射的流程会回落到
+        # 默认模型名，而那个名字往往只在中转站存在 —— 官方接口会报 model not found，
+        # 报错看着像 Key 或权限问题，实际是模型不存在。
+        _nomap = [k for k, f in flows_mod.list_all() if prov not in (f.get("models") or {})]
+        if _nomap:
+            line(f"{prov} 模型映射", False,
+                 f"{len(_nomap)}/{len(list(flows_mod.list_all()))} 个流程回落到 {_def}",
+                 f"切到 {prov} 前先确认 {_def} 在该供应商真实存在，没有就补 "
+                 f"scripts/flows.py 的 models.{prov}，否则每次调用都报 model not found")
         line("国内流程", True, " · ".join(_cn) if _cn else "未接入",
              "国内四份审核词同时受签名保护，改完要重签")
     except Exception:
@@ -2049,8 +2572,7 @@ def cmd_run(args):
         quota_ok, quota_msg = check_quota(cfg)
         if not quota_ok:
             die(quota_msg)
-        if "soft 模式放行" in quota_msg:
-            say(f"[配额] {quota_msg}")
+        say(f"[额度] {quota_msg}")
         ok, msg = ensure_gateway(cfg)
         if not ok:
             die(msg)
@@ -2097,14 +2619,32 @@ def main():
     p.add_argument("--config")
     p.add_argument("--workspace")
 
-    p = sub.add_parser("quota", help="查看/修改审核配额（改配额需管理口令）")
-    p.add_argument("action", choices=["show", "set", "passwd", "reset"])
+    p = sub.add_parser("gateway", help="查看/重启网关（改了 .env 或代理后用它）")
+    p.add_argument("action", choices=["status", "restart"])
+    p.add_argument("--config")
+    p.add_argument("--workspace")
+
+    p = sub.add_parser("quota", help="查看额度、兑换加额码（改配置需管理口令）")
+    p.add_argument("action",
+                   choices=["show", "set", "passwd", "reset", "issue", "redeem", "rebind"],
+                   help="show 看剩余 / redeem 兑加额码 / issue 签发加额码(仅发行机) / "
+                        "rebind 换绑身份(仅发行机) / set 改配置 / reset 清计数")
+    p.add_argument("--total", type=int, help="每人总共几个剧本额度，0=不限")
+    p.add_argument("--count-mode", choices=["script", "run"],
+                   help="script=同一剧本多流程只扣一次；run=每次审核都扣")
     p.add_argument("--daily", type=int, help="每天最多审核几个剧本，0=不限")
     p.add_argument("--monthly", type=int, help="每月最多审核几个剧本，0=不限")
     p.add_argument("--enforcement", choices=["hard", "soft"], help="超限策略")
     p.add_argument("--admin-token", help="管理口令（修改配额/重置计数时必填）")
     p.add_argument("--new-token", help="设置新管理口令（至少 6 位）")
-    p.add_argument("--period", choices=["day", "month"], help="reset 时重置哪个周期")
+    p.add_argument("--period", choices=["day", "month", "all"], help="reset 时重置哪个范围")
+    p.add_argument("--name", help="issue/rebind 时的使用者姓名")
+    p.add_argument("--add", type=int, help="issue 时加几个额度")
+    p.add_argument("--days", type=int, default=365, help="加额码有效天数，默认 365")
+    p.add_argument("code", nargs="?", help="redeem 时直接把加额码贴在 action 后面")
+    p.add_argument("--code", dest="code_opt", help="同上，显式写法")
+    p.add_argument("--file", help="redeem 时从文件读加额码")
+    p.add_argument("--out", help="issue 时把码另存到文件")
     p.add_argument("--config")
     p.add_argument("--workspace")
 
@@ -2175,6 +2715,8 @@ def main():
         return cmd_check(args)
     if args.cmd == "doctor":
         return cmd_doctor(args)
+    if args.cmd == "gateway":
+        return cmd_gateway(args)
     if args.cmd == "quota":
         return cmd_quota(args)
     if args.cmd == "records":

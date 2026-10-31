@@ -17,8 +17,17 @@ providers:
     key_env: TUANTUAN_API_KEY
     proxy: direct          # 中转域名国内可达，强制直连，避免被本地代理绕一圈
 
-# 代理：填本机翻墙工具的 HTTP 端口（Clash 常见 7890，V2Ray 常见 10809）
-# 填 "env" 表示读取环境变量 https_proxy；填具体地址则固定走该端口
+# 代理：决定网关怎么出去访问模型接口。
+#   env / system / auto / 留空 —— 自动：先看环境变量 HTTPS_PROXY，
+#       再看系统代理（macOS 网络设置、Windows 注册表）。
+#       ★ 机器上同时存在多个代理时，会自动实测挑一个真能到 base_url 的。
+#         这不是多此一举：Clash 的系统代理和某个工具塞的环境变量端口
+#         经常并存且只有一个通，按固定优先级会挑中坏的那个，
+#         症状是「配置没动，突然全部超时」。
+#   direct —— 强制直连。中转站在国内可直达，绕代理反而慢或失败。
+#   具体地址 —— 固定用它，如 http://127.0.0.1:7890（Clash 的 HTTP 端口，不是 SOCKS）。
+#       标准库不支持 SOCKS5，写 socks5:// 会在启动时直接报错并提示改法。
+# 注意：本地网关 127.0.0.1 自身永远直连，不受这里影响。
 proxy: env
 
 openai_base_url: https://api.openai.com/v1

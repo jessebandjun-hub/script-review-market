@@ -27,11 +27,36 @@ from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# Windows 上日志句柄的默认编码是 GBK，中文能过但特殊符号会抛异常，
+# 一崩就是整个网关进程没了。降级成替换字符，保住服务。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="replace")
+    except (AttributeError, ValueError, OSError):
+        pass
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
 from yamlmini import load_yaml_file  # noqa: E402
 from envutil import load_dotenv  # noqa: E402
+import netutil  # noqa: E402
 import policy_guard  # noqa: E402
+
+
+def _guard_proxy(proxy):
+    """SOCKS 代理在这里就拦下，别让它变成一行看不懂的 unknown url type。
+
+    urllib 只支持 HTTP(S) 代理。Clash 的 SOCKS 端口填上来，报错发生在
+    请求那一刻，信息是 "unknown url type: socks5"，看起来像配置格式写错，
+    实际是根本不支持 —— 得把这一步提前，并说清楚该改成哪个端口。
+    """
+    if netutil.is_socks(proxy):
+        print(f"[FATAL] 代理配的是 SOCKS 协议：{netutil.mask(proxy)}", file=sys.stderr)
+        print("        Python 标准库只支持 HTTP 代理，SOCKS5 会直接报 unknown url type。", file=sys.stderr)
+        print("        Clash 一般同时开 HTTP 端口，把 gateway.yaml 改成：", file=sys.stderr)
+        print("        proxy: http://127.0.0.1:7890", file=sys.stderr)
+        sys.exit(2)
+    return proxy
 
 load_dotenv()  # 密钥统一从 ~/.script-review/.env 读
 
@@ -81,15 +106,17 @@ def load_settings():
     cfg.setdefault("retries", 3)
     cfg.setdefault("max_output_tokens", 8000)
     cfg.setdefault("prompt_cache_retention", "24h")
-    # 代理：配置优先，其次继承环境变量（https_proxy / HTTPS_PROXY）
-    proxy = cfg.get("proxy")
-    if proxy in (None, "", "system", "env"):
-        proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY") or ""
-        if proxy:
-            cfg["proxy"] = proxy
-    cfg.setdefault("proxy", "")
-    if cfg.get("proxy") and not str(cfg["proxy"]).startswith(("http://", "socks5://", "https://")):
-        cfg["proxy"] = f"http://{cfg['proxy']}"
+    # 代理：direct = 强制直连；env / system / auto / 留空 = 按
+    # 「配置 > 环境变量 > 系统代理」逐级找；写具体地址则固定走它。
+    #
+    # 这里特意不把 env 当成"只看环境变量"：从访达或程序坞启动时，
+    # 进程继承的是 launchd 的环境，终端里 export 的 HTTPS_PROXY 根本不在，
+    # 只认环境变量就会判定"没有代理"，然后直连 api.openai.com 一路超时。
+    raw_proxy = str(cfg.get("proxy") or "").strip()
+    auto_proxy = netutil.is_auto(raw_proxy)
+    _p, _src = netutil.resolve(raw_proxy)
+    cfg["proxy"] = _guard_proxy(_p)
+    cfg["_proxy_src"] = _src
     cfg["_token"] = os.environ.get("SCRIPT_REVIEW_TOKEN") or cfg.get("token") or ""
 
     # ---------------- 供应商（官方 / 中转） ----------------
@@ -123,13 +150,24 @@ def load_settings():
     key = key or os.environ.get("OPENAI_API_KEY") or spec.get("api_key") or cfg.get("openai_api_key") or ""
     cfg["_api_key"] = key
 
-    # 代理：供应商可写 proxy: direct 强制直连（中转域名国内可达，走代理反而慢/失败）
-    pxy = spec.get("proxy")
-    if pxy == "direct":
-        cfg["proxy"] = ""
-    elif pxy:
-        cfg["proxy"] = pxy if str(pxy).startswith(("http://", "socks5://", "https://")) else f"http://{pxy}"
+    # 代理：供应商可以单独指定，覆盖全局设置。
+    # 典型用法是给中转站写 proxy: direct（域名国内可达，绕代理反而慢或失败），
+    # 而官方 api.openai.com 沿用全局的翻墙代理 —— 两者切换时自动跟着切。
+    spec_proxy = str(spec.get("proxy") or "").strip()
+    if spec_proxy:
+        _p, _src = netutil.resolve(spec_proxy)
+        cfg["proxy"] = _guard_proxy(_p)
+        cfg["_proxy_src"] = f"{_src}·供应商 {provider}"
     cfg["label"] = spec.get("label") or provider
+
+    # 到这里目标地址才确定，所以「挑哪个代理」放到最后做。
+    # 只在放权模式（没写死地址）且机器上存在多个代理来源时才实测择优 ——
+    # 常见情况是 Clash 的系统代理和某个工具的环境变量端口并存，其中一个不通。
+    # 按固定优先级瞎猜会挑中坏的那个，症状是「配置没动，突然全部超时」。
+    if auto_proxy and not spec_proxy and len(netutil.candidates()) > 1:
+        _p, _src = netutil.choose(cfg["openai_base_url"] + "/models", timeout=2.5)
+        cfg["proxy"] = _guard_proxy(_p)
+        cfg["_proxy_src"] = _src
 
     if os.environ.get("OPENAI_MODEL"):
         cfg["model"] = os.environ["OPENAI_MODEL"]
@@ -510,7 +548,8 @@ class Handler(BaseHTTPRequestHandler):
                 "provider_label": SETTINGS.get("label"),
                 "base_url": SETTINGS.get("openai_base_url"),
                 "api_key": bool(SETTINGS["_api_key"]),
-                "proxy": SETTINGS.get("proxy") or "(direct)",
+                "proxy": netutil.mask(SETTINGS.get("proxy")) or "(direct)",
+                "proxy_source": SETTINGS.get("_proxy_src") or "直连",
                 "model": SETTINGS["model"],
                 "cache": CACHE_DB.exists(),
                 "guard": current_guard_limits(),
@@ -614,8 +653,27 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     host, port = SETTINGS["listen_host"], int(SETTINGS["listen_port"])
-    print(f"网关启动: http://{host}:{port}  (代理: {SETTINGS.get('proxy') or '直连'})")
+    # 落一个 PID 文件，给 `review.py gateway restart` 用。
+    # 没有它就只能靠 pgrep / taskkill 去猜，Windows 上尤其难写。
+    pid_file = HERE / "gateway.pid"
+    try:
+        pid_file.write_text(str(os.getpid()), encoding="utf-8")
+    except OSError:
+        pass
+    else:
+        import atexit
+
+        def _cleanup():
+            try:
+                pid_file.unlink()
+            except OSError:
+                pass
+        atexit.register(_cleanup)
+    _pxy = netutil.mask(SETTINGS.get("proxy"))
+    print(f"网关启动: http://{host}:{port}  (代理: {_pxy or '直连'}  来源: {SETTINGS.get('_proxy_src')})")
     print(f"  供应商: {SETTINGS.get('label')} → {SETTINGS.get('openai_base_url')}")
+    if SETTINGS.get("proxy") and netutil.is_loopback(SETTINGS["proxy"]):
+        print("  提示: 代理在本机，请确认代理软件已启动；本地网关自身永远直连")
     print(f"  API Key: {'已配置' if SETTINGS['_api_key'] else '未配置（设置 OPENAI_API_KEY 后重启）'}")
     print(f"  鉴权 token: {'已启用' if SETTINGS['_token'] else '未启用（仅限本机使用）'}")
     print(f"  审计日志: {AUDIT_LOG}")
