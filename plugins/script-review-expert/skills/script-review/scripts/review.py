@@ -1626,6 +1626,148 @@ def cmd_quota(args):
 
 
 
+UPDATE_REPO = "jessebandjun-hub/script-review-market"
+_UPDATE_ASSET_PREFIX = "script-review-expert-v"
+
+
+def _ver_tuple(v):
+    """'v1.3.25' / '1.3.25' -> (1, 3, 25)，纯数字比较，避免字符串序错判。"""
+    nums = re.findall(r"\d+", str(v or ""))
+    return tuple(int(x) for x in nums[:4]) if nums else (0,)
+
+
+def cmd_update(args):
+    """自更新：查 GitHub Releases -> 下载 -> 用当前受信代码验签 -> 备份替换。
+
+    token 放 .env 的 MARKET_TOKEN（使用者市场链接里 oauth2: 与 @ 之间那串，只读）。
+    安全设计：新包必须先通过「当前已装 skill 内置公钥」的签名 + 完整性校验，
+    任何一步不过就整体放弃，现有版本原样保留 —— 更新通道被劫持也装不进坏代码。
+    注意：程序化下载必须走 assets API + Accept: application/octet-stream，
+    releases/download 直链会 302 到 S3，Authorization 头冲突拿到的只有 Not Found。
+    """
+    import tempfile
+    local_ver = agent_version()
+    token = (os.environ.get("MARKET_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
+    if not token:
+        say("[更新] 未配置市场 token：在 ~/.script-review/.env 加一行 "
+            "MARKET_TOKEN=github_pat_...（市场链接里 oauth2: 与 @ 之间那串，只读）")
+        return 1
+
+    api = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+    hdr = {"Authorization": f"Bearer {token}",
+           "Accept": "application/vnd.github+json",
+           "User-Agent": "script-review-updater"}
+    proxy, why = netutil.choose("https://api.github.com")
+    try:
+        with netutil.open_url(api, headers=hdr, proxy=proxy, timeout=20) as r:
+            rel = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            say("[更新] 查不到最新 release：token 失效/过期，或仓库不可见。请找分发者换新链接。")
+        else:
+            say(f"[更新] 检查失败：HTTP {e.code}（代理 {netutil.mask(proxy) or '直连'}）")
+        return 1
+    except Exception as e:  # noqa: BLE001
+        say(f"[更新] 检查失败：{e}（代理 {netutil.mask(proxy) or '直连'}）")
+        return 1
+
+    tag = str(rel.get("tag_name") or "").strip()
+    if _ver_tuple(tag) <= _ver_tuple(local_ver):
+        say(f"[更新] 已是最新版本 v{local_ver}（远端 {tag or '未知'}）")
+        return 0
+    asset = next((a for a in (rel.get("assets") or [])
+                  if str(a.get("name", "")).startswith(_UPDATE_ASSET_PREFIX)
+                  and str(a.get("name", "")).endswith(".zip")), None)
+    if not asset:
+        say(f"[更新] 发现 {tag}，但没有可安装的分发 zip（请发布方确认资产已上传）")
+        return 1
+    say(f"[更新] 发现新版本 {tag}（当前 v{local_ver}）")
+    if getattr(args, "check", False):
+        say("[更新] 仅检查模式未安装；执行 python3 review.py update 开始更新")
+        return 2
+
+    new_ver = ""
+    tmp = Path(tempfile.mkdtemp(prefix="sr-update-"))
+    try:
+        zpath = tmp / "update.zip"
+        say(f"[更新] 下载 {asset['name']}（约 {int(asset.get('size', 0) / 1024)} KB）…")
+        req = urllib.request.Request(asset["url"], headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/octet-stream",
+            "User-Agent": "script-review-updater"})
+        with netutil.open_url(req, proxy=proxy, timeout=180) as r, open(zpath, "wb") as f:
+            while True:
+                chunk = r.read(65536)
+                if not chunk:
+                    break
+                f.write(chunk)
+        with zipfile.ZipFile(zpath) as z:
+            if z.testzip() is not None:
+                say("[更新] 下载的 zip 已损坏，放弃安装（当前版本未动）")
+                return 1
+            z.extractall(tmp / "unzipped")
+        roots = [p.parent for p in (tmp / "unzipped").rglob("SKILL.md")
+                 if (p.parent / "scripts" / "review.py").is_file()]
+        if not roots:
+            say("[更新] 分发包里找不到技能目录，放弃安装（当前版本未动）")
+            return 1
+        new_root = roots[0]
+
+        # ---- 验签：用当前受信代码核新包 ----
+        state, bundle, reason = policy_guard.load_and_verify(new_root)
+        if state != "ok":
+            say(f"[更新] 新包签名校验失败，放弃安装（当前版本未动）：{reason}")
+            return 1
+        ok, bad = policy_guard.verify_integrity(bundle, new_root)
+        if not ok:
+            say(f"[更新] 新包完整性校验失败，放弃安装（当前版本未动）：{', '.join(bad)}")
+            return 1
+        new_ver = str((bundle.get("policy") or {}).get("version")
+                      or bundle.get("version") or "")
+        if _ver_tuple(new_ver) != _ver_tuple(tag):
+            say(f"[更新] 新包版本 {new_ver or '?'} 与 release {tag} 不一致，放弃安装（当前版本未动）")
+            return 1
+
+        # ---- 备份 ----
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = SKILL_DIR.parent / f"{SKILL_DIR.name}.bak-{stamp}"
+        shutil.copytree(SKILL_DIR, backup,
+                        ignore=shutil.ignore_patterns("__pycache__", "._*"))
+        say(f"[更新] 旧版本已备份：{backup.name}")
+
+        # ---- 替换：只清分发包管理的条目，本机多出来的文件不动 ----
+        managed = {p.name for p in new_root.iterdir() if p.name != "__pycache__"}
+        for item in SKILL_DIR.iterdir():
+            if item.name in managed:
+                if item.is_dir():
+                    shutil.rmtree(item)
+                else:
+                    item.unlink()
+        for item in new_root.iterdir():
+            if item.name == "__pycache__":
+                continue
+            dest = SKILL_DIR / item.name
+            if item.is_dir():
+                shutil.copytree(item, dest)
+            else:
+                shutil.copy2(item, dest)
+        for cache in SKILL_DIR.rglob("__pycache__"):
+            shutil.rmtree(cache, ignore_errors=True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    say(f"[更新] 安装完成：v{local_ver} -> v{new_ver}")
+    try:
+        cfg = load_config(getattr(args, "config", None), getattr(args, "workspace", None))
+        found, msg = stop_gateway()
+        say(f"[网关] {msg}")
+        ok, msg2 = ensure_gateway(cfg)
+        say(f"[网关] {msg2}")
+    except Exception as e:  # noqa: BLE001
+        say(f"[网关] 重启失败（不影响已装的新版本）：{e}")
+    return 0
+
+
 def cmd_policy(args):
     skill = SKILL_DIR
     if args.action == "info":
@@ -4136,6 +4278,11 @@ def main():
     p.add_argument("--config")
     p.add_argument("--workspace")
 
+    p = sub.add_parser("update", help="检查并安装最新版本（GitHub Releases）")
+    p.add_argument("--check", action="store_true", help="只检查新版本，不安装")
+    p.add_argument("--config")
+    p.add_argument("--workspace")
+
     args = ap.parse_args()
 
     # 策略守卫：签名不符直接终止；通过则把权威配置同步进工作区
@@ -4159,6 +4306,8 @@ def main():
         return cmd_issue(args)
     if args.cmd == "policy":
         return cmd_policy(args)
+    if args.cmd == "update":
+        return cmd_update(args)
     if args.cmd == "audit":
         return cmd_audit(args)
     if args.cmd == "menu":
