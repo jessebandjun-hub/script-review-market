@@ -129,12 +129,28 @@ def die(msg, code=1):
     sys.exit(code)
 
 
+_BROKEN_PIPE = False  # stdout 管道被下游关闭（如 doctor | head）后不再尝试打印
+
+
 def say(msg):
-    print(msg, flush=True)
+    global _BROKEN_PIPE
     # 会话输出尾巴：出问题时随问题记录上送，发布方能看到出错前最后发生了什么
     _SESSION_LOG.append(str(msg))
     if len(_SESSION_LOG) > _SESSION_LOG_MAX:
         del _SESSION_LOG[:len(_SESSION_LOG) - _SESSION_LOG_MAX]
+    if _BROKEN_PIPE:
+        return
+    try:
+        print(msg, flush=True)
+    except BrokenPipeError:
+        # 下游（head/grep/终端关闭）先走了：照 Unix 惯例静默降级，
+        # 活照常干完（审核/上报不受影响），绝不当成异常上报
+        _BROKEN_PIPE = True
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+        except Exception:  # noqa: BLE001
+            pass
 
 
 # ---------------------------------------------------------------- 配置
