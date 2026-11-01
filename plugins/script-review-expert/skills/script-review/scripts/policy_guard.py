@@ -213,6 +213,7 @@ def policy_summary(bundle):
         "issuer": bundle.get("issuer", "?"),
         "total": q.get("total", 0),
         "count_mode": q.get("count_mode", "script"),
+        "daily_scripts": q.get("daily_scripts", 0),
         "daily": q.get("daily", 0),
         "monthly": q.get("monthly", 0),
         "enforcement": q.get("enforcement", "hard"),

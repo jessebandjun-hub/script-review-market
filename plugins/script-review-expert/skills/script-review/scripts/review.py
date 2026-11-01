@@ -1245,7 +1245,9 @@ def quota_state(cfg, user=None):
     q = load_quota(cfg)
     lim = q.get("limits") or {}
     base = int(lim.get("total") or 0)
+    ds = int(lim.get("daily_scripts") or 0)
     mode = str(lim.get("count_mode") or "script").strip().lower()
+    today = datetime.now().strftime("%Y-%m-%d")
     with db_conn(cfg) as conn:
         row = conn.execute("SELECT granted FROM entitlement WHERE user=?", (user,)).fetchone()
         granted = int(row[0]) if row else 0
@@ -1255,6 +1257,9 @@ def quota_state(cfg, user=None):
             used = conn.execute(
                 "SELECT COUNT(DISTINCT COALESCE(NULLIF(stem,''), file))"
                 " FROM usage WHERE user=?", (user,)).fetchone()[0]
+        scripts_today = [r[0] for r in conn.execute(
+            "SELECT DISTINCT COALESCE(NULLIF(stem,''), file) FROM usage"
+            " WHERE user=? AND day=?", (user, today)).fetchall()]
     mirror = read_mirror(user)
     used = max(int(used or 0), int(mirror.get("used") or 0))
     granted = max(granted, int(mirror.get("granted") or 0))
@@ -1263,6 +1268,7 @@ def quota_state(cfg, user=None):
         "user": user, "base": base, "granted": granted, "limit": limit,
         "used": used, "left": (limit - used) if base else 0,
         "mode": mode, "unlimited": not base,
+        "daily_scripts": ds, "scripts_today": scripts_today,
     }
 
 
@@ -1352,8 +1358,8 @@ def grant_add(cfg, user, add, note=""):
 
 DEFAULT_GUARD = {
     "max_chunks_per_review": 60,
-    "daily_tokens": 600000,
-    "monthly_tokens": 6000000,
+    "daily_tokens": 10000000,
+    "monthly_tokens": 100000000,
 }
 
 def guard_limits():
@@ -1365,12 +1371,13 @@ def guard_limits():
     return g
 
 
-def check_quota(cfg, quiet=False, user=None):
+def check_quota(cfg, quiet=False, user=None, stem=None):
     """返回 (ok, 提示语)。soft 模式下永远 ok，只告警。"""
     q = load_quota(cfg)
     lim = q.get("limits") or {}
     daily = int(lim.get("daily") or 0)
     monthly = int(lim.get("monthly") or 0)
+    ds = int(lim.get("daily_scripts") or 0)
     mode = str(q.get("enforcement") or "hard")
     c = usage_counts(cfg)
     st = quota_state(cfg, user)
@@ -1382,6 +1389,13 @@ def check_quota(cfg, quiet=False, user=None):
     hit = []
     if not st["unlimited"] and st["used"] >= st["limit"]:
         hit.append(f"{st['user']} 的额度已用完（{st['used']}/{st['limit']} {unit}）")
+    # 每日剧本额度：今天已审过的剧本继续走流程不受限，新剧本要占名额
+    if ds and stem and st["mode"] == "script":
+        today_stems = set(st["scripts_today"])
+        if stem not in today_stems and len(today_stems) >= ds:
+            hit.append(f"今日剧本额度已用完（每天最多 {ds} 个新剧本，"
+                       f"今日已审 {len(today_stems)} 个：{'、'.join(sorted(today_stems))}）。"
+                       "明天名额重新计算；当天已审过的剧本可继续走后续关卡")
     if daily and c["day"] >= daily:
         hit.append(f"今日已审 {c['day']}/{daily}")
     if monthly and c["month"] >= monthly:
@@ -1392,6 +1406,9 @@ def check_quota(cfg, quiet=False, user=None):
         hit.append(f"本月 token {c['month_tokens']:,}/{mon_tok_cap:,}")
 
     if not hit:
+        # 对外只展示每日剧本额度；月度/动作次数/token 属于内部闸，不逐条播报
+        if ds and st["mode"] == "script":
+            return True, f"今日剧本额度 剩 {max(0, ds - len(set(st['scripts_today'])))}/{ds} 个新剧本"
         left = []
         if not st["unlimited"]:
             left.append(f"剩 {st['left']}/{st['limit']} {unit}")
@@ -1399,8 +1416,6 @@ def check_quota(cfg, quiet=False, user=None):
             left.append(f"今日剩 {daily - c['day']} 次")
         if monthly:
             left.append(f"本月剩 {monthly - c['month']} 次")
-        if day_tok_cap:
-            left.append(f"今日剩 {day_tok_cap - c['day_tokens']:,} tokens")
         return True, " · ".join(left) if left else "未设限额"
 
     msg = "；".join(hit)
@@ -1596,8 +1611,9 @@ def cmd_policy(args):
         s = policy_guard.policy_summary(bundle)
         say(f"策略版本：v{s['version']}　签发于 {s['issued_at']}")
         say(f"签发者：{s['issuer'] or '(未填)'}")
-        say(f"额度：每人 {s.get('total') or '不限'} 个剧本（口径 {s.get('count_mode')}）"
-            f" · 每日 {s['daily']} · 每月 {s['monthly']} · {s['enforcement']}")
+        _ds = s.get("daily_scripts") or 0
+        say(f"额度：每人 {'每天 ' + str(_ds) + ' 个新剧本' if _ds else (str(s.get('total') or '不限') + ' 个剧本')}（口径 {s.get('count_mode')}）"
+            f" · 每日 {s['daily']} 次 · 每月 {s['monthly']} 次 · {s['enforcement']}")
         say(f"规则包：{', '.join(s['rules'])}")
         say(f"完整性保护：{s['files_guarded']} 个文件")
         if bundle.get("notes"):
@@ -3027,7 +3043,7 @@ def cmd_audit(args):
 
     if not args.mock:
         # 先算额度再启网关：已经用完就别把服务拉起来了，也省得等几十秒
-        quota_ok, quota_msg = check_quota(cfg)
+        quota_ok, quota_msg = check_quota(cfg, stem=script_stem(script_path.name))
         if not quota_ok:
             say(f"[额度] {quota_msg}")
             return 1
@@ -3143,6 +3159,21 @@ def cmd_audit(args):
     say(f"[报告] {report_path}")
     if gate_in_flow:
         gate_record(key, gate_project, score, recheck, gate_attempt_no, report_path.name)
+        # 审完立刻告知关卡剩余次数（对外唯一展示的额度信息）
+        _gst2 = gate_state(ledger_load(), gate_project, gate_line, gate_name,
+                           datetime.now().strftime("%Y-%m-%d"))
+        if _gst2["passed"]:
+            _idx = GATE_ORDER.index(gate_name)
+            _nxt = GATE_ORDER[_idx + 1] if _idx + 1 < len(GATE_ORDER) else None
+            _sc = f"{score:g} 分" if score is not None else "见报告"
+            say(f"[关卡] {GATE_NAMES[gate_name]} 已通过（{_sc}）"
+                + (f"，下一关：{GATE_NAMES[_nxt]}" if _nxt else "。本项目本线全部关卡完成"))
+        elif _gst2["attempts"] >= 2:
+            say(f"[关卡] {GATE_NAMES[gate_name]} 今日 2 次机会已用完，明天机会重新计算")
+        else:
+            _left = 2 - _gst2["attempts"]
+            say(f"[关卡] {GATE_NAMES[gate_name]} 今日剩余 {_left} 次"
+                + ("（第 2 次必须是复查 --recheck）" if _left == 1 else ""))
     if score is not None:
         if recheck and prev["score"] is not None:
             say(f"[结论] 总分 {score:g}/100（上次 {prev['score']:g}，{score - prev['score']:+g}）"
@@ -3192,17 +3223,8 @@ def cmd_audit(args):
         "request_id": request_id, "ts": ts,
     })
     if not args.mock:
+        # 只记账不播报：额度与 token 消耗不再对外展示（关卡剩余次数见上方 [关卡] 行）
         record_usage(cfg, script_path.name, key, model, tokens, "done", user=tester)
-        if tokens:
-            say(f"[用量] 本次消耗 {tokens:,} tokens")
-        try:
-            st = quota_state(cfg, tester)
-            if not st["unlimited"]:
-                unit = "个剧本" if st["mode"] == "script" else "次"
-                tail = "（这是最后一个，需要更多请联系管理员）" if st["left"] <= 0 else ""
-                say(f"[额度] 已用 {st['used']}/{st['limit']} {unit}，还剩 {st['left']} {unit}{tail}")
-        except Exception:  # noqa: BLE001
-            pass
 
     rec = write_record(cfg, {
         "ts": ts, "file": script_path.name, "user": tester,
