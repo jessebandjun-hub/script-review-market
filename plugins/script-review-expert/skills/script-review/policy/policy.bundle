@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "1.3.16",
-  "issued_at": "2026-11-01T08:47:17+08:00",
+  "version": "1.3.17",
+  "issued_at": "2026-11-01T09:47:23+08:00",
   "issuer": "sandy",
-  "notes": "复查规则补二次复审防压分校准——上次 85~90 分且问题全部修复却仍低于 90 的，必须说明质量未达标依据否则视为惯性压分（机器校验自动拦）；复查认定与同稿识别标准同步写明",
+  "notes": "关卡控制——选题→一卡→二卡→三卡串行（国内海外两线独立），四关统一 90 分唯一通过线（原一卡/二卡/全本 80 及格线同步升 90），每关每天两次机会（第 2 次必须复查）、当天锁定次日恢复；审核词通过线口径全部拉齐",
   "policy": {
     "quota": {
       "total": 3,
@@ -13,8 +13,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "2be217dcebfb54c2",
-      "token_hash": "dabec355875bd96c2a0e4c96ce311af3119a659c03c6fd69aa3cfbde9ad4b56d"
+      "salt": "c4f98f7a53bc0250",
+      "token_hash": "f985435ef15727338dc5a8c47e17fb6e163c496ea3c2b7cf17984f174cb5a15f"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -31,24 +31,25 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "9451f3f89119a1acd07cfe6c117e15ea27ef8222decf036e7181f2f3e7e52bfa",
+    "scripts/review.py": "82fae51fe21f0c9b2924e279913ec14f9221f97f821fb5c98d15dc677f1ac58d",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "6e79bae438f58f572adeeb24b97317ce315288ba87c56bd2fe8ebc63c646a757",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
-    "scripts/flows.py": "c405a6140652f18853ebc1bf833eacb164b8fa2c1c2f267f033847e20d6984ee",
+    "scripts/flows.py": "606a95dfeb6d3d33be74f03f8cd6f08e82880908039b6b0baa248b8e57ff27b1",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "c305638125cdd3fd14ae7f592c59a5b1d9e93f25d754a72e758901cd3f9b280c",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "fbcc9e6d668efd8ee991b6df3538bc824940195e5a5c781fe432ee9e608eaf8d",
+    "SKILL.md": "2b5860e8c884576b6e4a3a7df244d99d8468c8da0654c732d0307acb246a2fa1",
     "rubrics/_recheck.md": "cdc362a1c8237bcfe62128bdc31e605575b263dc1ddacb8d629581082e874fcd",
+    "rubrics/_gates.md": "82047385ca3d8a096a9c1cd34516a5267f5d39254d03b9cc0ebe38b6e5512c8b",
     "rubrics/overseas-topic.md": "0fbdd32357e0877591f73d7a9a26dc566f527796f1319d60f21364b73212995f",
-    "rubrics/overseas-card1.md": "527acec621bdc97104299c8e3bf292878d1d27abe07f391cf91992449ad2cffa",
-    "rubrics/overseas-card2.md": "59367302c6787437d9deb58feba9aea9dec326b2ce2bdebafd1faec243c16952",
-    "rubrics/overseas-full.md": "2de2e9dac750371823d537d43a90eccc3564af3860f0f14f67728937ab8910f5",
+    "rubrics/overseas-card1.md": "0ffa44c9fc5314e8b30069652686eebcd88ca740cee267805bc0d1630e397203",
+    "rubrics/overseas-card2.md": "bec008106bc3baec933dd7aa09434500cec052921d0f55f7c3dc1d4cfd549998",
+    "rubrics/overseas-full.md": "2127e8757a89a09b085f4cb4aec11fa6074aae4816983cfc1a40d5f038151297",
     "rubrics/domestic-topic.md": "bd0697f4536d923c3da8e64a75712c896566e6bab653c746d2b69c9f3f62ae4a",
-    "rubrics/domestic-card1.md": "1806c77731a011b2b9a7b5a366dbc4b96344ff274979fb8df74b62aae465d112",
-    "rubrics/domestic-card2.md": "c0cc70232c085c21b8c059dd7ef58598f05ac493e32dc57460fcacca03ebe37b",
-    "rubrics/domestic-full.md": "d9f6dc8e50c018da84b70a4de33627a6b97d1852c27f20ac35d0f5d99007b6d6"
+    "rubrics/domestic-card1.md": "3e1aa88bbf109be03981718ebe17e22dc241c2f4ffb6279de366c5274e823131",
+    "rubrics/domestic-card2.md": "d4ec7e6c1ab8f40bc0be78c4a44f8d326e93762df46fc41699116cd3c3d15351",
+    "rubrics/domestic-full.md": "1462fd52839d32c4d6637f321bc9d8d55608e6f5cb6c9d784cbf707c40e83a01"
   }
 }

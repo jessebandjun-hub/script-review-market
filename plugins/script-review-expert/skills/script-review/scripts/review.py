@@ -2711,6 +2711,107 @@ def cmd_menu(args):
     return 0
 
 
+# ── 关卡状态机（v1.3.17｜审核次数与顺序控制统一审核词）────────────────────
+# 四道关卡 选题→一卡→二卡→三卡 严格串行；每关 90 分放行（唯一正式通过线）；
+# 每关每天最多两次机会（第 1 次正式审核 + 第 2 次复查），第 2 次结束当天锁定，
+# 次日机会重新计算（2026-11-01 口径确认）。国内/海外两条线独立走关。
+# 账本放 ~/.script-review/projects.json，与用量镜像同一目录：使用者不常碰、
+# 删了也能从审核记录看出来，改动一律追加、从不回写历史条目。
+
+GATE_ORDER = ("topic", "card1", "card2", "full")
+GATE_NAMES = {"topic": "选题", "card1": "一卡", "card2": "二卡", "full": "三卡"}
+GATE_PASS = 90
+
+
+def gate_of(key):
+    """flow key → (线, 关卡)。国内线 = key 以 _cn 结尾，两线互不影响。"""
+    if key.endswith("_cn"):
+        return "国内", key[:-3]
+    return "海外", key
+
+
+def ledger_path():
+    return Path.home() / ".script-review" / "projects.json"
+
+
+def ledger_load():
+    try:
+        return json.loads(ledger_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"projects": {}}
+
+
+def ledger_save(data):
+    p = ledger_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+
+
+def gate_state(data, project, line, gate, day):
+    ents = [e for e in (data.get("projects") or {}).get(project, [])
+            if e.get("line") == line and e.get("gate") == gate]
+    today = [e for e in ents if e.get("day") == day]
+    passed = any(float(e.get("score") or 0) >= GATE_PASS for e in ents)
+    return {"attempts": len(today), "passed": passed,
+            "entries": ents, "today": today}
+
+
+def gate_block_reason(key, project, recheck):
+    """审核前的强制检查（统一审核词第七节的检查顺序）。返回阻断原因，None = 放行。"""
+    line, gate = gate_of(key)
+    if gate not in GATE_ORDER:
+        return None
+    day = datetime.now().strftime("%Y-%m-%d")
+    data = ledger_load()
+    # 1) 顺序：前置关卡必须已过（不得跳关、倒序、并行）
+    for prev_gate in GATE_ORDER[:GATE_ORDER.index(gate)]:
+        st = gate_state(data, project, line, prev_gate, day)
+        if not st["passed"]:
+            return (f"待前置关卡通过：本项目（{line}线）的{GATE_NAMES[prev_gate]}还没拿到 "
+                    f"{GATE_PASS} 分，不能审核{GATE_NAMES[gate]}。"
+                    "关卡顺序固定为 选题→一卡→二卡→三卡，不得跳关、倒序或并行。")
+    # 2) 当前关卡：通过即止
+    st = gate_state(data, project, line, gate, day)
+    if st["passed"]:
+        return (f"该关卡已通过：本项目（{line}线）的{GATE_NAMES[gate]}此前已达到 "
+                f"{GATE_PASS} 分，按规则通过即止，不再重复审核，也不为刷分重跑。")
+    # 3) 当天锁定：今天第 2 次已用完
+    if st["attempts"] >= 2:
+        return ("本关卡两次机会已用完，今日不得再次审核；当前得分未达到 90 分，"
+                "不得进入下一关。明天机会重新计算（每天每关最多两次：第 1 次正式审核 + 第 2 次复查）。")
+    # 4) 第 2 次机会必须是复查：换会话、换文件名、拆分文本都不产生新的正式机会
+    if st["attempts"] >= 1 and not recheck:
+        return ("本项目该关卡今天已审过 1 次未过。第 2 次机会必须按复查规则跑："
+                "在上次报告基础上逐条核对修改（--recheck；报告在别的对话就用 --prev-report 指定）。"
+                "不带复查的重复提交不算第 2 次机会，也不会出有效评分。")
+    return None
+
+
+def gate_record(key, project, score, recheck, attempt_no, report_name):
+    """审核出分后追加一条账本记录（只增不改）。"""
+    line, gate = gate_of(key)
+    if gate not in GATE_ORDER:
+        return
+    data = ledger_load()
+    data.setdefault("projects", {}).setdefault(project, []).append({
+        "line": line, "gate": gate,
+        "day": datetime.now().strftime("%Y-%m-%d"),
+        "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "attempt": attempt_no, "score": score, "recheck": bool(recheck),
+        "report": report_name,
+    })
+    ledger_save(data)
+
+
+def gates_doc():
+    p = SKILL_DIR / "rubrics" / "_gates.md"
+    return p.read_text(encoding="utf-8") if p.is_file() else ""
+
+
 def cmd_audit(args):
     """按流程审核：审核词原文当提示词，正文当输入，一次调用拿回报告。"""
     cfg = load_config(args.config, args.workspace)
@@ -2761,6 +2862,24 @@ def cmd_audit(args):
             + (f"，{prev['score']:g} 分" if prev["score"] is not None else "")
             + "）。如果是改稿后核对，加 --recheck 逐条复查；本次按首次审核跑。")
 
+    # 关卡状态机：选题→一卡→二卡→三卡 串行，每关 90 分放行、每天两次机会。
+    # 项目身份 = 文件名（发版方约定：使用方规范命名、不中途改名）。
+    # 在调模型之前拦：不符合规则直接拒绝，不花额度也不出报告。
+    gate_project = script_path.stem
+    gate_reason = gate_block_reason(key, gate_project, recheck)
+    if gate_reason:
+        die(f"[关卡] {gate_reason}")
+    gate_line, gate_name = gate_of(key)
+    gate_in_flow = gate_name in GATE_ORDER
+    if gate_in_flow:
+        _gst = gate_state(ledger_load(), gate_project, gate_line, gate_name,
+                          datetime.now().strftime("%Y-%m-%d"))
+        gate_attempt_no = _gst["attempts"] + 1
+        say(f"[关卡] {gate_project} · {gate_line}线 · {GATE_NAMES[gate_name]} · "
+            f"第 {gate_attempt_no} 次（今日剩余 {2 - gate_attempt_no} 次）")
+    else:
+        gate_attempt_no = 0
+
     # 基稿按声明顺序对应：第一个 --base 就是一卡正文，第二个是二卡正文
     bases, missing = [], []
     declared = flow["bases"]
@@ -2804,8 +2923,11 @@ def cmd_audit(args):
     # 复查时把规则附录接在审核词后面：审核词管「什么样的稿子是好稿子」，
     # 附录管「这一轮怎么核对上一轮」。评分标准和维度一个字不动。
     system_prompt = rubric
+    _gdoc = gates_doc()
+    if _gdoc:
+        system_prompt = f"{system_prompt}\n\n---\n\n{_gdoc}"
     if recheck:
-        system_prompt = f"{rubric}\n\n---\n\n{recheck_doc()}"
+        system_prompt = f"{system_prompt}\n\n---\n\n{recheck_doc()}"
 
     est_in = int((len(system_prompt) + len(user)) / 1.6)
     model = (args.model
@@ -2908,6 +3030,21 @@ def cmd_audit(args):
             + (f"（上次 {prev['score']:g} 分" if prev["score"] is not None else "（上次未给数字分")
             + (f" · {prev['ts']}）" if prev["ts"] else "）"))
         header.append("- 复查规则：rubrics/_recheck.md（逐条闭环、已修复不重复扣分、禁止前后矛盾、85～90 分防压分校准）")
+    if gate_in_flow:
+        # 统一审核词第六节要求的必备标注：脚本生成，模型不许改动或省略
+        if score is not None and score >= GATE_PASS:
+            header.append(
+                f"- 关卡状态：项目 {gate_project} · {gate_line}线 · {GATE_NAMES[gate_name]} · "
+                f"第 {gate_attempt_no} 次 · 本次 {score:g} 分 ≥ {GATE_PASS}（唯一通过线）→ "
+                f"本关通过，允许进入下一关")
+        else:
+            extra = ""
+            if gate_attempt_no >= 2:
+                extra = "；本关卡两次机会已用完，今日不得再次审核（次日机会重新计算）"
+            header.append(
+                f"- 关卡状态：项目 {gate_project} · {gate_line}线 · {GATE_NAMES[gate_name]} · "
+                f"第 {gate_attempt_no} 次 · 本次 {('%g' % score) if score is not None else '未出分'} 分，"
+                f"未达 {GATE_PASS}（唯一通过线）→ 不放行，不得进入下一关{extra}")
     header += ["", "---", ""]
 
     body_text = "\n".join(header) + report + "\n"
@@ -2918,6 +3055,8 @@ def cmd_audit(args):
     report_path = reports_dir / f"{script_path.stem}-{datetime.now():%Y%m%d-%H%M%S}-{key}.md"
     report_path.write_text(body_text, encoding="utf-8")
     say(f"[报告] {report_path}")
+    if gate_in_flow:
+        gate_record(key, gate_project, score, recheck, gate_attempt_no, report_path.name)
     if score is not None:
         if recheck and prev["score"] is not None:
             say(f"[结论] 总分 {score:g}/100（上次 {prev['score']:g}，{score - prev['score']:+g}）"
