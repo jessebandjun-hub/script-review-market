@@ -3,7 +3,7 @@
 id: structure-pacing
 name: 结构与节奏审核
 version: 1.0.0
-model: gpt-4.1
+model: gpt-6.1-terra
 output_schema: issue_v1
 
 chunk:

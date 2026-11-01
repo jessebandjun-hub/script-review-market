@@ -1,7 +1,7 @@
 {
   "format": "script-review-policy/1",
-  "version": "1.3.24",
-  "issued_at": "2026-11-01T13:08:59+08:00",
+  "version": "1.3.25",
+  "issued_at": "2026-11-01T14:02:49+08:00",
   "issuer": "sandy",
   "notes": "关卡顺序放宽——默认串行，但前置关卡从未测过时允许直测后面的关（如直接测二卡）；前置关卡测过而未达 90 分则后续关卡全部拦截（判断依据为审核账本）",
   "policy": {
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "f422d14dc6d5766e",
-      "token_hash": "d1bf01be31476c09ea7ca1d4f74c97dc2f4f3ea1c3772585ee03ccacb064e12b"
+      "salt": "72eb0592fe0d5f0a",
+      "token_hash": "89a1d47fd2eaf385112becfde9ae957d51f2d3759b7f56705a1c91fca386870e"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -27,14 +27,14 @@
       "at_all_on_blocker": true
     },
     "rules": {
-      "content-compliance": "# 规则包：内容合规与价值观\n# 改这个文件即可调整审核口径，不用改代码；version 变化会自动让缓存失效。\n\nid: content-compliance\nname: 内容合规与价值观审核\nversion: 1.0.0\nmodel: gpt-4.1\noutput_schema: issue_v1\n\nchunk:\n  by: scene\n  max_chars: 6000\n  overlap: 200\n\ndimensions:\n  - key: 价值观\n    weight: 0.3\n    prompt: |\n      站在平台内容审核的角度检查本场是否存在价值导向问题：\n      拜金、炫富、以违法手段获利被美化、校园暴力被浪漫化、涉黄涉暴、\n      对特定群体的歧视性表达。只报确有其事的问题，不要为了凑数而推测。\n\n  - key: 逻辑自洽\n    weight: 0.4\n    prompt: |\n      检查人物动机、时间线、因果链是否自洽：\n      角色行为是否有前因、时间表述是否矛盾、关键转折是否缺少铺垫。\n      每条必须指出矛盾的具体位置与冲突的两处原文。\n\n  - key: 敏感表述\n    weight: 0.2\n    prompt: |\n      检查涉政、涉宗教、涉民族、涉地域的真实机构名与真实人名，\n      以及可能引发舆情争议的比喻和玩梗，给出替代表述建议。\n\n  - key: 台词质量\n    weight: 0.1\n    prompt: |\n      检查台词是否过度书面化、是否存在大段信息说明（info dump）、\n      角色语言是否缺乏辨识度。只报明显问题。\n\nthresholds:\n  blocker: 0\n  total_score: 75\n\nseverity_rules:\n  blocker: 上线即事故的问题（违法、严重价值导向、真实主体侵权）\n  major: 影响观感或需要修改才能通过复审\n  minor: 建议优化，不影响上线\n",
-      "structure-pacing": "# 规则包：结构与节奏（偏创作质量，不涉及合规红线）\n\nid: structure-pacing\nname: 结构与节奏审核\nversion: 1.0.0\nmodel: gpt-4.1\noutput_schema: issue_v1\n\nchunk:\n  by: scene\n  max_chars: 6000\n  overlap: 200\n\ndimensions:\n  - key: 开场钩子\n    weight: 0.25\n    prompt: |\n      判断前 300 字是否建立了悬念或情绪钩子。若开场是环境描写、人物起床、\n      自我介绍等无效铺垫，直接判 major 并给出重写方向。\n\n  - key: 情绪曲线\n    weight: 0.35\n    prompt: |\n      评估本场乃至整体的情绪推进：是否连续两场以上处于同一情绪强度、\n      高潮是否被过早释放、结尾是否留有推进力。指出具体场次区间。\n\n  - key: 信息密度\n    weight: 0.2\n    prompt: |\n      检查是否存在无效对白、重复交代已知信息、可删而不影响理解的段落，\n      给出可删减的行数估计。\n\n  - key: 人物弧光\n    weight: 0.2\n    prompt: |\n      检查主角在本场是否有可感知的变化（认知、处境、关系）。\n      若整场主角处于被动接受状态，判 major。\n\nthresholds:\n  blocker: 5\n  total_score: 70\n"
+      "content-compliance": "# 规则包：内容合规与价值观\n# 改这个文件即可调整审核口径，不用改代码；version 变化会自动让缓存失效。\n\nid: content-compliance\nname: 内容合规与价值观审核\nversion: 1.0.0\nmodel: gpt-6.1-terra\noutput_schema: issue_v1\n\nchunk:\n  by: scene\n  max_chars: 6000\n  overlap: 200\n\ndimensions:\n  - key: 价值观\n    weight: 0.3\n    prompt: |\n      站在平台内容审核的角度检查本场是否存在价值导向问题：\n      拜金、炫富、以违法手段获利被美化、校园暴力被浪漫化、涉黄涉暴、\n      对特定群体的歧视性表达。只报确有其事的问题，不要为了凑数而推测。\n\n  - key: 逻辑自洽\n    weight: 0.4\n    prompt: |\n      检查人物动机、时间线、因果链是否自洽：\n      角色行为是否有前因、时间表述是否矛盾、关键转折是否缺少铺垫。\n      每条必须指出矛盾的具体位置与冲突的两处原文。\n\n  - key: 敏感表述\n    weight: 0.2\n    prompt: |\n      检查涉政、涉宗教、涉民族、涉地域的真实机构名与真实人名，\n      以及可能引发舆情争议的比喻和玩梗，给出替代表述建议。\n\n  - key: 台词质量\n    weight: 0.1\n    prompt: |\n      检查台词是否过度书面化、是否存在大段信息说明（info dump）、\n      角色语言是否缺乏辨识度。只报明显问题。\n\nthresholds:\n  blocker: 0\n  total_score: 75\n\nseverity_rules:\n  blocker: 上线即事故的问题（违法、严重价值导向、真实主体侵权）\n  major: 影响观感或需要修改才能通过复审\n  minor: 建议优化，不影响上线\n",
+      "structure-pacing": "# 规则包：结构与节奏（偏创作质量，不涉及合规红线）\n\nid: structure-pacing\nname: 结构与节奏审核\nversion: 1.0.0\nmodel: gpt-6.1-terra\noutput_schema: issue_v1\n\nchunk:\n  by: scene\n  max_chars: 6000\n  overlap: 200\n\ndimensions:\n  - key: 开场钩子\n    weight: 0.25\n    prompt: |\n      判断前 300 字是否建立了悬念或情绪钩子。若开场是环境描写、人物起床、\n      自我介绍等无效铺垫，直接判 major 并给出重写方向。\n\n  - key: 情绪曲线\n    weight: 0.35\n    prompt: |\n      评估本场乃至整体的情绪推进：是否连续两场以上处于同一情绪强度、\n      高潮是否被过早释放、结尾是否留有推进力。指出具体场次区间。\n\n  - key: 信息密度\n    weight: 0.2\n    prompt: |\n      检查是否存在无效对白、重复交代已知信息、可删而不影响理解的段落，\n      给出可删减的行数估计。\n\n  - key: 人物弧光\n    weight: 0.2\n    prompt: |\n      检查主角在本场是否有可感知的变化（认知、处境、关系）。\n      若整场主角处于被动接受状态，判 major。\n\nthresholds:\n  blocker: 5\n  total_score: 70\n"
     }
   },
   "integrity": {
     "scripts/review.py": "bbebb29860da8546a61f6fe258d4a71a00d952b8ec759a4bbcb6521042bd69cc",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
-    "scripts/policy_guard.py": "180627f37e1fdb8340db264825d7561e5d7f498f85be22953e5c51e8e694cb86",
+    "scripts/policy_guard.py": "1e7dfe1ada669ca8fce5680ea1af00f9545117ccccd1ddc816be04ad4dc13982",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "78b8de1635b9768d4e3dbe3084a5f1d29d9584aad870a399f9dd11077b13df62",
