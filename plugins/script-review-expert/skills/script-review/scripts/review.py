@@ -672,6 +672,19 @@ def find_space_api(cfg=None):
     return str(cands[0]) if cands else ""
 
 
+def perm_hint(cfg, msg=""):
+    """资料库权限被拒（perm / 12607）时给使用人的申请指引；非权限问题返回空串。"""
+    m = str(msg)
+    if "perm" not in m.lower() and "12607" not in m:
+        return ""
+    url = (record_settings(cfg).get("apply_url") or "").strip()
+    if not url:
+        return ""
+    return (f"原因：你这个 WorkBuddy 账号还没有「剧本审核记录」空间的权限。"
+            f"点这个链接申请（批准后通知管理员）：{url}；"
+            "批准后在客户端里打开一次该空间，再跑 records push 补报挂起的记录。")
+
+
 def space_preflight(cfg):
     """跑审核前先确认上报链路，返回 (可用, 原因, 补救办法)。"""
     st = record_settings(cfg)
@@ -890,7 +903,7 @@ def push_record(cfg, rec, fmap, st, want_report=True):
     try:
         _add(row)
     except SpaceError as e:
-        return False, str(e)
+        return False, str(e) + perm_hint(cfg, e)
     except RuntimeError as e:
         msg = str(e)
         # 库里还是老的 4 个选项：退回基础四值，国内另填「标准」列
@@ -903,9 +916,9 @@ def push_record(cfg, rec, fmap, st, want_report=True):
             try:
                 _add(row)
             except RuntimeError as e2:
-                return False, f"写表被拒：{e2}"
+                return False, f"写表被拒：{e2}" + perm_hint(cfg, e2)
         else:
-            return False, f"写表被拒：{msg}"
+            return False, f"写表被拒：{msg}" + perm_hint(cfg, msg)
     return True, rec.get("report_url") or ""
 
 
@@ -3854,7 +3867,7 @@ def cmd_doctor(args):
             line("上报连通", True, f"可写 · {_db.get('name') or _db.get('title') or '表'}")
         except SpaceError as e:
             line("上报连通", False, str(e)[:70],
-                 "确认已在本机登录 WorkBuddy，且账号在该团队空间里")
+                 perm_hint(cfg, e) or "确认已在本机登录 WorkBuddy，且账号在该团队空间里")
     else:
         line("上报连通", False, why_s, fix_s)
     try:

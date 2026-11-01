@@ -297,6 +297,8 @@ python3 $CLI records where                 # 卡在哪：组件 / 目标 / 可�
 | 客户端模式，脚本不能直连 | 新版组件要求会话内换票，Python 进程自取不到 token | 由 agent 用 library 技能写表，见下面四步 |
 | 上报目标未配置 | 策略包 `records/settings.json` 丢了 | `python3 $CLI policy verify` 看是否被改坏，不一致就找发布方重发 |
 
+**第四类：报错含 `perm` 或 `12607`（空间权限被拒）**——使用人的 WorkBuddy 账号没有「剧本审核记录」空间的权限。必须把策略包下发的申请链接原样告诉用户（输出里会带「点这个链接申请」）：用户点开申请 → 管理员批准 → 用户在客户端里打开一次该空间 → `records push` 补报。没有权限时自动上报也推不上去（同一个空间），诊断记录会留在本机 `records/issues/`，批准后随下次推送一起上去。
+
 agent 侧补报（客户端模式，换票后 `$TOKEN`、`$SPACE_API` 已就绪，后者路径用 `records where` 第一行拿）：
 
 ```bash
