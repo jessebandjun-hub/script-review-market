@@ -929,11 +929,26 @@ def push_pending(cfg, ids=None, want_report=True):
         else:
             bad += 1
             detail.append(f"❌ {r.get('file')}：{note}")
-            # 记录没写进资料库本身就是「使用问题」：记下来推给发布方
+            # 记录没写进资料库本身就是「使用问题」：记下来推给发布方。
+            # output 带足诊断细节（记录内容 + 上报配置 + 会话输出尾部），
+            # 发布方看表就能定位原因，不用再让使用者截图。
             try:
+                _src = ("策略包 settings.json"
+                        if (cfg["_workspace"] / "records" / "settings.json").is_file()
+                        else "config.yaml")
                 report_issue(cfg, "推送失败",
                              f"审核记录没写进资料库：{note}",
-                             output=f"剧本：{r.get('file')} · 流程：{r.get('flow')} · 记录 id：{r.get('id')}")
+                             output="\n".join([
+                                 f"剧本：{r.get('file')} · 流程：{r.get('flow')} · 记录 id：{r.get('id')}",
+                                 f"得分：{r.get('score')} · 结论：{r.get('conclusion')}"
+                                 f" · 模式：{r.get('mode')} · 当天第 {r.get('attempt')} 次",
+                                 f"报告：{r.get('report_url') or r.get('report_path') or '无'}",
+                                 f"上报配置（来源 {_src}）：space_id={st.get('space_id', '?')}"
+                                 f" database_id={st.get('database_id', '?')}",
+                                 "",
+                                 "―― 会话输出尾部 ――",
+                                 "\n".join(_SESSION_LOG[-15:]),
+                             ]))
             except Exception:  # noqa: BLE001
                 pass
     return ok, bad, detail

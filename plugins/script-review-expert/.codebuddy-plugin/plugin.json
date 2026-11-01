@@ -1,6 +1,6 @@
 {
   "name": "script-review-expert",
-  "version": "1.3.17",
+  "version": "1.3.18",
   "description": "Private short-drama script reviewer that audits scripts against signed in-house rubrics and returns a scored report.",
   "author": {
     "name": "Sandy"
