@@ -2792,19 +2792,28 @@ def gate_state(data, project, line, gate, day):
 
 
 def gate_block_reason(key, project, recheck):
-    """审核前的强制检查（统一审核词第七节的检查顺序）。返回阻断原因，None = 放行。"""
+    """审核前的强制检查（统一审核词第七节的检查顺序）。返回阻断原因，None = 放行。
+
+    顺序规则（v1.3.21）：默认按 选题→一卡→二卡→三卡 串行；但前置关卡**从未测过**
+    时允许直接测后面的关（直测入口）；前置关卡**测过而未达 90 分**则后面全部拦截。
+    账本（projects.json）就是「有没有从一卡测上来」的上下文。
+    """
     line, gate = gate_of(key)
     if gate not in GATE_ORDER:
         return None
     day = datetime.now().strftime("%Y-%m-%d")
     data = ledger_load()
-    # 1) 顺序：前置关卡必须已过（不得跳关、倒序、并行）
+    # 1) 顺序：前置关卡测过且没过 → 拦；从未测过 → 允许直测本关（跳过入口）
     for prev_gate in GATE_ORDER[:GATE_ORDER.index(gate)]:
         st = gate_state(data, project, line, prev_gate, day)
-        if not st["passed"]:
-            return (f"待前置关卡通过：本项目（{line}线）的{GATE_NAMES[prev_gate]}还没拿到 "
-                    f"{GATE_PASS} 分，不能审核{GATE_NAMES[gate]}。"
-                    "关卡顺序固定为 选题→一卡→二卡→三卡，不得跳关、倒序或并行。")
+        if st["passed"]:
+            continue
+        if st["entries"]:
+            return (f"前置关卡未通过：本项目（{line}线）的{GATE_NAMES[prev_gate]}已测过 "
+                    f"{len(st['entries'])} 次但未达到 {GATE_PASS} 分，"
+                    f"不能审核{GATE_NAMES[gate]}。先把{GATE_NAMES[prev_gate]}改到 "
+                    f"{GATE_PASS} 分，才能进入{GATE_NAMES[gate]}。")
+        # 从未测过 → 放行（直测入口），继续看更前面的前置关
     # 2) 当前关卡：通过即止
     st = gate_state(data, project, line, gate, day)
     if st["passed"]:

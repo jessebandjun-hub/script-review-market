@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "1.3.20",
-  "issued_at": "2026-11-01T11:51:28+08:00",
+  "version": "1.3.21",
+  "issued_at": "2026-11-01T11:57:53+08:00",
   "issuer": "sandy",
-  "notes": "剧本额度改为每天 2 个（不再设每人总量上限）；token 限额大幅放宽（成本在模型终端控制，避免 token 熔断中断审核流程）；审核结束后只展示关卡剩余次数，其余额度项不再对外展示",
+  "notes": "关卡顺序放宽——默认串行，但前置关卡从未测过时允许直测后面的关（如直接测二卡）；前置关卡测过而未达 90 分则后续关卡全部拦截（判断依据为审核账本）",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "cab77b698c83ce18",
-      "token_hash": "0d7af77ba48845b3fa075d61f74c3f348580b13cda61091fd17c0e340c67c247"
+      "salt": "667e2eebaa726879",
+      "token_hash": "233a287bd96ddf5130082cf8a2b979135bb69173b8365a487e42788e4f25f68e"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "57675a0a0ec605f61e767d077f58f1a74af4b455c0931128fa5f4d899774405a",
+    "scripts/review.py": "59ac368e3da6ca5fd56ed4f5d578478cfc17b130ecbf16884eed5d72bc02a343",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "1bf01ec8ec9ea2eaee739e865bcefdb79b9dd962d746e9cb5957fccdba29f836",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,9 +41,9 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "c305638125cdd3fd14ae7f592c59a5b1d9e93f25d754a72e758901cd3f9b280c",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "2b5860e8c884576b6e4a3a7df244d99d8468c8da0654c732d0307acb246a2fa1",
+    "SKILL.md": "f678993e85c2168898a8c4f35307f7783cae606f7521d4db0d762298157bb39c",
     "rubrics/_recheck.md": "cdc362a1c8237bcfe62128bdc31e605575b263dc1ddacb8d629581082e874fcd",
-    "rubrics/_gates.md": "82047385ca3d8a096a9c1cd34516a5267f5d39254d03b9cc0ebe38b6e5512c8b",
+    "rubrics/_gates.md": "e41b32b94efb8f4229a02a06f08bae330f3302cc286e7f931b726dd17e0f393a",
     "rubrics/overseas-topic.md": "0fbdd32357e0877591f73d7a9a26dc566f527796f1319d60f21364b73212995f",
     "rubrics/overseas-card1.md": "0ffa44c9fc5314e8b30069652686eebcd88ca740cee267805bc0d1630e397203",
     "rubrics/overseas-card2.md": "bec008106bc3baec933dd7aa09434500cec052921d0f55f7c3dc1d4cfd549998",
