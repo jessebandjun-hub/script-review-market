@@ -2109,7 +2109,8 @@ def summary_for_wecom(meta, issues, score, passed, tester=""):
     lines = [
         f"**剧本审查：{meta['title']}**",
         f"> 测试人：{tester or current_user()}",
-        f"> 流程：{meta['rule_id']} v{meta['rule_ver']}",
+        f"> 版本：v{agent_version()}",
+        f"> 规则包：{meta['rule_id']} v{meta['rule_ver']}",
         f"> 得分：<font color=\"{'info' if passed else 'warning'}\">{score}</font> / 100"
         f"　结论：{'通过' if passed else '未通过'}",
         f"> blocker {counts.get('blocker', 0)} · major {counts.get('major', 0)} · minor {counts.get('minor', 0)}",
@@ -3505,9 +3506,11 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
                   tester="", stats=None, key=""):
     """企业微信推送正文（markdown）。
 
-    群里只看四件事：谁测的、测的哪份、走的哪个流程、多少分。
-    这四项永远排在最前面，其余（用量、费用、结论原文、报告名）依次跟在后面。
+    群里只看六件事：谁测的、测的哪份、走的哪个流程、用的哪套审核词、技能包版本、多少分。
+    这六项永远排在最前面，其余（用量、费用、结论原文、报告名）依次跟在后面。
     企业微信 markdown 不支持表格，只能一行一项。
+    「版本」是签名策略包的当前版本（agent_version），方便群里一眼看出该机器是不是最新版；
+    「审核词」写审核词文件名 + 版本，国产/海外两套标准不会混。
     """
     stats = stats or {}
     line = flows_mod.pass_score(flow)
@@ -3518,6 +3521,8 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
         f"**测试人**：{tester or current_user()}",
         f"**剧本**：{filename}",
         f"**流程**：{'第 %d 项 · ' % no if no else ''}{flow['name']}",
+        f"**版本**：v{agent_version()}",
+        f"**审核词**：{flow.get('rubric', '?')} v{flow.get('rubric_ver', '?')}",
     ]
     # 得分单独一行，颜色随是否达标变：达标绿、未达标橙红，群里扫一眼就知道
     if score is None:
