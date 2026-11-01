@@ -2354,12 +2354,18 @@ def parse_recheck_line(text):
     return out
 
 
-def recheck_verify(prev_text, new_text):
-    """复查报告的两道机器校验，返回可直接打印的结论。"""
+def recheck_verify(prev_text, new_text, prev_score=None):
+    """复查报告的机器校验，返回可直接打印的结论。
+
+    三道检查：分数自洽（维度之和 = 总分）、清单闭环（条数对得上）、
+    防压分校准（上次 85～90 且问题全修好却仍压在 90 以下 → 必须说明依据）。
+    """
     math_ok = check_report_math(new_text)
     cnt = parse_recheck_line(new_text)
     marks = sum(1 for ch in _CN_NUM if ("复查" + ch) in new_text)
     prev_n = count_prev_issues(prev_text)
+    if prev_score is None:
+        prev_score = _report_total(_norm_scores(prev_text))
 
     problems = []
     if not math_ok["dims"]:
@@ -2383,8 +2389,17 @@ def recheck_verify(prev_text, new_text):
             problems.append(f"清单写 {cnt['n']} 条，正文只有 {marks} 个「复查①…」条目")
         if prev_n and cnt["m"] < prev_n:
             problems.append(f"上次报告里有 {prev_n} 处必须修改，本次只认了 {cnt['m']} 条")
+        # 防压分校准（仅上次 85～90 分时生效）：全部修复却仍低于 90，
+        # 除非报告说清了质量未达标的依据，否则就是惯性压分。
+        if (prev_score is not None and 85 <= prev_score < 90
+                and cnt["n"] > 0 and cnt.get("fixed") == cnt["n"]
+                and math_ok["total"] is not None and math_ok["total"] < 90):
+            problems.append(
+                f"防压分校准：上次 {prev_score:g} 分（85～90 区间）且 {cnt['n']} 条问题全部已修复，"
+                f"本次总分仍为 {math_ok['total']:g}（低于 90）——"
+                "必须在一致性声明里写明质量仍未达标的逐条依据，写不出就是惯性压分，评分不成立")
     return {"problems": problems, "count": cnt, "marks": marks,
-            "prev_items": prev_n, "math": math_ok}
+            "prev_items": prev_n, "math": math_ok, "prev_score": prev_score}
 
 
 def _machine_block(ver, prev):
@@ -2866,7 +2881,7 @@ def cmd_audit(args):
     verdict = extract_verdict(report)
 
     # 复查的两道机器校验：分数自洽（维度之和 = 总分）+ 清单闭环（条数对得上）
-    ver = recheck_verify(prev["text"], report) if recheck else None
+    ver = recheck_verify(prev["text"], report, prev_score=prev["score"]) if recheck else None
     if ver:
         if ver["problems"]:
             for pb in ver["problems"]:
@@ -2892,7 +2907,7 @@ def cmd_audit(args):
             f"- 复查基线：{prev['path'].name}"
             + (f"（上次 {prev['score']:g} 分" if prev["score"] is not None else "（上次未给数字分")
             + (f" · {prev['ts']}）" if prev["ts"] else "）"))
-        header.append("- 复查规则：rubrics/_recheck.md（逐条闭环、已修复不重复扣分、禁止前后矛盾）")
+        header.append("- 复查规则：rubrics/_recheck.md（逐条闭环、已修复不重复扣分、禁止前后矛盾、85～90 分防压分校准）")
     header += ["", "---", ""]
 
     body_text = "\n".join(header) + report + "\n"
