@@ -2893,8 +2893,8 @@ def cmd_menu(args):
 
     say("剧本审核 · 八个流程（标准固定，选一份就行）")
     say("")
-    say("说流程名就行（如「国内二卡」），编号 1–8 也可以。")
-    for group, pred in (("海外", lambda k: not k.endswith("_cn")),
+    say("说流程名就行（如「国外二卡」「国内二卡」），编号 1–8 也可以。")
+    for group, pred in (("国外", lambda k: not k.endswith("_cn")),
                         ("国内", lambda k: k.endswith("_cn"))):
         say("")
         say(f"── {group} ──")
@@ -2927,7 +2927,12 @@ def gate_of(key):
     """flow key → (线, 关卡)。国内线 = key 以 _cn 结尾，两线互不影响。"""
     if key.endswith("_cn"):
         return "国内", key[:-3]
-    return "海外", key
+    return "国外", key
+
+
+def _norm_line(v):
+    """线名统一：老账本里写「海外」，现在统一叫「国外」，读的时候当同一个。"""
+    return "国内" if str(v or "").startswith("国内") else "国外"
 
 
 def ledger_path():
@@ -2953,7 +2958,7 @@ def ledger_save(data):
 
 def gate_state(data, project, line, gate, day):
     ents = [e for e in (data.get("projects") or {}).get(project, [])
-            if e.get("line") == line and e.get("gate") == gate]
+            if _norm_line(e.get("line")) == _norm_line(line) and e.get("gate") == gate]
     today = [e for e in ents if e.get("day") == day]
     passed = any(float(e.get("score") or 0) >= GATE_PASS for e in ents)
     return {"attempts": len(today), "passed": passed,
@@ -3241,7 +3246,7 @@ def cmd_audit(args):
     prompt_n = cached_n = out_n = 0
 
     if args.mock:
-        report = mock_report(flow, script_path.name, len(body), len(bases), missing)
+        report = mock_report(flow, script_path.name, len(body), len(bases), missing, key)
         tokens = 0
     else:
         say("[调用] 等待模型返回完整报告（8k 输入约 3-5 分钟，全本可能 10 分钟以上）…")
@@ -3481,12 +3486,15 @@ def extract_verdict(report):
     return m.group(1).strip() if m else ""
 
 
-def mock_report(flow, filename, chars, nbase, missing):
+def mock_report(flow, filename, chars, nbase, missing, key=""):
+    # 总分行按流程的固定标签写（选题/一卡/二卡/完本），与真实报告和机器校验一致。
+    # 不要拿显示名截前两个字——「国外选题」截出来是「国外总分」，校验会对不上。
+    tok = SCORE_TOKENS.get(key) or f"{flow['name'][:2]}总分"
     return (
         f"> 模拟模式产出，未调用模型。真实审核请配置 OpenAI Key 后重跑。\n\n"
         f"【审核范围】{filename}，共 {chars:,} 字，基稿 {nbase} 份"
         + (f"，缺 {'、'.join(missing)}" if missing else "") + "。\n\n"
-        f"【整体结论】\n【{flow['name'][:2]}总分】0／100分\n"
+        f"【整体结论】\n【{tok}】0／100分\n"
         f"【最终审核结论】模拟模式，不产生真实结论。\n\n"
         f"提示词链路已通：审核词全文已作为 system，正文与基稿已作为 user 组装，"
         f"仅缺模型凭证。\n"
@@ -4020,7 +4028,7 @@ def cmd_doctor(args):
                    for k, f in _all if not k.endswith("_cn")]
             _cn = [f"{f['name'].replace('审核', '').replace('国内', '')} {_ids[k]}"
                    for k, f in _all if k.endswith("_cn")]
-            line("流程模型", True, f"[{prov}] 海外 " + " · ".join(_ov),
+            line("流程模型", True, f"[{prov}] 国外 " + " · ".join(_ov),
                  "改 scripts/flows.py 的 SUPPLIER_DEFAULT 或单个流程的 models")
             line("国内流程", True, " · ".join(_cn) if _cn else "未接入",
                  "国内四份审核词同时受签名保护，改完要重签")
@@ -4205,7 +4213,7 @@ def main():
     p.add_argument("--workspace")
 
     p = sub.add_parser("audit", help="按流程审核：选题 / 一卡 / 二卡 / 全本")
-    p.add_argument("--flow", required=True, help="流程：编号 1-8、英文 id 或中文（如「国内二卡」）")
+    p.add_argument("--flow", required=True, help="流程：编号 1-8、英文 id 或中文（如「国外二卡」「国内二卡」）")
     p.add_argument("--script", required=True, help="待审正文路径")
     p.add_argument("--base", action="append", help="基稿路径，可多次传（顺序：一卡、二卡）")
     p.add_argument("--model", help="覆盖模型")

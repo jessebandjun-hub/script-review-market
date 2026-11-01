@@ -1,6 +1,6 @@
 ---
 name: script-review
-description: 私有剧本审核，海外与国内两套标准共八个流程（海外选题/一卡/二卡/全本、国内选题/一卡/二卡/全本）。用户说「帮我选题审核」「帮我一卡审核」「帮我二卡审核」「帮我全本审核」「帮我审国内选题」「国内一卡/二卡/全本」，或说「审一下这个剧本」「这个剧本能不能过」「按标准审剧本」并给出剧本文件时触发。用内置审核词作为提示词，读取本机剧本原文（txt/md/docx）调用 GPT，按审核词规定的结构出报告，直接把报告贴在对话里，并推送企业微信、把记录写进资料库。用户说「我的 key 是 sk-…」「配一下密钥」「审核配额」「查看审核记录」时也用本技能。用户说「更新到最新版本」「检查更新」「升级」时用 update 流程；每次会话处理审核相关请求前先静默跑一次 update --check。
+description: 私有剧本审核，海外与国内两套标准共八个流程：国外选题 / 国外一卡 / 国外二卡 / 国外三卡、国内选题 / 国内一卡 / 国内二卡 / 国内三卡。用户说「帮我选题审核」「帮我一卡审核」「帮我二卡审核」「帮我全本审核」「国外选题」「国外一卡」「国外二卡」「国外三卡」「帮我审国内选题」「国内一卡/二卡/三卡」，或说「审一下这个剧本」「这个剧本能不能过」「按标准审剧本」并给出剧本文件时触发。用内置审核词作为提示词，读取本机剧本原文（txt/md/docx）调用 GPT，按审核词规定的结构出报告，直接把报告贴在对话里，并推送企业微信、把记录写进资料库。用户说「我的 key 是 sk-…」「配一下密钥」「审核配额」「查看审核记录」时也用本技能。用户说「更新到最新版本」「检查更新」「升级」时用 update 流程；每次会话处理审核相关请求前先静默跑一次 update --check。
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep
 ---
 
@@ -126,7 +126,7 @@ python3 $CLI gateway restart   # 让网关重读新配置
 
 只有这三种情况才把清单摆出来（`python3 $CLI menu`）：用户主动问有哪些流程；用户要拿某份标准做对照；材料形态实在判断不出来。贴就原样贴，别改写成表格，也别精简掉「材料」「通过线」。
 
-用户自己用编号说话时直接用编号跑，`--flow 3` 与 `--flow 海外二卡` 等价（`resolve` 认 1–8）。
+用户自己用编号说话时直接用编号跑，`--flow 3` 与 `--flow 国外二卡` 等价（`resolve` 认 1–8）。
 
 ## 审核词不对外展示
 
@@ -151,15 +151,15 @@ python3 $CLI menu --show 5      # 篇幅 + SHA-256 指纹 + 通过线 + 所需�
 | 帮我**选题**审核 / 看看这个选题 | topic | `audit --flow topic --script 文件` |
 | 帮我**一卡**审核 / 审一下一卡 | card1 | `audit --flow card1 --script 文件` |
 | 帮我**二卡**审核 / 审二卡 | card2 | `audit --flow card2 --script 一卡 --base 一卡` |
-| 帮我**全本**审核 / 审全本、完本 | full | `audit --flow full --script 全文 --base 一卡 --base 二卡` |
+| 帮我**全本**审核 / 审全本、完本、三卡 | full | `audit --flow full --script 全文 --base 一卡 --base 二卡` |
 | 帮我审**国内选题** | topic_cn | `audit --flow topic_cn --script 文件` |
 | 帮我审**国内一卡** | card1_cn | `audit --flow card1_cn --script 文件` |
 | 帮我审**国内二卡** | card2_cn | `audit --flow card2_cn --script 二卡 --base 一卡` |
-| 帮我审**国内全本/国内完本** | full_cn | `audit --flow full_cn --script 全文 --base 一卡 --base 二卡` |
+| 帮我审**国内全本/国内三卡** | full_cn | `audit --flow full_cn --script 全文 --base 一卡 --base 二卡` |
 
 **两套标准不能混用。** 海外看跨地区融梗、欧美本土化、英文配音、TikTok；国内看抖音与微信视频号双端、国内内容导向与合规。同一个「一卡」在两个标准下的分数不可比。
 
-- `--flow` 写英文 id（`topic/card1/card2/full/topic_cn/card1_cn/card2_cn/full_cn`）或中文都行；中文要带「国内」才落到国内那套（「一卡审核」= 海外，「国内一卡」= 国内）。
+- `--flow` 写英文 id（`topic/card1/card2/full/topic_cn/card1_cn/card2_cn/full_cn`）或中文都行。中文优先用八个正式名：`国外选题`/`国外一卡`/`国外二卡`/`国外三卡`/`国内选题`/`国内一卡`/`国内二卡`/`国内三卡`；旧叫法也能认（`选题审核`/`一卡审核`/`二卡审核`/`全本审核`/`完本审核` 一律指国外那条，「国内一卡」这类带「国内」的才落到国内标准）。
 - 用户没说国内/海外 → 先看稿子：出现抖音、微信视频号、国内平台、国内合规 → 国内；出现 TikTok、海外平台、英文台词、欧美背景 → 海外。两样都没有就问一句「这是我们国内的稿子，还是海外的？」别默认。
 - 用户没说流程、只丢了个文件 → 按文件名猜：含「选题」→ topic，含「一卡」→ card1，含「二卡」→ card2，含「全本/完本/全文」→ full；文件名带「国内」或前面已确认是国内，就换成对应 `_cn` 流程。猜不出来就问一句「这是哪个环节的稿子？选题 / 一卡 / 二卡 / 全本」。
 - 二卡、全本需要基稿。用户没给基稿**照样跑**（提示词里会标注"本次未提供"，审核词规定缺料时只能说无法核实，不会编造）。只在报告开头提醒一句「这次没给一卡基稿，基稿比对部分无法核实」。
@@ -169,13 +169,13 @@ python3 $CLI menu --show 5      # 篇幅 + SHA-256 指纹 + 通过线 + 所需�
 CLI="<技能目录>/scripts/review.py"   # 见《路径约定》
 
 python3 $CLI audit --flow 2 --script "/Users/xxx/Desktop/一卡正文.docx"      # 编号也行
-python3 $CLI audit --flow 一卡审核 --script "/Users/xxx/Desktop/一卡正文.docx"
+python3 $CLI audit --flow 国外一卡 --script "/Users/xxx/Desktop/一卡正文.docx"
 
-python3 $CLI audit --flow 二卡审核 \
+python3 $CLI audit --flow 国外二卡 \
   --script "/Users/xxx/Desktop/二卡正文.docx" \
   --base   "/Users/xxx/Desktop/一卡正文.docx"
 
-python3 $CLI audit --flow 全本审核 \
+python3 $CLI audit --flow 国外三卡 \
   --script "/Users/xxx/Desktop/全本正文.docx" \
   --base   "/Users/xxx/Desktop/一卡正文.docx" \
   --base   "/Users/xxx/Desktop/二卡正文.docx"
@@ -260,7 +260,7 @@ python3 $CLI audit --flow 国内二卡 --recheck --prev-report "~/上次报告.m
 | --- | --- | --- |
 | 1 | 测试人 | Jesse |
 | 2 | 剧本名 | 一卡正文-测试.txt |
-| 3 | 流程（菜单编号 + 审核词版本） | 第 6 项 · 国内一卡审核（domestic-card1.md v2026-10-27） |
+| 3 | 流程（菜单编号 + 名称） | 第 6 项 · 国内一卡 |
 | 4 | 得分 / 通过线（达标绿、未达标橙红） | 82 / 100　通过线 90 |
 
 后面依次是结论原文、规模（字数/集数/tokens/费用/耗时）、报告文件名。得分没解析出来会写「未评分」，不会伪造成 0。
@@ -282,7 +282,7 @@ python3 $CLI audit --flow 6 --script "文件" --tester "Jesse"
 `audit` 跑完会自己完成上报，你不需要再敲任何命令：
 
 1. 先解析（没有就当场建）**当天的日期文件夹**（形如 `2026-11-01`），把报告 md 传进文件夹里——报告推送的那一刻就归好类，空间根目录只放看板和日期文件夹，拿到可点开的链接（`/space/d/...`）
-2. 把记录写进**日期文件夹里的当天记录表**「审核记录-当天日期」（没有就照主表结构现场建）：「流程」按 8 个选项填（`国内一卡审核` / `国外一卡审核` …），「报告链接」填上一步的网址；当天表解析不了才退回写主表，并当场说明
+2. 把记录写进**日期文件夹里的当天记录表**「审核记录-当天日期」（没有就照主表结构现场建）：「流程」按 8 个选项填（`国内一卡` / `国外一卡` …），「报告链接」填上一步的网址；当天表解析不了才退回写主表，并当场说明
 3. 写成功后本地记录标为已上报；任何一步失败就留在本地，下次 `records push` 自动重推
 
 算账方式：每条记录只含元数据，**不含剧本正文、不含问题原文**。
@@ -336,7 +336,7 @@ python3 $CLI records mark --ids <记录id>                      # 确认写进�
 
 `records payload`（不加 `--wrap`）只输出行数组，给 `--help` 或对账时用。
 
-**表格选项兼容**：表里「流程」还是老的 4 个选项（没有国内/国外前缀）时，脚本会自动退回「一卡审核」这类基础值，并另填一列「标准」= 国内/国外，不会写失败。表改成 8 个选项后自动走新值，无需再改代码。
+**表格选项兼容**：表里「流程」还是老的 4 个选项（没有国内/国外前缀）时，脚本会自动退回「一卡」这类基础值，并另填一列「标准」= 国内/国外，不会写失败。表改成 8 个选项后自动走新值，无需再改代码。
 
 上报接口只在 WorkBuddy 客户端内可用（走客户端登录态）。**任何一步失败都不要把记录标成已上报**。
 
@@ -540,14 +540,14 @@ python3 $CLI gateway restart
 
 | 流程 | id | 文件 | 通过线 |
 | --- | --- | --- | --- |
-| 海外选题 | `topic` | `rubrics/overseas-topic.md` | 90 |
-| 海外一卡 | `card1` | `rubrics/overseas-card1.md` | 80 |
-| 海外二卡 | `card2` | `rubrics/overseas-card2.md` | 80 |
-| 海外全本 | `full` | `rubrics/overseas-full.md` | 80 |
+| 国外选题 | `topic` | `rubrics/overseas-topic.md` | 90 |
+| 国外一卡 | `card1` | `rubrics/overseas-card1.md` | 80 |
+| 国外二卡 | `card2` | `rubrics/overseas-card2.md` | 80 |
+| 国外三卡 | `full` | `rubrics/overseas-full.md` | 80 |
 | 国内选题 | `topic_cn` | `rubrics/domestic-topic.md` | 90 |
 | 国内一卡 | `card1_cn` | `rubrics/domestic-card1.md` | 80 |
 | 国内二卡 | `card2_cn` | `rubrics/domestic-card2.md` | 80 |
-| 国内全本 | `full_cn` | `rubrics/domestic-full.md` | 80 |
+| 国内三卡 | `full_cn` | `rubrics/domestic-full.md` | 80 |
 
 「通过线」只决定记录里写「通过」还是「未通过」，以及企微推送要不要 @ 人，**不参与打分**——分是审核词自己算的。四道关卡（选题/一卡/二卡/三卡，国内海外两线）统一 90 分唯一通过线，90 以下一律不通过、不放行；硬性过稿条件照各关审核词执行。改通过线改 `flows.py` 的 `pass_score`。
 

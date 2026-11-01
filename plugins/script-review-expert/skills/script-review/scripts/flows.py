@@ -28,9 +28,10 @@ SUPPLIER_DEFAULT = {"tuantuan": "gpt-6.1-terra"}
 
 FLOWS = {
     "topic": {
-        "name": "选题审核",
+        "name": "国外选题",
         "db_label": "国外选题",
-        "alias": ["选题审核", "选题申报审核", "选题", "海外选题"],
+        "alias": ["国外选题", "国外选题审核", "选题审核", "选题申报审核",
+                  "选题", "海外选题"],
         "rubric": "overseas-topic.md",
         "rubric_ver": "2026-10-30",
         "script_label": "选题内容",
@@ -43,9 +44,9 @@ FLOWS = {
         "model": "gpt-6-luna",
     },
     "card1": {
-        "name": "一卡审核",
+        "name": "国外一卡",
         "db_label": "国外一卡",
-        "alias": ["一卡审核", "一卡", "海外一卡"],
+        "alias": ["国外一卡", "国外一卡审核", "一卡审核", "一卡", "海外一卡"],
         "rubric": "overseas-card1.md",
         "rubric_ver": "2026-10-29",
         "script_label": "一卡正文",
@@ -58,9 +59,9 @@ FLOWS = {
         "model": "gpt-6-luna",
     },
     "card2": {
-        "name": "二卡审核",
+        "name": "国外二卡",
         "db_label": "国外二卡",
-        "alias": ["二卡审核", "二卡", "海外二卡"],
+        "alias": ["国外二卡", "国外二卡审核", "二卡审核", "二卡", "海外二卡"],
         "rubric": "overseas-card2.md",
         "rubric_ver": "2026-10-27",
         "script_label": "二卡正文",
@@ -73,9 +74,10 @@ FLOWS = {
         "model": "gpt-6-luna",
     },
     "full": {
-        "name": "全本审核",
+        "name": "国外三卡",
         "db_label": "国外三卡",
-        "alias": ["全本审核", "完本审核", "全本", "完本", "海外全本"],
+        "alias": ["国外三卡", "国外三卡审核", "国外全本", "国外完本",
+                  "全本审核", "完本审核", "全本", "完本", "海外全本", "海外三卡"],
         "rubric": "overseas-full.md",
         "rubric_ver": "2026-10-27",
         "script_label": "全文正文",
@@ -93,9 +95,9 @@ FLOWS = {
     # 海外看跨地区融梗、欧美本土化与 TikTok。选题两版都是 90 分唯一通过线，
     # 一卡/二卡/完本都是 80 分及格线 + 硬性过稿条件。
     "topic_cn": {
-        "name": "国内选题审核",
+        "name": "国内选题",
         "db_label": "国内选题",
-        "alias": ["国内选题审核", "国内选题", "内销选题", "国内选题申报"],
+        "alias": ["国内选题", "国内选题审核", "内销选题", "国内选题申报"],
         "rubric": "domestic-topic.md",
         "rubric_ver": "2026-10-31",
         "script_label": "选题内容",
@@ -108,9 +110,9 @@ FLOWS = {
         "model": "gpt-6-luna",
     },
     "card1_cn": {
-        "name": "国内一卡审核",
+        "name": "国内一卡",
         "db_label": "国内一卡",
-        "alias": ["国内一卡审核", "国内一卡", "内销一卡"],
+        "alias": ["国内一卡", "国内一卡审核", "内销一卡"],
         "rubric": "domestic-card1.md",
         "rubric_ver": "2026-10-27",
         "script_label": "一卡正文",
@@ -123,9 +125,9 @@ FLOWS = {
         "model": "gpt-6-luna",
     },
     "card2_cn": {
-        "name": "国内二卡审核",
+        "name": "国内二卡",
         "db_label": "国内二卡",
-        "alias": ["国内二卡审核", "国内二卡", "内销二卡"],
+        "alias": ["国内二卡", "国内二卡审核", "内销二卡"],
         "rubric": "domestic-card2.md",
         "rubric_ver": "2026-10-27",
         "script_label": "二卡正文",
@@ -138,9 +140,10 @@ FLOWS = {
         "model": "gpt-6-luna",
     },
     "full_cn": {
-        "name": "国内全本审核",
+        "name": "国内三卡",
         "db_label": "国内三卡",
-        "alias": ["国内全本审核", "国内完本审核", "国内全本", "国内完本", "内销全本"],
+        "alias": ["国内三卡", "国内三卡审核", "国内全本", "国内全本审核",
+                  "国内完本审核", "国内完本", "内销全本"],
         "rubric": "domestic-full.md",
         "rubric_ver": "2026-10-27",
         "script_label": "全文正文",
@@ -199,7 +202,7 @@ def resolve(name):
     if not name:
         return None, None
     key = str(name).strip().lower()
-    # 菜单编号：用户回「3」等同他说「海外二卡」
+    # 菜单编号：用户回「3」等同他说「国外二卡」
     if key.isdigit():
         items = list(FLOWS.items())
         n = int(key)
@@ -210,6 +213,10 @@ def resolve(name):
         return key, FLOWS[key]
     for k, f in FLOWS.items():
         if key in [a.lower() for a in f["alias"]]:
+            return k, f
+    # 显示名 / 资料库标签也认（老记录里存的是「选题审核」，新名是「国外选题」）
+    for k, f in FLOWS.items():
+        if key in (str(f.get("name", "")).lower(), str(f.get("db_label", "")).lower()):
             return k, f
     return None, None
 
@@ -224,19 +231,29 @@ def numbered():
 
 
 def by_name(name):
-    """按流程显示名（记录里存的就是它）反查流程，找不到返回 None。"""
+    """按流程显示名（记录里存的就是它）反查流程，找不到返回 None。
+
+    兼容历史记录：老版本存的是「选题审核/一卡审核/全本审核」，新版本存
+    「国外选题/国外一卡/国外三卡」，所以名称、资料库标签、别名三处都认。
+    """
     text = str(name or "").strip()
+    if not text:
+        return None
     for f in FLOWS.values():
-        if f["name"] == text:
+        if f["name"] == text or f.get("db_label") == text:
+            return f
+    for f in FLOWS.values():
+        if text in f.get("alias", []):
             return f
     return None
 
 
 def is_domestic(flow):
-    """国内流程判断：看 key 后缀或名字前缀都行。"""
+    """国内流程判断：显示名、资料库标签任一带「国内」前缀即算国内。"""
     if not isinstance(flow, dict):
         return False
-    return str(flow.get("name", "")).startswith("国内")
+    return any(str(flow.get(f, "")).startswith("国内")
+               for f in ("name", "db_label"))
 
 
 def db_label(flow, default=""):
