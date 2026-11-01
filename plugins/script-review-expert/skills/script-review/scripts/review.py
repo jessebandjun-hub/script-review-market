@@ -2048,8 +2048,6 @@ def build_report(meta, scenes, chunks, issues, rulepack):
     L.append("| 项目 | 内容 |")
     L.append("| --- | --- |")
     L.append(f"| 剧本文件 | {meta['file']} |")
-    L.append(f"| 规则包 | {meta['rule_id']} v{meta['rule_ver']} |")
-    L.append(f"| 审核模型 | {meta['model']} |")
     L.append(f"| 场次 / 分块 | {len(scenes)} 场 / {len(chunks)} 块 |")
     L.append(f"| 综合得分 | {score} / 100（阈值 {min_score}） |")
     L.append(f"| 结论 | {'✅ ' + verdict if passed else '⚠️ ' + verdict} |")
@@ -3296,9 +3294,7 @@ def cmd_audit(args):
         f"# {flow['name']}报告" + ("（复查）" if recheck else ""),
         "",
         f"- 剧本文件：{script_path.name}",
-        f"- 审核标准：{flow['rubric']}（版本 {flow['rubric_ver']}）",
         f"- 审核时间：{ts}",
-        f"- 模型：{model}",
         f"- 基稿：{'、'.join(l for l, _ in bases) if bases else '无'}"
         + (f"（未提供：{'、'.join(missing)}）" if missing else ""),
     ]
@@ -3307,7 +3303,7 @@ def cmd_audit(args):
             f"- 复查基线：{prev['path'].name}"
             + (f"（上次 {prev['score']:g} 分" if prev["score"] is not None else "（上次未给数字分")
             + (f" · {prev['ts']}）" if prev["ts"] else "）"))
-        header.append("- 复查规则：rubrics/_recheck.md（逐条闭环、已修复不重复扣分、禁止前后矛盾、85～90 分防压分校准）")
+        header.append("- 复查规则：逐条闭环、已修复不重复扣分、禁止前后矛盾、85～90 分防压分校准")
     if gate_in_flow:
         # 统一审核词第六节要求的必备标注：脚本生成，模型不许改动或省略
         if score is not None and score >= GATE_PASS:
@@ -3513,8 +3509,7 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
         head,
         f"**测试人**：{tester or current_user()}",
         f"**剧本**：{filename}",
-        f"**流程**：{'第 %d 项 · ' % no if no else ''}{flow['name']}"
-        f"（{flow['rubric']} v{flow['rubric_ver']}）",
+        f"**流程**：{'第 %d 项 · ' % no if no else ''}{flow['name']}",
     ]
     # 得分单独一行，颜色随是否达标变：达标绿、未达标橙红，群里扫一眼就知道
     if score is None:
