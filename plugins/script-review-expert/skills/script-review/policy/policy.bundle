@@ -1,7 +1,7 @@
 {
   "format": "script-review-policy/1",
-  "version": "1.3.21",
-  "issued_at": "2026-11-01T11:57:53+08:00",
+  "version": "1.3.22",
+  "issued_at": "2026-11-01T12:19:08+08:00",
   "issuer": "sandy",
   "notes": "关卡顺序放宽——默认串行，但前置关卡从未测过时允许直测后面的关（如直接测二卡）；前置关卡测过而未达 90 分则后续关卡全部拦截（判断依据为审核账本）",
   "policy": {
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "667e2eebaa726879",
-      "token_hash": "233a287bd96ddf5130082cf8a2b979135bb69173b8365a487e42788e4f25f68e"
+      "salt": "c100a1e96eb52c22",
+      "token_hash": "8264a0fa3d9d1198fc70b665533ed3c9dec33e468bc5bb902fefe29e2e6adf7e"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -34,7 +34,7 @@
   "integrity": {
     "scripts/review.py": "59ac368e3da6ca5fd56ed4f5d578478cfc17b130ecbf16884eed5d72bc02a343",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
-    "scripts/policy_guard.py": "1bf01ec8ec9ea2eaee739e865bcefdb79b9dd962d746e9cb5957fccdba29f836",
+    "scripts/policy_guard.py": "88b966a58be7b2fb604b1b88e4c52022de9fa1020ef7cbcb31a97e929df2d52c",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "78b8de1635b9768d4e3dbe3084a5f1d29d9584aad870a399f9dd11077b13df62",

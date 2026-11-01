@@ -128,6 +128,7 @@ def quota_text(quota, admin) -> str:
         "limits:",
         f"  total: {int(quota.get('total', 3))}",
         f"  count_mode: {quota.get('count_mode', 'script')}",
+        f"  daily_scripts: {int(quota.get('daily_scripts', 0))}",
         f"  daily: {int(quota.get('daily', 0))}",
         f"  monthly: {int(quota.get('monthly', 0))}",
         f"enforcement: {quota.get('enforcement', 'hard')}",
