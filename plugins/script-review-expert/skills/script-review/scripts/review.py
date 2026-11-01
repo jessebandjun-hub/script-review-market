@@ -2827,6 +2827,65 @@ def gates_doc():
     return p.read_text(encoding="utf-8") if p.is_file() else ""
 
 
+# ---------------- 报告结构机器校验 ----------------
+# 审核词规定的固定报告结构里，评分块（【XX总分】＋【评分等级】＋各维度分）必须
+# 统一放在「二、整体结论」章节内（二卡为「二、整体审核结论」）。实测出现过模型把
+# 评分挪进后面的专项章节（选题报告把评分放进「五、对标迭代&爽感评估」），导致
+# 资料库里的报告版式和使用方要求的固定格式不一致。这里在出稿后机器核对，错位即
+# 警告并自动上报，报告本体附违规说明。
+SCORE_TOKENS = {
+    "topic": "选题总分", "card1": "一卡总分", "card2": "二卡总分", "full": "完本总分",
+    "topic_cn": "选题总分", "card1_cn": "一卡总分", "card2_cn": "二卡总分", "full_cn": "完本总分",
+}
+_SCORE_SEC_RE = r"^#{1,4}\s*二\s*、\s*整体(审核)?结论"
+_ANY_SEC_RE = r"^#{1,4}\s*[一二三四五六七八九十]+、"
+
+
+def format_rule_text(flow_key):
+    """system 末尾追加的输出格式硬约束（与 format_verify 的机器校验一一对应）。"""
+    tok = SCORE_TOKENS.get(flow_key)
+    if not tok:
+        return ""
+    return "\n".join([
+        "---",
+        "",
+        "## 输出格式硬约束（发布方机器自动核对，违反即判报告结构不合格）",
+        f"- 固定章节「二、整体结论」必须存在；评分块——【{tok}】XX／100分、【评分等级】、"
+        "各维度得分——必须整体放在该章节内，不得挪到其他任何章节。",
+        f"- 总分行写法固定为【{tok}】XX／100分（全角斜杠）；评分等级行写法固定为【评分等级】，"
+        "档位用审核词规定的名称。",
+        "- 章节顺序保持审核词规定的固定报告结构，不新增、不合并、不改章节名。",
+    ])
+
+
+def format_verify(report, flow_key):
+    """核对报告结构。返回问题列表，空列表 = 合规。"""
+    tok = SCORE_TOKENS.get(flow_key)
+    if not tok:
+        return []
+    # 模型爱加 markdown 加粗，先剥掉再核对位置，避免位置错位
+    text = report.replace("*", "")
+    problems = []
+    m = re.search(r"【" + tok + r"】", text)
+    if not m:
+        return [f"缺少【{tok}】总分标注（固定报告结构要求）"]
+    if "【评分等级】" not in text:
+        problems.append("缺少【评分等级】标注")
+    sec = re.search(_SCORE_SEC_RE, text, re.M)
+    if not sec:
+        problems.append("未找到「二、整体结论」章节标题")
+        return problems
+    nxt = re.search(_ANY_SEC_RE, text[sec.end():], re.M)
+    end = sec.end() + (nxt.start() if nxt else len(text) - sec.end())
+    if not (sec.start() <= m.start() < end):
+        where = ""
+        heads = re.findall(_ANY_SEC_RE + r"[^\n]*", text[:m.start()], re.M)
+        if heads:
+            where = "（现在放在「" + heads[-1].lstrip("#").strip()[:30] + "」里）"
+        problems.append(f"评分块没有放在「二、整体结论」章节内{where}，必须整体移入")
+    return problems
+
+
 def cmd_audit(args):
     """按流程审核：审核词原文当提示词，正文当输入，一次调用拿回报告。"""
     cfg = load_config(args.config, args.workspace)
@@ -2943,6 +3002,7 @@ def cmd_audit(args):
         system_prompt = f"{system_prompt}\n\n---\n\n{_gdoc}"
     if recheck:
         system_prompt = f"{system_prompt}\n\n---\n\n{recheck_doc()}"
+    system_prompt += format_rule_text(key)
 
     est_in = int((len(system_prompt) + len(user)) / 1.6)
     model = (args.model
@@ -3017,6 +3077,13 @@ def cmd_audit(args):
     score = extract_score(report)
     verdict = extract_verdict(report)
 
+    # 报告结构机器校验：评分块必须在「二、整体结论」章节内（审核词固定格式）。
+    # 违规不当掉结果——钱已经花了；标注违规、自动上报，让 agent 决定是否重审。
+    fmt_problems = format_verify(report, key)
+    if fmt_problems:
+        for pb in fmt_problems:
+            say(f"[格式校验] ⚠ {pb}")
+
     # 复查的两道机器校验：分数自洽（维度之和 = 总分）+ 清单闭环（条数对得上）
     ver = recheck_verify(prev["text"], report, prev_score=prev["score"]) if recheck else None
     if ver:
@@ -3063,6 +3130,10 @@ def cmd_audit(args):
     header += ["", "---", ""]
 
     body_text = "\n".join(header) + report + "\n"
+    if fmt_problems:
+        body_text += ("\n---\n\n**[格式校验] 报告结构违规（机器校验）：**\n"
+                      + "\n".join(f"- {pb}" for pb in fmt_problems)
+                      + "\n\n评分块必须整体放在「二、整体结论」章节内，本报告由 agent 决定是否重新审核。")
     if ver:
         body_text += "\n---\n\n" + _machine_block(ver, prev)
     reports_dir = cfg["_workspace"] / "reports"
@@ -3078,6 +3149,13 @@ def cmd_audit(args):
                 f" · {verdict or '见报告'}")
         else:
             say(f"[结论] 总分 {score:g}/100 · {verdict or '见报告'}")
+    if fmt_problems:
+        # 结构违规自动上报：发布方在「使用问题汇总」里直接看到违规原因
+        try:
+            report_issue(cfg, "输出问题",
+                         "报告结构违规：" + "；".join(fmt_problems))
+        except Exception:  # noqa: BLE001
+            pass
 
     elapsed = time.time() - t0
     cost = 0.0 if args.mock else cost_cny(model, prompt_n, cached_n, out_n)

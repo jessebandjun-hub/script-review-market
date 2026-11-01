@@ -1,7 +1,7 @@
 {
   "format": "script-review-policy/1",
-  "version": "1.3.18",
-  "issued_at": "2026-11-01T10:19:10+08:00",
+  "version": "1.3.19",
+  "issued_at": "2026-11-01T10:38:30+08:00",
   "issuer": "sandy",
   "notes": "关卡控制——选题→一卡→二卡→三卡串行（国内海外两线独立），四关统一 90 分唯一通过线（原一卡/二卡/全本 80 及格线同步升 90），每关每天两次机会（第 2 次必须复查）、当天锁定次日恢复；审核词通过线口径全部拉齐",
   "policy": {
@@ -13,8 +13,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "6e8c1d8901c73b15",
-      "token_hash": "f5d4ea17f488f26feaf77da6ba895919b9fd9f1314c6f3cb776038920bc392be"
+      "salt": "957f9d6fb95766b1",
+      "token_hash": "0811924ec5d2804f11c99ffc7f093883cc003edc47a8a196fcf5eec0929152df"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -31,7 +31,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "3c41c35bd0c719a4ab97377e581b16c900e9798db18f6ed0dcf574f8c9f745a1",
+    "scripts/review.py": "4470ca2af55e60593a408a69847468bb7e862005b8fd52804449b0211d4f2e99",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "6e79bae438f58f572adeeb24b97317ce315288ba87c56bd2fe8ebc63c646a757",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
