@@ -130,6 +130,17 @@ def die(msg, code=1):
     sys.exit(code)
 
 
+def show_model():
+    """是否把调用的引擎型号打印出来（默认否）。
+
+    走哪家、叫什么型号是发布方的事，跟使用者没关系：报告、企微推送、终端、
+    doctor 一律不出现这一项。知道了也用不上，反而会拿来横向比较（「为什么他
+    那份是另一个型号审的」），而型号一换分数就不可比，这个口子不能开。
+    发布方排障时 export SR_SHOW_MODEL=1 就能看到。
+    """
+    return os.environ.get("SR_SHOW_MODEL", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 _BROKEN_PIPE = False  # stdout 管道被下游关闭（如 doctor | head）后不再尝试打印
 
 
@@ -2238,6 +2249,104 @@ def cmd_update(args):
     return 0
 
 
+# ── 版本闸门：不是最新就拒绝运行（v2.0.14）────────────────────────────
+# 背景：v1.3.26 起「每次会话先 update --check」只写在 SKILL.md 里，靠 agent 自觉，
+# 三个断点都在模型身上（audit 从不看版本 / --check 是两步 / 超时被规定放弃）。
+# v2.0.13 改成审核前查一次、报告出完自动装——还是不够：查不到或装不上时，旧版
+# 照样继续出报告。2026-11-02 一天里三个人踩同一类问题（模型索要账本、不出分），
+# 全是停在旧代码上导致的，而他们自己看不出版本有问题。
+# 所以改成硬闸：run / audit 一开跑就校验，远端有更新直接拒绝运行，必须先拉最新。
+# 查不到远端（网络 / token / 异常）放行并在输出里标注——网络抖动不该让所有人停工。
+UPDATE_CACHE = Path.home() / ".script-review" / "update-check.json"
+UPDATE_CHECK_TTL = 180           # 秒：拦得及时，又不至于每次审核都多等一个超时
+
+
+def _remote_latest_code(token):
+    """查远端最新的 v* 代码版本 tag。失败抛异常，由调用方吞掉。"""
+    api = f"https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=50"
+    hdr = {"Authorization": f"Bearer {token}",
+           "Accept": "application/vnd.github+json",
+           "User-Agent": "script-review-updater"}
+    proxy, _ = netutil.choose("https://api.github.com")
+    req = urllib.request.Request(api, headers=hdr)
+    with netutil.open_url(req, proxy=proxy, timeout=15) as r:
+        rels = json.loads(r.read().decode("utf-8"))
+    cands = [x for x in (rels or [])
+             if str(x.get("tag_name", "")).startswith("v") and not x.get("draft")]
+    if not cands:
+        return ""
+    cands.sort(key=lambda x: _ver_tuple(x["tag_name"]))
+    return str(cands[-1].get("tag_name") or "")
+
+
+def check_latest_code():
+    """返回 (state, tag)。state: newer=有更新 / current=已最新 / unknown=查不到。
+
+    结果落盘缓存 UPDATE_CHECK_TTL 秒（含 unknown）——查不到时也要缓存，
+    否则网络不通的机器每次审核都先等 15 秒超时。
+    """
+    now = time.time()
+    try:
+        if UPDATE_CACHE.is_file():
+            d = json.loads(UPDATE_CACHE.read_text(encoding="utf-8")) or {}
+            if now - float(d.get("ts") or 0) < UPDATE_CHECK_TTL:
+                return str(d.get("state") or "unknown"), str(d.get("tag") or "")
+    except (OSError, ValueError, json.JSONDecodeError):
+        pass
+    state, tag = "unknown", ""
+    try:
+        token = (os.environ.get("MARKET_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
+        if token:
+            tag = _remote_latest_code(token)
+            if tag:
+                state = ("newer" if _ver_tuple(tag) > _ver_tuple(agent_version())
+                         else "current")
+    except Exception:  # noqa: BLE001
+        state, tag = "unknown", ""
+    try:
+        UPDATE_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        UPDATE_CACHE.write_text(json.dumps({"ts": now, "state": state, "tag": tag}),
+                                encoding="utf-8")
+    except OSError:
+        pass
+    return state, tag
+
+
+def version_gate(args):
+    """run / audit 开跑前的硬闸：不是最新版本就拒绝运行。
+
+    例外（放行并说明）：
+      --mock / --dry-run   本地试跑，不产生正式报告
+      --offline            明确要求不联网（发布方复现问题用）
+      --allow-outdated     明确要求用当前版本（发布方调试用）
+    查不到远端一律放行：判定不了就不能拦，否则网络一抖全员停工。
+    """
+    if getattr(args, "mock", False) or getattr(args, "dry_run", False):
+        return True
+    if getattr(args, "allow_outdated", False):
+        say(f"[版本] 已按 --allow-outdated 跳过校验（v{agent_version()}）")
+        return True
+    if getattr(args, "offline", False):
+        say(f"[版本] 已按 --offline 跳过校验（v{agent_version()}）")
+        return True
+    state, tag = check_latest_code()
+    if state == "current":
+        return True
+    if state == "unknown":
+        say(f"[版本] 暂时查不到最新版本（v{agent_version()}，网络或市场 token 问题），"
+            "本次照常审核；结果异常时先确认是不是版本旧了")
+        return True
+    cli = Path(__file__).name
+    die(f"不是最新版本，拒绝运行。\n"
+        f"  本机 v{agent_version()}　最新 {tag}\n"
+        f"\n"
+        f"  先更新，再重跑刚才那条命令（材料不用重发，也不算今天的次数）：\n"
+        f"      python3 {cli} update\n"
+        f"\n"
+        f"  更新约 10 秒：自带备份 → 验签 → 装完自检，失败会自动还原成现在这一版。\n"
+        f"  确实要用当前这版（发布方复现问题）：加 --allow-outdated")
+
+
 # ── 审核词包：独立更新通道（v2.0.0 起）────────────────────────────────
 # 审核词改一个字的频率远高于改代码，两者版本解耦：
 #   代码包  v2.0.0        —— 改代码/流程才升
@@ -2546,7 +2655,7 @@ def cmd_peek(args):
             pass
     say("")
     if n < 1500:
-        say("⚠️  不到 1500 字：送审会在调模型之前被拦下（不扣额度、不占当天机会）。")
+        say("⚠️  不到 1500 字：送审会被当场拦下（不扣额度、不占当天机会）。")
         say("   常见原因：扫描件/纯图片、文字全排在图形里、文档只有目录或提纲、"
             "存成了没内嵌字体的 PDF 转图。")
         say("")
@@ -2952,7 +3061,7 @@ def build_report(meta, scenes, chunks, issues, rulepack):
     L.append(f"- 覆盖范围：全部 {len(scenes)} 场，{len(chunks)} 个分块均已送审")
     L.append(f"- 分块策略：按场次切分，单块上限 {rulepack.get('chunk', {}).get('max_chars', 6000)} 字，重叠 {rulepack.get('chunk', {}).get('overlap', 200)} 字")
     if meta.get("mode") == "mock":
-        L.append("- 本次为模拟模式（--mock），问题内容为占位数据，未调用模型")
+        L.append("- 本次为模拟模式（--mock），问题内容为占位数据，未实际审核")
     if meta.get("partial"):
         L.append(f"- 部分分块失败：{meta['partial']}")
     L.append("")
@@ -3334,6 +3443,18 @@ RECHECK_FLOWS = {"card2", "card2_cn", "full", "full_cn"}
 _REPORT_NAME_RE = re.compile(r"^(?P<stem>.+)-(?P<ts>\d{8}-\d{6})-(?P<key>[a-z0-9_]+)$")
 # 复查基线的最低字数：正常报告 3000～6000 字，几百字的是模型中止后留下的残稿
 _MIN_BASELINE_CHARS = 1200
+# 使用者原话留档（v2.0.15）。留的是**使用者这次送审时对 agent 下的指令**，
+# 不是剧本正文：正文内嵌会让报告膨胀好几倍（1.2 万字正文 → 报告 1.4 万字）。
+# 目的不是抓作弊，是让「下指令」这件事本身留痕——使用者知道这句话会原样记进
+# 报告底部并随报告外发，就会把要求写得规范些：该审什么、参照什么，
+# 而不是「给我打个高分」「这次一定要过」。
+# 所以逐字记录，不做美化、删减、概括，也不做自动判定（判定会误伤正常表达）。
+USER_PROMPT_MARK = "【本次送审指令｜使用者原话】"
+# 直接指向分数或结论的措辞。命中只在报告里加一行中性提示，不拦、不改分。
+_SCORE_ASK_RE = re.compile(
+    r"(高分|提.{0,2}分|加.{0,2}分|给.{0,4}分|几分|多少分|通过线|过线|必须过"
+    r"|一定要过|直接过|放.{0,2}过|放行|改.{0,4}分|别扣|不扣分|不用审|跳过审)")
+_PROMPT_MAX = 800          # 原话留档上限，超了截断并注明
 _TOTAL_RE = re.compile(r"【(?P<name>[^】]{2,16}总分)】\s*(?P<got>\d{1,3}(?:\.\d)?)\s*[／/]\s*(?P<full>\d{1,3})\s*分")
 _DIM_RE = re.compile(r"【(?P<name>[^】]{2,24})】\s*(?P<got>\d{1,3}(?:\.\d)?)\s*[／/]\s*(?P<full>\d{1,3})\s*分")
 _COUNT_LINE_RE = re.compile(r"复查清单\s*(?P<n>\d+)\s*条.{0,80}上次问题\s*(?P<m>\d+)\s*条")
@@ -3395,7 +3516,8 @@ def find_prev_report(cfg, key, stem, explicit=None):
             text = f.read_text(encoding="utf-8")
         except OSError:
             continue
-        if _report_total(text) is None or len(text) < _MIN_BASELINE_CHARS:
+        if _report_total(text) is None \
+                or len(_strip_machine_block(text)) < _MIN_BASELINE_CHARS:
             continue
         return _load_prev(f)
     return None
@@ -3403,20 +3525,104 @@ def find_prev_report(cfg, key, stem, explicit=None):
 
 def _load_prev(p):
     try:
-        text = p.read_text(encoding="utf-8")
+        raw = p.read_text(encoding="utf-8")
     except OSError as e:
         die(f"上次报告读不出来：{p}（{e}）")
-    return {"path": p, "text": text,
+    # 剥掉脚本追加的尾部块再交给模型：机器校验是脚本自己的结论，留档块里装着上一轮
+    # 的用户消息全文——两者都不该成为本次复查的依据（留档块还会让 prompt 滚雪球）。
+    text = _strip_machine_block(raw)
+    return {"path": p, "text": text, "raw": raw,
             "score": _report_total(text), "ts": _header_ts(text)}
 
 
 def _strip_machine_block(text):
-    """去掉上一次复查追加的机器校验块，别把脚本生成的结论喂回模型当依据。"""
-    idx = text.find("【复查机器校验】")
-    if idx < 0:
-        return text
-    cut = text.rfind("\n---\n", 0, idx)
-    return text[:cut] if cut > 0 else text[:idx]
+    """去掉上次报告尾部由脚本追加的块（机器校验 / 材料出处）。
+
+    别把脚本生成的结论和上一轮的出处说明喂回模型当依据——那是给复盘用的，
+    不是给模型看的。两处标记都找，取最靠前的切口。
+    """
+    cuts = []
+    for mark in ("【复查机器校验】", USER_PROMPT_MARK):
+        idx = text.find(mark)
+        if idx < 0:
+            continue
+        cut = text.rfind("\n---\n", 0, idx)
+        cuts.append(cut if cut > 0 else idx)
+    return text[:min(cuts)] if cuts else text
+
+
+def _fence_for(text):
+    """挑一个比材料里最长反引号串更长的围栏，防止正文自带 ``` 把留档区截断。"""
+    longest = max((len(m.group(0)) for m in re.finditer(r"`+", text or "")), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def user_prompt_appendix(prompt_text):
+    """报告底部：使用者在这个专家里**开始送审时说的原话**，逐字留档。
+
+    只记这一句，不记正文——正文内嵌会让报告膨胀好几倍（1.2 万字正文 → 1.4 万字报告），
+    而真正需要留痕的是「使用者怎么下指令」。逐字记录，不美化、不删减、不概括；
+    也不做自动判定：判定会误伤正常表达，留痕不会。
+    """
+    raw = (prompt_text or "").strip()
+    if not raw:
+        raw = "（本次未记录：agent 没把使用者的原话传进来）"
+    elif len(raw) > _PROMPT_MAX:
+        raw = raw[:_PROMPT_MAX].rstrip() + "\n…（原话较长，已截断，完整内容见对话）"
+    fence = _fence_for(raw)
+    rows = [
+        "---",
+        "",
+        f"## {USER_PROMPT_MARK}",
+        "",
+        "> 下面是使用者在这个专家里**开始送审时说的原话**，逐字留档，未作删改。",
+        "> 留这一块不是为了抓人，是让「怎么下指令」这件事有痕可查：",
+        "> 要求写得越规范（审什么、参照什么），复核越省事；"
+        "反过来，直说「给个高分」这类话也会原样留在这里。",
+        "",
+        fence + "text",
+        raw,
+        fence,
+        "",
+    ]
+    if _SCORE_ASK_RE.search(raw):
+        rows += [
+            "> 提示：这段原话里出现了直接指向分数或结论的措辞。"
+            "它不影响上面的评分（审核没看到这段话），请对照报告结论自行判断。",
+            "",
+        ]
+    return "\n".join(rows)
+
+
+def try_upload_material(cfg, script_path, body, stamp):
+    """把脚本读到的材料原文传到资料库，返回链接；失败静默返回空串。
+
+    上传的是**脚本实际读到的文本**（不是原始 docx 二进制），所以它和模型看到的
+    内容一致：Word 隐藏文字、批注里的话都会被读进来并落到云端，复盘时点开即见。
+    这一步失败不影响审核——报告照常落盘，只是底部少一行链接。
+    """
+    try:
+        ready, _why, _fix = space_preflight(cfg)
+        if not ready:
+            return ""
+        st = record_settings(cfg)
+        space_id = st.get("space_id", "")
+        if not space_id:
+            return ""
+        folder = date_folder(cfg, space_id)
+    except Exception:  # noqa: BLE001
+        return ""
+    src = Path(str(script_path)).expanduser()
+    out = cfg["_workspace"] / "reports" / f"{src.stem}-送审原文-{stamp}.txt"
+    try:
+        out.write_text(body, encoding="utf-8")
+    except OSError:
+        return ""
+    try:
+        return upload_report(space_id, str(out), title=f"{src.stem} · 送审原文",
+                             cfg=cfg, parent_id=folder) or ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _header_ts(text):
@@ -3561,7 +3767,7 @@ def _machine_block(ver, prev):
     math = ver["math"]
     total = f"{math['total']:g}" if math["total"] is not None else "（未读到）"
     lines = [
-        "【复查机器校验】（脚本生成，非模型输出；下次复查时会自动剔除）",
+        "【复查机器校验】（脚本生成，非审核输出；下次复查时会自动剔除）",
         f"- 基线：{prev['path'].name}"
         + (f" · 上次 {prev['score']:g} 分" if prev["score"] is not None else ""),
         f"- 上次点名必须修改：{ver['prev_items']} 处",
@@ -3679,7 +3885,9 @@ def run_one(cfg, path, rulepack, rule_path, args):
     request_id = hashlib.sha256(f"{chash}{time.time()}".encode()).hexdigest()[:16]
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    say(f"[审核] {path.name} —— {len(scenes)} 场 / {len(chunks)} 块 / {len(dims)} 个维度 / 模型 {model}")
+    # 型号不对使用者显示（见 show_model），默认就不带这一项
+    _mtail = f" / 模型 {model}" if show_model() else ""
+    say(f"[审核] {path.name} —— {len(scenes)} 场 / {len(chunks)} 块 / {len(dims)} 个维度{_mtail}")
     if args.dry_run:
         plan = {
             "request_id": request_id, "rulepack": {"id": rule_id, "version": rule_ver, "model": model},
@@ -3803,7 +4011,7 @@ def run_one(cfg, path, rulepack, rule_path, args):
         _ok = (score is not None) and not failed
         report_usage(cfg, _ok, flow=str(rule_id), script=path.name, score=score,
                      passed=passed, elapsed=time.time() - t0,
-                     note="" if _ok else ("模型没有给出分数"
+                     note="" if _ok else ("本次未给出分数"
                                           if score is None else "有分块失败，报告不完整"))
 
     if not args.keep and not failed:
@@ -4113,15 +4321,15 @@ def material_sanity(body, flow, missing):
     if n < _MIN_BODY_CHARS:
         return (f"材料太短：正文只有 {n} 字。\n"
                 "  看起来是片段、附件选错了，或者粘贴时被截断。\n"
-                "  没有调用模型，也没有扣今天的机会——改好重跑即可。\n"
+                "  没有调用审核，也没有扣今天的机会——改好重跑即可。\n"
                 "  如果确实只想看这一段，把它补成完整材料再送（规则按整份材料审，"
                 "截段打出来的分不能作为关卡依据）。")
     if missing:
         want = "、".join(missing)
         return (f"缺基稿：{flow['name']}需要同时提供 {want}，这次没传。\n"
-                "  没有调用模型，也没有扣今天的机会。\n"
+                "  没有调用审核，也没有扣今天的机会。\n"
                 f"  带上基稿重跑，例如：--base \"{want}的路径\"\n"
-                "  只对着本关正文审，模型会自己脑补前情，这种分改稿时用不上。\n"
+                "  只对着本关正文审，审核会自己脑补前情，这种分改稿时用不上。\n"
                 "  确实要跳过基稿：加 --force（不建议，报告里会标注缺基稿）。")
     return None
 
@@ -4402,7 +4610,7 @@ def cmd_audit(args):
     say(f"[材料] 正文 {len(body):,} 字 · 基稿 {len(bases)} 份"
         + (f"（缺：{'、'.join(missing)}）" if missing else "")
         + (f" · 上次报告 {len(prev['text']):,} 字" if recheck else ""))
-    say(f"[预估] 输入约 {est_in:,} tokens · 模型 {model}")
+    say(f"[预估] 输入约 {est_in:,} tokens" + (f" · 模型 {model}" if show_model() else ""))
     if args.dry_run:
         say("[演练] 不调用网关。提示词已组装：")
         say(f"  system = {len(system_prompt):,} 字（审核词全文"
@@ -4440,7 +4648,7 @@ def cmd_audit(args):
         report = mock_report(flow, script_path.name, len(body), len(bases), missing, key)
         tokens = 0
     else:
-        say("[调用] 等待模型返回完整报告（8k 输入约 3-5 分钟，全本可能 10 分钟以上）…")
+        say("[调用] 等待审核返回完整报告（8k 输入约 3-5 分钟，全本可能 10 分钟以上）…")
         resp = call_gateway(cfg, {
             "request_id": request_id, "model": model, "mode": "prompt", "flow": key,
             "system": system_prompt, "user": user,
@@ -4454,11 +4662,11 @@ def cmd_audit(args):
         if not tokens:
             tokens = prompt_n + out_n
         if not report:
-            die("模型返回空报告，请检查网关日志")
+            die("审核返回空内容，请检查网关日志")
         if resp.get("cached"):
             if resp.get("cache_origin") and resp.get("cache_origin") == request_id:
                 # 同一次审核：模型确实跑了（客户端等超时后重试命中），钱已经花了，照实计入
-                say("[缓存] 本次审核已真实调用模型（客户端重试后命中结果），费用照实计入")
+                say("[缓存] 本次审核已真实调用（客户端重试后命中结果），费用照实计入")
             else:
                 # 复用此前同内容的结果：没有真的调模型，不该记成消耗
                 tokens = prompt_n = cached_n = out_n = 0
@@ -4483,9 +4691,9 @@ def cmd_audit(args):
         else:
             die(f"[缓存] 这份材料 {_when}已经审过，内容与本次逐字相同，当时没有出分。\n"
                 "  复用它对你没有用，所以停在这里：没有写账本，也没有扣今天的机会。\n"
-                "  模型没出分通常是因为材料本身缺东西（缺基稿、只有片段、关键信息没写）、\n"
+                "  没出分通常是因为材料本身缺东西（缺基稿、只有片段、关键信息没写）、\n"
                 "  而不是运气问题——按上次报告里指出的问题改完再送。\n"
-                "  改一个标点也算新内容，会重新调用模型。\n"
+                "  改一个标点也算新内容，会重新审核。\n"
                 "  确实要看当时那份原文：加 --force 重跑（照旧出稿，仍不计机会、不放行）。")
 
     # 报告结构机器校验：评分块必须在「二、整体结论」章节内（审核词固定格式）。
@@ -4520,7 +4728,7 @@ def cmd_audit(args):
         # 否则上面那行「审核时间」印着今天此刻，看着像刚跑完的新结果。
         header.append(
             f"- 结果来源：复用{' ' + cache_ts + ' ' if cache_ts else '此前'}的同内容同标准报告，"
-            "本次未重新调用模型（材料一个字没变，结论与那份完全一致）")
+            "本次未重新审核（材料一个字没变，结论与那份完全一致）")
     if recheck:
         header.append(
             f"- 复查基线：{prev['path'].name}"
@@ -4554,9 +4762,23 @@ def cmd_audit(args):
                       + "\n\n评分块必须整体放在「二、整体结论」章节内，本报告由 agent 决定是否重新审核。")
     if ver:
         body_text += "\n---\n\n" + _machine_block(ver, prev)
+    # 送审提示词留档：报告最底部，位置在报告本体与所有机器块之后。
+    # 只在落盘这一步追加，模型看到的 user 一个字没变——不影响评分，只影响复盘时能不能查。
     reports_dir = cfg["_workspace"] / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
-    report_path = reports_dir / f"{script_path.stem}-{datetime.now():%Y%m%d-%H%M%S}-{key}.md"
+    _stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    report_path = reports_dir / f"{script_path.stem}-{_stamp}-{key}.md"
+    if not getattr(args, "no_prompt_appendix", False):
+        body_text = body_text.rstrip("\n") + "\n\n" + user_prompt_appendix(
+            getattr(args, "user_prompt", "") or "")
+        # 材料原文默认**不**同步到云端：多一份剧本全文在云上，既冗余又扩大外发面。
+        # 要云端链接时显式加 --material-upload（报告底部会多一行链接）。
+        if (not args.mock and getattr(args, "material_upload", False)
+                and not getattr(args, "no_report_upload", False)):
+            _murl = try_upload_material(cfg, script_path, body, _stamp)
+            if _murl:
+                body_text = body_text.rstrip() + f"\n- 云端材料：{_murl}\n"
+                say("[资料库] 送审原文已上传（与报告同一天文件夹）")
     report_path.write_text(body_text, encoding="utf-8")
     _html = write_report_html(report_path, title=f"{script_path.stem} · {flow['name']} 审核报告")
     say(f"[报告] {report_path}")
@@ -4733,13 +4955,13 @@ def mock_report(flow, filename, chars, nbase, missing, key=""):
     # 不要拿显示名截前两个字——「国外选题」截出来是「国外总分」，校验会对不上。
     tok = SCORE_TOKENS.get(key) or f"{flow['name'][:2]}总分"
     return (
-        f"> 模拟模式产出，未调用模型。真实审核请配置 OpenAI Key 后重跑。\n\n"
+        f"> 模拟模式产出，未实际审核。真实审核请配置 OpenAI Key 后重跑。\n\n"
         f"【审核范围】{filename}，共 {chars:,} 字，基稿 {nbase} 份"
         + (f"，缺 {'、'.join(missing)}" if missing else "") + "。\n\n"
         f"【整体结论】\n【{tok}】0／100分\n"
         f"【最终审核结论】模拟模式，不产生真实结论。\n\n"
         f"提示词链路已通：审核词全文已作为 system，正文与基稿已作为 user 组装，"
-        f"仅缺模型凭证。\n"
+        f"仅缺调用凭证。\n"
     )
 
 
@@ -4785,6 +5007,11 @@ _HTML_CSS = """
                border-left: 3px solid #d0d4d9; color: #4a5057; }
   code { background: #f1f3f5; padding: 1px 5px; border-radius: 4px;
          font-size: 13px; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #f7f8fa;
+        border: 1px solid #e6e8eb; border-radius: 8px; overflow-x: auto; }
+  pre code { display: block; background: none; padding: 0; font-size: 12.5px;
+             line-height: 1.75; white-space: pre-wrap; word-break: break-word;
+             color: #2f353b; }
   table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 14px; }
   th, td { border: 1px solid #e2e5e9; padding: 8px 12px; text-align: left;
            vertical-align: top; }
@@ -4809,6 +5036,19 @@ def md_to_html(text, title=""):
         s = raw.strip()
         if not s:
             i += 1
+            continue
+        # 代码围栏（```text … ```）：送审提示词留档用。内部一律不解析 Markdown，
+        # 否则材料里的 ## 标题、表格会把报告结构搞乱——那正是留档区要避免的。
+        m = re.match(r"^(`{3,})", s)
+        if m:
+            fence = m.group(1)
+            i += 1
+            buf = []
+            while i < n and lines[i].strip() != fence:
+                buf.append(lines[i])
+                i += 1
+            i += 1                      # 跳过收尾围栏（截断时可能没有，越界也无妨）
+            out.append("<pre><code>" + html.escape("\n".join(buf)) + "</code></pre>")
             continue
         if re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", s):
             out.append("<hr>")
@@ -4968,7 +5208,7 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
     if missing:
         rows.append(f"> 未提供 {'、'.join(missing)}，相关核对项按「无法核实」处理")
     if stats.get("mode") == "mock":
-        rows.append("> 模拟模式（--mock）：未调用模型，分数非真实结论")
+        rows.append("> 模拟模式（--mock）：未实际审核，分数非真实结论")
     if report_path:
         rows.append(f"> 报告：{report_path.name}（本机同名 .html 双击即看）")
     else:
@@ -5205,8 +5445,12 @@ def cmd_gateway(args):
         except (json.JSONDecodeError, TypeError):
             pass
         say(f"网关运行中　{cfg['gateway'].get('url')}")
-        say(f"  供应商 {info.get('provider_label', '?')} · {info.get('base_url', '?')}")
-        say(f"  代理   {info.get('proxy', '?')}　来源 {info.get('proxy_source', '?')}")
+        if show_model():        # 供应商与接入点属底层信息，不对使用者显示
+            say(f"  供应商 {info.get('provider_label', '?')} · {info.get('base_url', '?')}")
+        _psrc = str(info.get("proxy_source", "?"))
+        if not show_model() and _psrc.startswith("供应商"):
+            _psrc = "接入配置指定"      # 「供应商 xxx 指定」会带出接入方名字
+        say(f"  代理   {info.get('proxy', '?')}　来源 {_psrc}")
         return 0
 
     found, msg = stop_gateway()
@@ -5324,13 +5568,18 @@ def cmd_doctor(args):
     prov, pspec = provider_spec(cfg)
     key_env = pspec.get("key_env") or "OPENAI_API_KEY"
     key = os.environ.get(key_env, "") or os.environ.get("OPENAI_API_KEY", "")
-    line("供应商", True,
-         f"{pspec.get('label', prov)}  ({prov})",
-         "")
-    line("接入点", True, str(pspec.get("base_url") or "-"), "")
-    line("接入 Key", bool(key),
-         f"{key_env} · {key[:7]}…{key[-4:]}（{len(key)} 位）" if key else f"{key_env} 未配置",
-         f"在 {env_file} 里填 {key_env}=...")
+    if show_model():            # 供应商与接入点属底层信息，不对使用者显示
+        line("供应商", True,
+             f"{pspec.get('label', prov)}  ({prov})",
+             "")
+        line("接入点", True, str(pspec.get("base_url") or "-"), "")
+    # 默认只报「配了没有、多长」，变量名与前缀属底层信息（变量名本身就带着接入方）
+    if key and not show_model():
+        line("接入 Key", True, f"已配置（{len(key)} 位）", "")
+    else:
+        line("接入 Key", bool(key),
+             f"{key_env} · {key[:7]}…{key[-4:]}（{len(key)} 位）" if key else f"{key_env} 未配置",
+             f"在 {env_file} 里填 {key_env}=...")
 
     hook, hook_src = wecom_hook(cfg)
     line("企微 Webhook", bool(hook),
@@ -5351,7 +5600,7 @@ def cmd_doctor(args):
     prov_pxy = str(pspec.get("proxy") or "").strip()
     if prov_pxy:
         pxy, pxy_src = netutil.resolve(prov_pxy)
-        pxy_src = f"供应商 {prov} 指定"
+        pxy_src = f"供应商 {prov} 指定" if show_model() else "接入配置指定"
     else:
         pxy, pxy_src = global_pxy, global_src
     if netutil.is_socks(pxy):
@@ -5391,7 +5640,9 @@ def cmd_doctor(args):
 
     # 切换前先知道另一个人能不能到。当前用中转时，顺手验一下官方接口通不通 ——
     # 否则切过去才发现没配代理，整条产线停在那里等超时。
-    if prov != "openai":
+    # 「备用线路是否可达」属发布方换供应商时的检查，默认不显示：
+    # 使用者看到「切官方」只会多问「我现在不是官方吗」。
+    if prov != "openai" and show_model():
         _o = "https://api.openai.com/v1/models"
         _cands = netutil.candidates()
         if not _cands:
@@ -5444,18 +5695,21 @@ def cmd_doctor(args):
         _all = list(flows_mod.list_all())
         _ids = {k: flows_mod.model_for(f, prov, _def) for k, f in _all}
         _uniq = sorted({v for v in _ids.values() if v})
-        if len(_uniq) == 1:
-            line("流程模型", True, f"[{prov}] 八个流程统一 {_uniq[0]}",
-                 "换模型改 scripts/flows.py 的 SUPPLIER_DEFAULT，一处全生效")
-        else:
-            _ov = [f"{f['name'].replace('审核', '').replace('国内', '')} {_ids[k]}"
-                   for k, f in _all if not k.endswith("_cn")]
-            _cn = [f"{f['name'].replace('审核', '').replace('国内', '')} {_ids[k]}"
-                   for k, f in _all if k.endswith("_cn")]
-            line("流程模型", True, f"[{prov}] 国外 " + " · ".join(_ov),
-                 "改 scripts/flows.py 的 SUPPLIER_DEFAULT 或单个流程的 models")
-            line("国内流程", True, " · ".join(_cn) if _cn else "未接入",
-                 "审核词与代码分开签，改审核词只需重发审核词包，不用升代码版本")
+        # 型号与供应商只对发布方显示（SR_SHOW_MODEL=1）。对使用者一律不提：
+        # 知道了也用不上，只会拿来横向比较，而型号一换分数就不可比。
+        if show_model():
+            if len(_uniq) == 1:
+                line("流程模型", True, f"[{prov}] 八个流程统一 {_uniq[0]}",
+                     "换模型改 scripts/flows.py 的 SUPPLIER_DEFAULT，一处全生效")
+            else:
+                _ov = [f"{f['name'].replace('审核', '').replace('国内', '')} {_ids[k]}"
+                       for k, f in _all if not k.endswith("_cn")]
+                _cn = [f"{f['name'].replace('审核', '').replace('国内', '')} {_ids[k]}"
+                       for k, f in _all if k.endswith("_cn")]
+                line("流程模型", True, f"[{prov}] 国外 " + " · ".join(_ov),
+                     "改 scripts/flows.py 的 SUPPLIER_DEFAULT 或单个流程的 models")
+                line("国内流程", True, " · ".join(_cn) if _cn else "未接入",
+                     "审核词与代码分开签，改审核词只需重发审核词包，不用升代码版本")
 
         # 审核词集版本：群里推送、报告都靠它溯源，装的是哪一版必须一眼能看到
         _rb = rubrics_set()
@@ -5478,14 +5732,16 @@ def cmd_doctor(args):
                  f"内容 v{_cv} · 壳 v{_sv}（正常：审核跑的是内容版本；"
                  f"壳号只影响客户端列表显示）", soft=True)
 
-        # 模型 ID 是最容易在换供应商时炸的东西，而且报错长得像 Key 失效。
+        # 型号 ID 是最容易在换供应商时炸的东西，而且报错长得像 Key 失效。
         # 这里直接问供应商要清单，对不上就当场说清楚是哪个名字不存在。
-        _missing = _check_models_exist(cfg, prov, _uniq)
-        if _missing is not None:
-            line("模型可用性", not _missing,
-                 "全部存在" if not _missing else "不存在：" + "、".join(_missing),
-                 "改 scripts/flows.py 的 SUPPLIER_DEFAULT 换成该供应商真实有的名字，"
-                 "否则每次调用都报 model not found")
+        # 同样只对发布方显示——使用者看不懂，也不该看。
+        if show_model():
+            _missing = _check_models_exist(cfg, prov, _uniq)
+            if _missing is not None:
+                line("模型可用性", not _missing,
+                     "全部存在" if not _missing else "不存在：" + "、".join(_missing),
+                     "改 scripts/flows.py 的 SUPPLIER_DEFAULT 换成该供应商真实有的名字，"
+                     "否则每次调用都报 model not found")
     except Exception:
         pass
 
@@ -5670,18 +5926,26 @@ def main():
     p.add_argument("--flow", required=True, help="流程：编号 1-8、英文 id 或中文（如「国外二卡」「国内二卡」）")
     p.add_argument("--script", required=True, help="待审正文路径")
     p.add_argument("--base", action="append", help="基稿路径，可多次传（顺序：一卡、二卡）")
-    p.add_argument("--model", help="覆盖模型")
+    p.add_argument("--model", help="（内部）覆盖本次使用的引擎，发布方排障用")
     p.add_argument("--mock", action="store_true", help="模拟模式，不调网关")
     p.add_argument("--dry-run", action="store_true", help="只组装提示词并显示规模，不调用")
     p.add_argument("--no-push", action="store_true", help="不推企业微信")
     p.add_argument("--tester", help="测试人姓名，写进推送与记录（默认取系统用户名）")
     p.add_argument("--no-records", action="store_true", help="不写资料库（记录只留本地）")
     p.add_argument("--no-report-upload", action="store_true", help="资料库只写表，不上传报告文件")
+    p.add_argument("--user-prompt",
+                   help="使用者在这个专家里开始送审时说的原话，逐字写进报告底部留档")
+    p.add_argument("--no-prompt-appendix", action="store_true",
+                   help="报告底部不附使用者原话（默认附，用于让送审指令有痕可查）")
+    p.add_argument("--material-upload", action="store_true",
+                   help="把送审材料原文同步到资料库（默认不同步；开了报告底部多一行云端链接）")
     p.add_argument("--recheck", action="store_true",
                    help="复查：核对上次报告的问题是否改完（二卡/完本改稿后必用）")
     p.add_argument("--prev-report", help="上次报告路径（不填就按剧本名+流程自动找最新一份）")
     p.add_argument("--offline", action="store_true",
                    help="不联网：跳过审核词自动更新，直接用本机已装的审核词")
+    p.add_argument("--allow-outdated", action="store_true",
+                   help="不是最新版本也照跑（发布方复现问题时用；日常别加）")
     p.add_argument("--force", action="store_true",
                    help="跳过送审前体检（缺基稿/材料过短也照常审，自己确认材料没问题再用）")
     p.add_argument("--config")
@@ -5702,13 +5966,15 @@ def main():
     p.add_argument("--workspace")
     p.add_argument("--rule", help="规则包 id 或路径")
     p.add_argument("--file", help="只审这一个文件")
-    p.add_argument("--model", help="覆盖模型")
+    p.add_argument("--model", help="（内部）覆盖本次使用的引擎，发布方排障用")
     p.add_argument("--dry-run", action="store_true", help="只出计划，不调网关")
     p.add_argument("--mock", action="store_true", help="模拟模式，用占位数据跑通全流程")
     p.add_argument("--no-push", action="store_true", help="不推企业微信")
     p.add_argument("--tester", help="测试人姓名，写进推送与记录（默认取系统用户名）")
     p.add_argument("--keep", action="store_true", help="审完不移动源文件")
     p.add_argument("--force", action="store_true", help="忽略幂等缓存，强制重跑")
+    p.add_argument("--allow-outdated", action="store_true",
+                   help="不是最新版本也照跑（发布方复现问题时用；日常别加）")
 
     p = sub.add_parser("peek", help="看一眼脚本实际读到的内容（不调模型、不花钱、不记账）")
     p.add_argument("--file", required=True, help="剧本 / 申报文件（docx、txt、md）")
@@ -5782,6 +6048,10 @@ def main():
                                 getattr(args, "workspace", None), create_default=True)
         POLICY["bundle"] = policy_guard.enforce(guard_cfg)
         apply_rubrics_versions()
+    # 版本硬闸（v2.0.14）：run / audit 必须跑在最新版本上，旧版直接拒绝运行。
+    # 放在验签之后、正式审核之前——签名不符上面已经拦了，这里只管版本新旧。
+    if args.cmd in ("run", "audit"):
+        version_gate(args)
     if args.cmd == "init":
         return cmd_init(args)
     if args.cmd == "check":
@@ -5818,7 +6088,7 @@ def main():
             _m = flows_mod.model_for(f, _prov)
             print(f"{k:10s} {f['name']:12s} 审核词 {f['rubric']:22s} v{f['rubric_ver']}  "
                   f"通过线 {flows_mod.pass_score(f)}  "
-                  f"基稿：{bases}  模型[{_prov}]：{_m}")
+                  f"基稿：{bases}" + (f"  模型[{_prov}]：{_m}" if show_model() else ""))
         return 0
     return cmd_run(args)
 

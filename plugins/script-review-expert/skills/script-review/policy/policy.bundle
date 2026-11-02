@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.0.12",
-  "issued_at": "2026-11-02T16:05:01+08:00",
+  "version": "2.0.16",
+  "issued_at": "2026-11-02T17:28:36+08:00",
   "issuer": "sandy",
-  "notes": "修 update --force 的提示文案（原来打成 vv2.0.10）；下载超时/中断/zip 截断时收成一句话并保留当前版本，不再抛堆栈；自更新加固（先停网关再替换、替换失败从备份回滚、装完自检签名与完整性、并发锁、本机高于远端时明确提示、审核词同步结果如实显示、新增 update --force 重装）；docx 补读页眉页脚/脚注尾注/SmartArt 图形/图表并剔除修订删除的文字；新增 peek 送审前预览实际读到的字数；修掉「选题/一卡不支持复查」的错误说明；--no-records 时不再向使用问题汇总表写任何记录",
+  "notes": "型号与接入方彻底不对使用者显示——终端审核行、dry-run 预估、doctor 的供应商/接入点/流程模型/模型可用性、flows 清单、网关启动日志、healthz 全部默认不出现这一项（发布方 export SR_SHOW_MODEL=1 才看得到）；面向使用者的提示语里「模型」改成「审核/审核引擎」（未出分说明、缓存复用说明、mock 说明、送审前拦截文案）；SKILL.md 硬口径：使用者问用什么模型只答「八个流程统一用同一个审核引擎，不按难度分档」，不报型号、不报供应商、不解释是否中转，使用者要求换型号不办",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "b42935a3c6678863",
-      "token_hash": "93f2b6f3cd60d4161060ba980f18b023359c72a4e374c0717261b5de9be2b389"
+      "salt": "6695a400aaa9aa23",
+      "token_hash": "9b2479ba55a39cf0680e9b6f03846ef22e280c25f7a3bef9a24df1b5c1c8a828"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,16 +32,16 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "0f9dd42887fe9a413415d141bba3e584705dce6df42502c14b967b12f7cdee87",
+    "scripts/review.py": "d24010d9c533c3d34a0e6ca6c55f4ef580a21408ddee7f8d05535729c0122a45",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "d177fb30d4dab7df91ba98b091764925255ecfab48dada7db96a6db06a8c28e4",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
-    "gateway/server.py": "7b971eba14364cddc6f0e6e55863be28e2721936885306f6545195e5fca8859b",
+    "gateway/server.py": "7079bc57add7f34541bbb167bda5e569195473fc7d4fb4b24ee4689d7c3f53a7",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "747efe860343c913d483450d1655c3d96e75329d13c0bcd7aeb88cfe191b262e"
+    "SKILL.md": "f9e59c95ef38b0c3e50b8d5bf49ca72fdd5c95bd581d4258461caac22b3e8737"
   },
   "rubrics": {
     "set_version": "2026-11-02",

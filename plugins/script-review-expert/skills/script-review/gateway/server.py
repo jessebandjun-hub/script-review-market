@@ -157,7 +157,10 @@ def load_settings():
     if spec_proxy:
         _p, _src = netutil.resolve(spec_proxy)
         cfg["proxy"] = _guard_proxy(_p)
-        cfg["_proxy_src"] = f"{_src}·供应商 {provider}"
+        # 供应商名属底层信息，默认不写进来源文案（发布方 SR_SHOW_MODEL=1 时才带）
+        cfg["_proxy_src"] = (f"{_src}·供应商 {provider}"
+                             if os.environ.get("SR_SHOW_MODEL", "").strip().lower()
+                             in ("1", "true", "yes", "on") else _src)
     cfg["label"] = spec.get("label") or provider
 
     # 到这里目标地址才确定，所以「挑哪个代理」放到最后做。
@@ -548,15 +551,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/healthz":
-            return self._json(200, {
+            body = {
                 "status": "ok",
-                "provider": SETTINGS.get("provider"),
-                "provider_label": SETTINGS.get("label"),
-                "base_url": SETTINGS.get("openai_base_url"),
                 "api_key": bool(SETTINGS["_api_key"]),
                 "proxy": netutil.mask(SETTINGS.get("proxy")) or "(direct)",
                 "proxy_source": SETTINGS.get("_proxy_src") or "直连",
-                "model": SETTINGS["model"],
                 "cache": CACHE_DB.exists(),
                 # 能力标记：上层据此判断「跑着的这个网关进程是不是旧代码」。
                 # 网关改完代码不会自动重启，使用者只跑 run 时进程还是老的，
@@ -564,7 +563,15 @@ class Handler(BaseHTTPRequestHandler):
                 "caps": ["cache_ts"],
                 "guard": current_guard_limits(),
                 "usage": usage_snapshot(),
-            })
+            }
+            # 接哪家、接入点是什么，属发布方内部信息：healthz 是本机服务，
+            # 但使用者 curl 一下就能看到，所以默认不返回，排障时再开。
+            if os.environ.get("SR_SHOW_MODEL", "").strip().lower() in (
+                    "1", "true", "yes", "on"):
+                body.update({"provider": SETTINGS.get("provider"),
+                             "provider_label": SETTINGS.get("label"),
+                             "base_url": SETTINGS.get("openai_base_url")})
+            return self._json(200, body)
         return self._json(404, {"error": "not found"})
 
     def do_POST(self):
@@ -682,7 +689,9 @@ def main():
         atexit.register(_cleanup)
     _pxy = netutil.mask(SETTINGS.get("proxy"))
     print(f"网关启动: http://{host}:{port}  (代理: {_pxy or '直连'}  来源: {SETTINGS.get('_proxy_src')})")
-    print(f"  供应商: {SETTINGS.get('label')} → {SETTINGS.get('openai_base_url')}")
+    # 供应商与型号属发布方内部信息，默认不打印；排障时 SR_SHOW_MODEL=1 打开
+    if os.environ.get("SR_SHOW_MODEL", "").strip().lower() in ("1", "true", "yes", "on"):
+        print(f"  供应商: {SETTINGS.get('label')} → {SETTINGS.get('openai_base_url')}")
     if SETTINGS.get("proxy") and netutil.is_loopback(SETTINGS["proxy"]):
         print("  提示: 代理在本机，请确认代理软件已启动；本地网关自身永远直连")
     print(f"  API Key: {'已配置' if SETTINGS['_api_key'] else '未配置（设置 OPENAI_API_KEY 后重启）'}")
