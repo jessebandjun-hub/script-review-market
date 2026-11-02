@@ -2049,7 +2049,11 @@ def cmd_update(args):
         say(f"[更新] 发现 {tag}，但没有可安装的分发 zip（请发布方确认资产已上传）")
         return 1
     if tv <= lv:
-        say(f"[更新] 强制重装：v{local_ver} -> v{tag}（远端版本不高于本机，装完可能等于降级）")
+        if tv < lv:
+            say(f"[更新] 强制重装：v{local_ver} -> {tag}（远端更低，装完等于降级；"
+                f"原版本已备份在 ~/.script-review/backups）")
+        else:
+            say(f"[更新] 强制重装同版本 {tag}（用于验证安装包是否完好）")
     else:
         say(f"[更新] 发现新版本 {tag}（当前 v{local_ver}）")
     if getattr(args, "check", False):
