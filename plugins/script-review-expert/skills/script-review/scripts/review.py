@@ -2035,6 +2035,74 @@ def cmd_rubrics(args):
     return _rubrics_update(args)
 
 
+def cmd_gate(args):
+    """关卡账本：看今天用了多少机会 / 把一次操作失误作废掉。"""
+    action = getattr(args, "action", None) or "status"
+    if action == "void":
+        return _gate_void_cmd(args)
+    return _gate_status(args)
+
+
+def _gate_status(args):
+    data = ledger_load()
+    today = datetime.now().strftime("%Y-%m-%d")
+    projects = data.get("projects") or {}
+    if not projects:
+        say("关卡账本为空：还没跑过带关卡流程的审核。")
+        return 0
+    want = script_stem(args.script) if getattr(args, "script", None) else None
+    # 按归一标识分组：同一部剧的「XX」和「XX 二卡」在账本里是两个键，
+    # 但额度是按归一标识合计算的，展示也必须合起来，否则会误读成两次机会。
+    groups = {}
+    for name in projects:
+        key = script_stem(name) or name
+        groups.setdefault(key, []).append(name)
+    shown = 0
+    say(f"关卡账本 · 今天 {today} · 每关每天 2 次 · 通过线 {GATE_PASS} 分")
+    for key in sorted(groups):
+        if want and key != want:
+            continue
+        pairs = []
+        for name in groups[key]:
+            for e in projects[name] or []:
+                k = (_norm_line(e.get("line")), e.get("gate"))
+                if e.get("gate") in GATE_ORDER and k not in pairs:
+                    pairs.append(k)
+        if not pairs:
+            continue
+        shown += 1
+        say(f"  {key}")
+        for line, gate in sorted(pairs, key=lambda k: GATE_ORDER.index(k[1])):
+            st = gate_state(data, key, line, gate, today)
+            state = "已通过" if st["passed"] else f"今日 {st['attempts']}/2"
+            tail = f" · 今日作废 {st['voids']} 次" if st["voids"] else ""
+            say(f"    {line}线 · {GATE_NAMES[gate]:<4} {state}{tail}")
+    if not shown:
+        say("  没有匹配的项目（--script 只按归一后的剧本标识匹配）。")
+    return 0
+
+
+def _gate_void_cmd(args):
+    if not getattr(args, "flow", None) or not getattr(args, "script", None):
+        die("gate void 要同时给 --flow 和 --script：作废哪部剧、哪一关的那一次。")
+    key, flow = flows_mod.resolve(args.flow)
+    if not key:
+        die(f"未知流程：{args.flow}")
+    line, gate = gate_of(key)
+    if gate not in GATE_ORDER:
+        die(f"{flow['name']} 不是关卡流程，没有次数可作废。")
+    project = Path(args.script).stem
+    ok, msg = gate_void(project, line, gate, reason=getattr(args, "reason", "") or "")
+    say(("[作废] " if ok else "[未作废] ") + msg)
+    if ok:
+        st = gate_state(ledger_load(), project, line, gate,
+                        datetime.now().strftime("%Y-%m-%d"))
+        left = max(0, 2 - st["attempts"])
+        say(f"[关卡] {GATE_NAMES[gate]} 今日已用 {st['attempts']}/2，剩余 {left} 次"
+            + ("（第 2 次必须是复查：加 --recheck）" if st["attempts"] == 1 else ""))
+    return 0 if ok else 1
+
+
 def cmd_policy(args):
     skill = SKILL_DIR
     if args.action == "info":
@@ -3272,10 +3340,16 @@ def gate_state(data, project, line, gate, day):
             if _norm_line(e.get("line")) == _norm_line(line) and e.get("gate") == gate]
     # 只把「出了分」的记录算作一次正式机会。未出分（模型中止、格式崩、网关断）
     # 属于系统侧失败，不该让使用者拿当天机会买单——实测一天两次就这样被吃光了。
-    scored = [e for e in ents if e.get("score") is not None]
+    #
+    # v2.0.5 再排一类：void（已作废）的记录。送错流程、附件选错、材料贴了半截，
+    # 这类是操作失误而不是稿子本身没过，按规则不该记在稿子头上。作废只打标记、
+    # 不删记录（滥用可查），并且每关每天最多作废一次（见 gate_void）。
+    scored = [e for e in ents
+              if e.get("score") is not None and not e.get("void")]
     today = [e for e in scored if e.get("day") == day]
     passed = any(float(e.get("score") or 0) >= GATE_PASS for e in scored)
-    return {"attempts": len(today), "passed": passed,
+    voids = [e for e in ents if e.get("void") and e.get("day") == day]
+    return {"attempts": len(today), "passed": passed, "voids": len(voids),
             "entries": ents, "scored": scored, "today": today}
 
 
@@ -3334,14 +3408,92 @@ def gate_record(key, project, score, recheck, attempt_no, report_name):
         "day": datetime.now().strftime("%Y-%m-%d"),
         "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "attempt": attempt_no, "score": score, "recheck": bool(recheck),
-        "report": report_name, "file": project,
+        "report": report_name, "file": project, "void": False,
     })
     ledger_save(data)
+
+
+# 一天能作废几次：只给操作失误留一次兜底，多了就变成刷次数的后门。
+VOID_PER_DAY = 1
+
+
+def gate_void(project, line, gate, day=None, reason=""):
+    """把当天最近一次已出分的记录作废（不删，打 void 标记）。
+
+    只作用于「今天最近一条」：误操作总是刚发生的，作废历史记录等于改成绩。
+    每关每天最多一次，超出直接拒绝——这是额度规则，不是善意建议。
+    """
+    day = day or datetime.now().strftime("%Y-%m-%d")
+    data = ledger_load()
+    st = gate_state(data, project, line, gate, day)
+    if st["passed"]:
+        return False, (f"该关卡今天已经通过（{GATE_PASS} 分以上），作废没有意义，"
+                       "也不会把已通过的关卡退回未通过。")
+    # 先看作废额度再找记录：否则第二次会错报成「今天没有可作废的记录」，
+    # 让人以为作废没生效、反复重试。
+    if st["voids"] >= VOID_PER_DAY:
+        return False, (f"今天已经作废过 {st['voids']} 次，本关每天只能作废 {VOID_PER_DAY} 次。\n"
+                       "  再误操作请把情况说明发给发布方，由人工核对账本处理；"
+                       "不要靠改文件名重来——那是绕过规则，账本会记下来。")
+    if not st["today"]:
+        return False, f"今天没有可作废的记录（{GATE_NAMES[gate]} · {day}）。"
+
+    # 找当天最近一条未作废的已出分记录，就地打标
+    want = script_stem(project)
+    target = None
+    for k, rows in (data.get("projects") or {}).items():
+        if not (k == project or script_stem(k) == want):
+            continue
+        for e in rows or []:
+            if (e.get("day") == day and e.get("gate") == gate
+                    and _norm_line(e.get("line")) == _norm_line(line)
+                    and e.get("score") is not None and not e.get("void")):
+                if target is None or str(e.get("ts")) >= str(target.get("ts")):
+                    target = e
+    if target is None:
+        return False, "没找到可作废的记录，账本可能已被其他进程改动，请重跑 gate status 核对。"
+    target["void"] = True
+    target["void_reason"] = reason or "操作失误"
+    target["void_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ledger_save(data)
+    return True, (f"已作废 {target.get('ts')} 那次（{target.get('score') if target.get('score') is not None else '未出分'} 分"
+                  f" · 报告 {target.get('report')}）。\n"
+                  f"  本次不计入当天机会，机会已还给使用者；记录保留在账本里可查。")
 
 
 def gates_doc():
     p = SKILL_DIR / "rubrics" / "_gates.md"
     return p.read_text(encoding="utf-8") if p.is_file() else ""
+
+
+# 一卡正文低于这个字数，基本可以断定是片段、粘错或附件选错——真正的一卡正文按集
+# 写，再精简也过不了几千字。宁可拦一次让人确认，也不该拿当天两次机会去验一份
+# 明显不完整的材料（那种分数对改稿没有任何指导意义）。
+_MIN_BODY_CHARS = 1500
+
+
+def material_sanity(body, flow, missing):
+    """送审前体检：只拦确定性高的操作失误，返回提示文本，None = 放行。
+
+    v2.0.5 之前这些情况会照常调模型：模型照样出个分，当天机会照样扣掉，使用者
+    再想改就得等第二天。这里判错的代价（白拦一次、重跑）远小于漏判（吃掉一次
+    机会 + 一份误导读者的报告），所以宁可拦。
+    """
+    n = len((body or "").strip())
+    if n < _MIN_BODY_CHARS:
+        return (f"材料太短：正文只有 {n} 字。\n"
+                "  看起来是片段、附件选错了，或者粘贴时被截断。\n"
+                "  没有调用模型，也没有扣今天的机会——改好重跑即可。\n"
+                "  如果确实只想看这一段，把它补成完整材料再送（规则按整份材料审，"
+                "截段打出来的分不能作为关卡依据）。")
+    if missing:
+        want = "、".join(missing)
+        return (f"缺基稿：{flow['name']}需要同时提供 {want}，这次没传。\n"
+                "  没有调用模型，也没有扣今天的机会。\n"
+                f"  带上基稿重跑，例如：--base \"{want}的路径\"\n"
+                "  只对着本关正文审，模型会自己脑补前情，这种分改稿时用不上。\n"
+                "  确实要跳过基稿：加 --force（不建议，报告里会标注缺基稿）。")
+    return None
 
 
 # ---------------- 报告结构机器校验 ----------------
@@ -3459,6 +3611,29 @@ def cmd_audit(args):
             + (f"，{prev['score']:g} 分" if prev["score"] is not None else "")
             + "）。如果是改稿后核对，加 --recheck 逐条复查；本次按首次审核跑。")
 
+    # 基稿按声明顺序对应：第一个 --base 就是一卡正文，第二个是二卡正文
+    bases, missing = [], []
+    declared = flow["bases"]
+    for i, bp in enumerate(args.base or []):
+        p = Path(bp).expanduser()
+        if not p.is_file():
+            die(f"基稿不存在：{p}")
+        label = declared[i][1] if i < len(declared) else f"基稿{i + 1}"
+        bases.append((label, read_text(p)))
+    for _, label in declared[len(bases):]:
+        missing.append(label)
+
+    # ---- 送审前体检：明显是操作失误的，调模型之前就拦下（不记账、不扣机会）----
+    # 放在关卡检查前面：机会用完的提示会把「其实是你附件选错了」盖掉，
+    # 使用者以为是额度问题，转头去改文件名重来，反倒踩进规避规则。
+    _bad = material_sanity(body, flow, missing)
+    if _bad:
+        if getattr(args, "force", False):
+            say("[体检] 有疑点，但用了 --force，按现有材料继续。出分若明显偏低，"
+                "先用 gate void 作废，别硬着头皮改稿。")
+        else:
+            die(_bad)
+
     # 关卡状态机：选题→一卡→二卡→三卡 串行，每关 90 分放行、每天两次机会。
     # 项目身份 = 文件名（发版方约定：使用方规范命名、不中途改名）。
     # 在调模型之前拦：不符合规则直接拒绝，不花额度也不出报告。
@@ -3476,18 +3651,6 @@ def cmd_audit(args):
             f"第 {gate_attempt_no} 次（今日剩余 {2 - gate_attempt_no} 次）")
     else:
         gate_attempt_no = 0
-
-    # 基稿按声明顺序对应：第一个 --base 就是一卡正文，第二个是二卡正文
-    bases, missing = [], []
-    declared = flow["bases"]
-    for i, bp in enumerate(args.base or []):
-        p = Path(bp).expanduser()
-        if not p.is_file():
-            die(f"基稿不存在：{p}")
-        label = declared[i][1] if i < len(declared) else f"基稿{i + 1}"
-        bases.append((label, read_text(p)))
-    for _, label in declared[len(bases):]:
-        missing.append(label)
 
     # ---- 送审信息：脚本核验完的权威上下文，随正文一起交给模型 ----
     # 背景（v2.0.4）：审核词附录第七节要求模型自查「前置关卡是否测过未过 / 本关是否已通过 /
@@ -4823,6 +4986,8 @@ def main():
     p.add_argument("--prev-report", help="上次报告路径（不填就按剧本名+流程自动找最新一份）")
     p.add_argument("--offline", action="store_true",
                    help="不联网：跳过审核词自动更新，直接用本机已装的审核词")
+    p.add_argument("--force", action="store_true",
+                   help="跳过送审前体检（缺基稿/材料过短也照常审，自己确认材料没问题再用）")
     p.add_argument("--config")
     p.add_argument("--workspace")
 
@@ -4878,6 +5043,15 @@ def main():
     p.add_argument("--config")
     p.add_argument("--workspace")
 
+    p = sub.add_parser("gate", help="关卡账本：看今天用了几次机会 / 把一次操作失误作废")
+    p.add_argument("action", nargs="?", default="status", choices=["status", "void"],
+                   help="status=看当前账本（默认）；void=作废今天最近一次（操作失误兜底）")
+    p.add_argument("--flow", help="作废时必填：流程（如「国外一卡」，口语叫法都认）")
+    p.add_argument("--script", help="作废时必填：剧本文件（路径或文件名，按归一标识匹配）")
+    p.add_argument("--reason", help="作废原因，写进账本留痕（如「附件选错，送成另一本」）")
+    p.add_argument("--config")
+    p.add_argument("--workspace")
+
     p = sub.add_parser("update", help="检查并安装最新版本（GitHub Releases）")
     p.add_argument("--check", action="store_true", help="只检查新版本，不安装")
     p.add_argument("--config")
@@ -4918,6 +5092,8 @@ def main():
         return cmd_update(args)
     if args.cmd == "rubrics":
         return cmd_rubrics(args)
+    if args.cmd == "gate":
+        return cmd_gate(args)
     if args.cmd == "audit":
         return cmd_audit(args)
     if args.cmd == "menu":
