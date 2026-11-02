@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.0",
-  "issued_at": "2026-11-02T18:31:11+08:00",
+  "version": "2.1.1",
+  "issued_at": "2026-11-02T21:48:08+08:00",
   "issuer": "sandy",
-  "notes": "额度与关卡账本改按 WorkBuddy 账号（uid）算，不再按机器算。换台电脑额度连续（今天审过的照样算已用），同机换人各算各的；关卡机会、通过状态、作废次数全部同步到资料库「关卡账本」表，换机或删本地账本都不再清零；记录表新增账号UID列，人名带账号尾号；换机复查时可从资料库取上一份报告当基线。查不到账号或账本一律退回本机判断，不拦人。",
+  "notes": "温度从写死的 0.2 改成默认 1，由配置决定（gateway.yaml 的 temperature，或环境变量 SR_TEMPERATURE）。原因是 OpenAI 官方推理型模型只接受默认温度，带 0.2 会直接 400 unsupported_value，想切官方根本跑不起来；中转两种都认。写 default 可完全不下发该字段；万一某家服务端仍拒绝温度参数，网关会自动摘掉该字段重试，不再整次失败。网关能力标记加 temperature，跑着旧网关的机器下次审核会自动重启加载新代码。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "00f2d2e9f4e6dadc",
-      "token_hash": "71018f273298b3f33409d39eab512e88c1455c560952c9283b7e7844a77d70bd"
+      "salt": "c383174457edfda8",
+      "token_hash": "9f6795ff4c1b3f2612793a4049ee6b8fad222441257e9e5b7767d765230c2727"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,14 +32,14 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "55a6d3790e83b012da0b1987a57a004f8a8723872f441d7ce11c7434af495c0e",
+    "scripts/review.py": "c2e78620a5486235fd91c930a5255212d02caf45d6255ee77db8e1036ddf3db6",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "d177fb30d4dab7df91ba98b091764925255ecfab48dada7db96a6db06a8c28e4",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
-    "gateway/server.py": "7079bc57add7f34541bbb167bda5e569195473fc7d4fb4b24ee4689d7c3f53a7",
+    "gateway/server.py": "577b352b14c1478b0dbcca9cf2702db1a1aa1ebe2bfdae7f44d2bc0252ba819a",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
     "SKILL.md": "7c29a40bf17c18a57782c044af4d24ba64dfcf7bec84ce1f44a5b7612ad7de1e"
   },

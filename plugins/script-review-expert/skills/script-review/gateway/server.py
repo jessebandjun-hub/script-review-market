@@ -106,6 +106,11 @@ def load_settings():
     cfg.setdefault("retries", 3)
     cfg.setdefault("max_output_tokens", 8000)
     cfg.setdefault("prompt_cache_retention", "24h")
+    # 温度：默认 1。官方推理型模型（gpt-5 / o 系）只接受默认值，
+    # 传 0.2 会直接 400 unsupported_value；中转则两种都认。
+    # 想更稳可以写 0；写 default / off 则完全不下发该字段。
+    if cfg.get("temperature") in (None, ""):
+        cfg["temperature"] = os.environ.get("SR_TEMPERATURE", 1)
     # 代理：direct = 强制直连；env / system / auto / 留空 = 按
     # 「配置 > 环境变量 > 系统代理」逐级找；写具体地址则固定走它。
     #
@@ -180,6 +185,24 @@ def load_settings():
 SETTINGS = load_settings()
 _opener_lock = threading.Lock()
 _OPENER = None
+
+
+def temperature_value():
+    """返回要下发的 temperature；None 表示不带这个字段。
+
+    default / off / none 一律理解为「交给服务端默认值」——官方推理型模型
+    只认默认的 1，带字段反而报 400，这时不下发最稳。
+    """
+    raw = SETTINGS.get("temperature")
+    if raw is None or str(raw).strip() == "":
+        return 1.0
+    s = str(raw).strip().lower()
+    if s in ("default", "off", "none", "omit", "auto"):
+        return None
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return 1.0
 
 
 def get_opener():
@@ -395,11 +418,13 @@ def call_openai(payload):
         raise RuntimeError("OPENAI_API_KEY 未设置（环境变量或 gateway.yaml）")
 
     is_prompt = payload.get("mode") == "prompt"
+    _t = temperature_value()
     req_body = {
         "model": payload.get("model") or SETTINGS["model"],
         "messages": build_messages(payload),
-        "temperature": 0.2,
     }
+    if _t is not None:
+        req_body["temperature"] = _t
     if is_prompt:
         # 报告较长，留足输出空间
         req_body["max_tokens"] = int(SETTINGS.get("max_output_tokens", 8000))
@@ -423,7 +448,7 @@ def call_openai(payload):
 
     req = _new_req()
     # 兼容层：中转/第三方兼容接口可能不认某些官方参数，遇到 400 就摘掉再试，最多两次
-    _MAX_DEGRADE = 2
+    _MAX_DEGRADE = 3
     degraded = 0
 
     retries = int(SETTINGS.get("retries", 3))
@@ -466,6 +491,16 @@ def call_openai(payload):
             audit({"event": "openai.http_error", "status": e.code, "detail": detail,
                    "attempt": attempt + 1})
             if e.code == 400 and degraded < _MAX_DEGRADE:
+                # 0) 模型不吃温度参数：官方推理型只接受默认值，摘掉温度再试
+                if "temperature" in req_body and "temperature" in low:
+                    req_body.pop("temperature", None)
+                    degraded += 1
+                    retries += 1
+                    req = _new_req()
+                    audit({"event": "openai.temperature_unsupported",
+                           "model": req_body.get("model"),
+                           "provider": SETTINGS.get("provider")})
+                    continue
                 # 1) 不认 prompt_cache_* 的接口：摘掉这两个字段
                 drop = [f for f in ("prompt_cache_retention", "prompt_cache_key") if f in req_body]
                 if drop and any(h in low for h in _CACHE_PARAM_HINTS):
@@ -560,7 +595,8 @@ class Handler(BaseHTTPRequestHandler):
                 # 能力标记：上层据此判断「跑着的这个网关进程是不是旧代码」。
                 # 网关改完代码不会自动重启，使用者只跑 run 时进程还是老的，
                 # 拿不到 cache_ts 就只能写「时间未知」，所以这里显式报能力。
-                "caps": ["cache_ts"],
+                # temperature = 2.1.1 起温度由配置决定（默认 1），旧进程仍写死 0.2
+                "caps": ["cache_ts", "temperature"],
                 "guard": current_guard_limits(),
                 "usage": usage_snapshot(),
             }

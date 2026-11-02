@@ -5843,7 +5843,7 @@ def ensure_gateway(cfg, wait=20.0, quiet=False):
         # 网关是常驻进程：代码更新了，跑着的还是老进程。老进程不会回报缓存生成
         # 时间，报告头只能写「时间未知」。这里换一次——只换一次（递归时 quiet=True），
         # 避免万一新进程起不来时反复重启。
-        if "caps" not in info and not quiet:
+        if "temperature" not in (info.get("caps") or []) and not quiet:
             found, msg = stop_gateway()
             say(f"[网关] 检测到旧版网关进程（{msg}），重启一次以加载新代码")
             time.sleep(0.5)
