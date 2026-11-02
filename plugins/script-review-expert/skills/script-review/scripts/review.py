@@ -1740,11 +1740,18 @@ def cmd_update(args):
             return 1
 
         # ---- 备份 ----
+        # 备份绝不能放在 skills/ 目录里：客户端会把任何含 SKILL.md 的子目录都当技能，
+        # 几个 .bak-* 并列就是同名技能出现多次，扫描顺序一变就可能跑回旧代码。
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        backup = SKILL_DIR.parent / f"{SKILL_DIR.name}.bak-{stamp}"
-        shutil.copytree(SKILL_DIR, backup,
-                        ignore=shutil.ignore_patterns("__pycache__", "._*"))
-        say(f"[更新] 旧版本已备份：{backup.name}")
+        bdir = Path.home() / ".script-review" / "backups"
+        try:
+            bdir.mkdir(parents=True, exist_ok=True)
+            backup = bdir / f"{SKILL_DIR.name}-{stamp}"
+            shutil.copytree(SKILL_DIR, backup,
+                            ignore=shutil.ignore_patterns("__pycache__", "._*"))
+            say(f"[更新] 旧版本已备份：{backup}")
+        except OSError as e:  # noqa: BLE001  备份失败不该挡住升级，但要让人知道
+            say(f"[更新] 备份失败（继续安装）：{e}")
 
         # ---- 替换：只清分发包管理的条目，本机多出来的文件不动 ----
         managed = {p.name for p in new_root.iterdir() if p.name != "__pycache__"}
@@ -2519,7 +2526,11 @@ def report_issue(cfg, kind, problem, prompt="", output="", report_url=""):
         "output": (str(output) if output else "\n".join(_SESSION_LOG[-30:]))[:1500],
         "env": env_line(),
         "wb_ver": workbuddy_version(),
-        "expert_ver": plugin_version() or agent_version(),
+        # 以签名包里的版本为准：壳上的数字（plugin.json）只是客户端列表显示用，
+        # 内容更新走 review.py update（不碰壳），两者会长期不一致。这里记壳号会把
+        # 日志读成「跑的是旧版」，所以内容版本单独一栏，壳号另存。
+        "expert_ver": agent_version(),
+        "shell_ver": plugin_version(),
         "report_url": str(report_url or ""),
         "synced": False,
     }
@@ -4284,9 +4295,10 @@ def cmd_doctor(args):
 
     say("剧本审核 · 环境体检\n")
 
-    def line(label, ok, detail="", fix=""):
-        say(f"  {'✅' if ok else '❌'} {label:<14}{detail}")
-        if not ok and fix:
+    def line(label, ok, detail="", fix="", soft=False):
+        """soft=True：只提示不判失败 —— 用于「不理想但完全正常」的项，别把体检弄红。"""
+        say(f"  {'✅' if ok else ('⚠️' if soft else '❌')} {label:<14}{detail}")
+        if not ok and fix and not soft:
             hint.append(fix)
         return ok
 
@@ -4438,6 +4450,19 @@ def cmd_doctor(args):
              f"{_rb['version'] or '未知'}（{_rb_src} · {_rb['files']} 个文件"
              f" · 最低 {_rb['min'] or '未设'}）",
              "改审核词后跑 python3 review.py rubrics update 即可，代码版本不变")
+
+        # 内容版本 vs 插件壳版本。更新通道只换目录内容、不碰客户端登记文件，
+        # 所以壳号会一直停在装机那一刻；不显式说清，看到列表里的旧号会误判「没升上去」，
+        # 进而去手改 installed_plugins.json —— 那会把专家改成「不存在」。
+        _cv, _sv = agent_version(), plugin_version()
+        if not _sv:
+            line("版本对账", True, f"内容 v{_cv}（直装 skills 目录，无插件壳）")
+        elif _ver_tuple(_sv) == _ver_tuple(_cv):
+            line("版本对账", True, f"内容 v{_cv} · 壳 v{_sv}")
+        else:
+            line("版本对账", False,
+                 f"内容 v{_cv} · 壳 v{_sv}（正常：审核跑的是内容版本；"
+                 f"壳号只影响客户端列表显示）", soft=True)
 
         # 模型 ID 是最容易在换供应商时炸的东西，而且报错长得像 Key 失效。
         # 这里直接问供应商要清单，对不上就当场说清楚是哪个名字不存在。
