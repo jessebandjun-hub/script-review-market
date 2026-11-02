@@ -1929,6 +1929,62 @@ def _safe_rmtree(path):
     return not p.exists()
 
 
+def _update_lock():
+    """抢占更新锁，返回锁文件路径；已有活的更新在跑则返回 False。
+
+    两个人同时 update 会互相踩：一个还在复制，另一个已经在 _safe_rmtree，
+    结果是目录里新旧混杂。锁里记 pid + 时间戳，超过 30 分钟视为崩溃留下的死锁。
+    """
+    p = Path.home() / ".script-review" / "update.lock"
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.is_file():
+            parts = p.read_text(encoding="utf-8", errors="ignore").strip().split("|")
+            pid = int(parts[0]) if parts and parts[0].strip().isdigit() else 0
+            ts = 0.0
+            if len(parts) > 1:
+                try:
+                    ts = float(parts[1])
+                except ValueError:
+                    ts = 0.0
+            fresh = (time.time() - ts) < 1800
+            alive = False
+            if pid and fresh and pid != os.getpid():
+                if sys.platform == "win32":
+                    try:
+                        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                                             capture_output=True, text=True, timeout=10)
+                        alive = str(pid) in (out.stdout or "")
+                    except (OSError, subprocess.SubprocessError):
+                        alive = True
+                else:
+                    try:
+                        os.kill(pid, 0)
+                        alive = True
+                    except OSError:
+                        alive = False
+            if alive:
+                say(f"[更新] 另一个更新正在进行（PID {pid}），本次放弃。"
+                    f"确认没有在跑就删掉 {p} 再试")
+                return False
+        p.write_text(f"{os.getpid()}|{time.time():.0f}", encoding="utf-8")
+        return p
+    except OSError as e:  # noqa: BLE001  建不了锁也允许更新，只是不防并发
+        say(f"[更新] 建锁失败（继续，但别同时在别处跑更新）：{e}")
+        return p
+
+
+def _update_unlock(p):
+    """释放锁。只删自己写的那把，别误删后一个更新进程的锁。"""
+    try:
+        if p and Path(p).is_file():
+            raw = Path(p).read_text(encoding="utf-8", errors="ignore").strip()
+            if raw.split("|")[0].strip() == str(os.getpid()):
+                Path(p).unlink()
+    except OSError:
+        pass
+
+
 def cmd_update(args):
     """自更新：查 GitHub Releases -> 下载 -> 用当前受信代码验签 -> 备份替换。
 
@@ -1974,8 +2030,17 @@ def cmd_update(args):
         return 1
 
     tag = str(rel.get("tag_name") or "").strip()
-    if _ver_tuple(tag) <= _ver_tuple(local_ver):
-        say(f"[更新] 已是最新版本 v{local_ver}（远端 {tag or '未知'}）")
+    force = bool(getattr(args, "force", False))
+    tv, lv = _ver_tuple(tag), _ver_tuple(local_ver)
+    if tv <= lv and not force:
+        if tv < lv:
+            # 本机比远端还新：发布方发版前就是这样，但普通使用者遇到说明远端出问题
+            say(f"[更新] 本机 v{local_ver} 高于远端最新 {tag or '未知'}，不降级、未做任何改动。"
+                f"本机是发布方时属正常（发版前本地领先）；否则说明远端还没收到新版本，"
+                f"请找分发者确认。要按远端重装：python3 review.py update --force")
+        else:
+            say(f"[更新] 已是最新版本 v{local_ver}（远端 {tag}）。"
+                f"想验证安装包可加 --force 重装一遍")
         return 0
     asset = next((a for a in (rel.get("assets") or [])
                   if str(a.get("name", "")).startswith(_UPDATE_ASSET_PREFIX)
@@ -1983,11 +2048,17 @@ def cmd_update(args):
     if not asset:
         say(f"[更新] 发现 {tag}，但没有可安装的分发 zip（请发布方确认资产已上传）")
         return 1
-    say(f"[更新] 发现新版本 {tag}（当前 v{local_ver}）")
+    if tv <= lv:
+        say(f"[更新] 强制重装：v{local_ver} -> v{tag}（远端版本不高于本机，装完可能等于降级）")
+    else:
+        say(f"[更新] 发现新版本 {tag}（当前 v{local_ver}）")
     if getattr(args, "check", False):
         say("[更新] 仅检查模式未安装；执行 python3 review.py update 开始更新")
         return 2
 
+    lock = _update_lock()
+    if lock is False:
+        return 1
     new_ver = ""
     tmp = Path(tempfile.mkdtemp(prefix="sr-update-"))
     try:
@@ -2035,55 +2106,120 @@ def cmd_update(args):
         # 几个 .bak-* 并列就是同名技能出现多次，扫描顺序一变就可能跑回旧代码。
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         bdir = Path.home() / ".script-review" / "backups"
+        backup = bdir / f"{SKILL_DIR.name}-{stamp}"
+        bak_ok = False
         try:
             bdir.mkdir(parents=True, exist_ok=True)
-            backup = bdir / f"{SKILL_DIR.name}-{stamp}"
             shutil.copytree(SKILL_DIR, backup,
                             ignore=shutil.ignore_patterns("__pycache__", "._*"))
+            bak_ok = True
             say(f"[更新] 旧版本已备份：{backup}")
         except OSError as e:  # noqa: BLE001  备份失败不该挡住升级，但要让人知道
-            say(f"[更新] 备份失败（继续安装）：{e}")
+            say(f"[更新] 备份失败（继续安装，但装坏就回不去了）：{e}")
+
+        def _rollback(reason):
+            """把技能目录还原成刚备份的样子。返回是否还原成功。"""
+            if not bak_ok:
+                say(f"[更新] {reason}。没有可用备份，无法自动还原——"
+                    f"请把分发包解压后手工覆盖 {SKILL_DIR}")
+                return False
+            say(f"[更新] {reason}，正在从备份还原…")
+            try:
+                for item in SKILL_DIR.iterdir():
+                    if item.is_dir() and not item.is_symlink():
+                        _safe_rmtree(item)
+                    else:
+                        try:
+                            item.unlink()
+                        except OSError:
+                            pass
+                shutil.copytree(backup, SKILL_DIR, dirs_exist_ok=True)
+                say(f"[更新] 已还原到 v{local_ver}（备份 {backup}）")
+                return True
+            except Exception as e2:  # noqa: BLE001
+                say(f"[更新] 还原也失败：{e2}\n  请手工把 {backup} 整个目录复制回 {SKILL_DIR}")
+                return False
+
+        # ---- 先停网关 ----
+        # 网关是常驻进程，持有 gateway.log / gateway.pid。Windows 上被占用的文件删不掉，
+        # 替换会停在半路（变成「版本号是新的、文件是新旧混合」）。所以先停，装完再拉起。
+        try:
+            _n, gw_msg = stop_gateway()
+            say(f"[网关] {gw_msg}")
+        except Exception as e:  # noqa: BLE001
+            say(f"[网关] 停止失败（继续尝试安装）：{e}")
 
         # ---- 替换：只清分发包管理的条目，本机多出来的文件不动 ----
         managed = {p.name for p in new_root.iterdir() if p.name != "__pycache__"}
-        for item in SKILL_DIR.iterdir():
-            if item.name in managed:
+        try:
+            for item in SKILL_DIR.iterdir():
+                if item.name in managed:
+                    if item.is_dir():
+                        _safe_rmtree(item)
+                    else:
+                        try:
+                            item.unlink()
+                        except OSError:
+                            pass
+            for item in new_root.iterdir():
+                if item.name == "__pycache__":
+                    continue
+                dest = SKILL_DIR / item.name
                 if item.is_dir():
-                    _safe_rmtree(item)
+                    # 删不掉就覆盖：否则旧目录残留会让 copytree 抛 FileExistsError，
+                    # 更新停在「已备份、未替换」，整个技能目录处于半坏状态。
+                    shutil.copytree(item, dest, dirs_exist_ok=True)
                 else:
-                    try:
-                        item.unlink()
-                    except OSError:
-                        pass
-        for item in new_root.iterdir():
-            if item.name == "__pycache__":
-                continue
-            dest = SKILL_DIR / item.name
-            if item.is_dir():
-                # 删不掉就覆盖：否则旧目录残留会让 copytree 抛 FileExistsError，
-                # 更新停在「已备份、未替换」，整个技能目录处于半坏状态。
-                shutil.copytree(item, dest, dirs_exist_ok=True)
-            else:
-                shutil.copy2(item, dest)
-        for cache in SKILL_DIR.rglob("__pycache__"):
-            shutil.rmtree(cache, ignore_errors=True)
+                    shutil.copy2(item, dest)
+            for cache in SKILL_DIR.rglob("__pycache__"):
+                shutil.rmtree(cache, ignore_errors=True)
+        except Exception as e:  # noqa: BLE001
+            _rollback(f"替换中途失败（{type(e).__name__}: {e}）")
+            return 1
+
+        # ---- 自检：复制没报错不等于装好了 ----
+        # _safe_rmtree / unlink 失败会被静默跳过，可能出现「版本号新了、文件是旧的」，
+        # 那种状态要等下一次审核才报完整性失败，那时已经离现场很远了。
+        ck_state, ck_bundle, ck_why = policy_guard.load_and_verify(SKILL_DIR)
+        ck_bad = []
+        if ck_state == "ok":
+            ck_ok, ck_bad = policy_guard.verify_integrity(ck_bundle, SKILL_DIR)
+        else:
+            ck_ok = False
+        if ck_state != "ok" or not ck_ok:
+            why = ck_why if ck_state != "ok" else f"完整性不符：{', '.join(ck_bad)}"
+            _rollback(f"新版本落地自检未通过（{why}）")
+            return 1
+        landed_ver = str((ck_bundle.get("policy") or {}).get("version")
+                         or ck_bundle.get("version") or new_ver)
+        say(f"[更新] 自检通过：签名有效 · 受保护文件齐全 · 落地版本 v{landed_ver}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        _update_unlock(lock)
 
     say(f"[更新] 安装完成：v{local_ver} -> v{new_ver}")
     try:
         cfg = load_config(getattr(args, "config", None), getattr(args, "workspace", None))
-        found, msg = stop_gateway()
-        say(f"[网关] {msg}")
         ok, msg2 = ensure_gateway(cfg)
         say(f"[网关] {msg2}")
     except Exception as e:  # noqa: BLE001
-        say(f"[网关] 重启失败（不影响已装的新版本）：{e}")
-    # 代码更新完顺手对一次审核词：新代码可能要求更高的最低版本
+        say(f"[网关] 启动失败（不影响已装的新版本，手工执行 review.py gateway restart）：{e}")
+    # 代码更新完顺手对一次审核词：新代码可能要求更高的最低版本。
+    # 这一步失败必须说出来——否则使用者之后每次审核都被拦「审核词过旧」，
+    # 而 update 显示「安装完成」，查半天查不到原因。
+    before_rb = str(rubrics_set().get("version") or "")
     try:
-        _rubrics_update(None, quiet=True)
-    except Exception:  # noqa: BLE001
-        pass
+        rc = _rubrics_update(None, quiet=True)
+        after_rb = str(rubrics_set().get("version") or "")
+        if after_rb and after_rb != before_rb:
+            say(f"[审核词] 已同步：{before_rb or '(内置)'} -> {after_rb}")
+        elif rc != 0:
+            say(f"[审核词] 同步未完成（第 {rc} 步失败），当前仍为 {after_rb or '(内置)'}。"
+                f"若审核时被拦「审核词过旧」，执行 python3 review.py rubrics update 重试")
+        else:
+            say(f"[审核词] 已是最新：{after_rb or '(内置)'}")
+    except Exception as e:  # noqa: BLE001
+        say(f"[审核词] 同步失败：{e}（可手工执行 review.py rubrics update）")
     return 0
 
 
@@ -2352,6 +2488,71 @@ def _gate_void_cmd(args):
     return 0 if ok else 1
 
 
+def cmd_peek(args):
+    """送审前看一眼「脚本到底读到了什么」。不调模型、不花钱、不记账。
+
+    存在的理由：材料读漏是花钱也查不出来的那种错——报告照样出、分数照样给，
+    只是基于半份材料。真正的原因常常是 docx 里文字排在图形/页眉/图片中，
+    或者文件是扫描件。这些在 Word 里看着都是满页的字，只有脚本知道读到了多少。
+    """
+    p = Path(str(args.file)).expanduser()
+    if not p.is_file():
+        die(f"文件不存在：{p}")
+    if p.suffix.lower() not in TEXT_EXT | DOCX_EXT:
+        die(f"不支持的文件类型 {p.suffix}，只能看 {'、'.join(sorted(TEXT_EXT | DOCX_EXT))}")
+    size = p.stat().st_size
+    text = read_text(p)
+    body = text.strip()
+    n = len(body)
+    lines = [x for x in body.splitlines() if x.strip()]
+    say(f"文件　　{p}")
+    say(f"大小　　{size / 1024:.1f} KB（{size:,} 字节）")
+    say(f"读到　　{n:,} 字 · 非空行 {len(lines)} 行 · 约 {max(1, n // 2):,} tokens")
+    if p.suffix.lower() in DOCX_EXT:
+        parts = docx_parts(p)
+        labels = []
+        for label, _ in parts:
+            if label not in labels:
+                labels.append(label)
+        say(f"部件　　{'、'.join(labels) if labels else '仅正文'}")
+        try:
+            with zipfile.ZipFile(p) as z:
+                doc = z.read("word/document.xml").decode("utf-8", "ignore")
+                media = [x for x in z.namelist() if x.startswith("word/media/")]
+            if "<w:del " in doc or "<w:delText" in doc:
+                say("修订　　文档开着修订记录：被划掉删除的文字已自动剔除，不会送去审核")
+            if media:
+                photos = sum(1 for x in media if x.lower().endswith(
+                    (".png", ".jpg", ".jpeg", ".emf", ".wmf")))
+                if photos:
+                    say(f"图片　　嵌了 {photos} 张图：图片里的文字读不到，"
+                        f"如果是扫描件或把正文排成图，请改贴文字")
+        except (KeyError, zipfile.BadZipFile, OSError):
+            pass
+    say("")
+    if n < 1500:
+        say("⚠️  不到 1500 字：送审会在调模型之前被拦下（不扣额度、不占当天机会）。")
+        say("   常见原因：扫描件/纯图片、文字全排在图形里、文档只有目录或提纲、"
+            "存成了没内嵌字体的 PDF 转图。")
+        say("")
+    head = lines[:max(1, int(args.lines))]
+    say(f"—— 前 {len(head)} 行 ——")
+    for x in head:
+        say("  " + x[:120])
+    if len(lines) > len(head):
+        say(f"  …（其余 {len(lines) - len(head)} 行未显示）")
+        tail = lines[-3:]
+        say("—— 末尾 3 行 ——")
+        for x in tail:
+            say("  " + x[:120])
+    if args.out:
+        out = Path(str(args.out)).expanduser()
+        out.write_text(text, encoding="utf-8")
+        say("")
+        say(f"已把脚本读到的全文另存：{out}")
+    return 0
+
+
 def cmd_policy(args):
     skill = SKILL_DIR
     if args.action == "info":
@@ -2415,15 +2616,69 @@ def cmd_policy(args):
 
 # ---------------------------------------------------------------- 解析
 
-def read_docx(path):
+def _docx_part_text(xml):
+    """把一段 WordprocessingML / DrawingML 转成纯文本。
+
+    两处必须特判，否则要么漏字、要么读进不该读的字：
+    1. `<w:delText>` 是修订模式下**已被删掉**的文字，`<w:instrText>` 是域代码
+       （PAGE、HYPERLINK "..."）。不剔除就会把作者划掉的话当正文送去审核，
+       模型可能据此误判「重复」「前后矛盾」，而人看文档时根本看不到这些字。
+    2. 表格单元格 `</w:tc>`、行 `</w:tr>` 要留分隔，否则几列文字会粘成一句。
+    """
+    xml = re.sub(r"<w:delText\b[^>]*>.*?</w:delText>", "", xml, flags=re.S)
+    xml = re.sub(r"<w:instrText\b[^>]*>.*?</w:instrText>", "", xml, flags=re.S)
+    xml = re.sub(r"<w:delText\b[^>]*/>", "", xml)
+    xml = xml.replace("<w:tab/>", "\t").replace("<w:br/>", "\n")
+    xml = xml.replace("</w:p>", "\n").replace("</a:p>", "\n")
+    xml = xml.replace("</w:tc>", "\t").replace("</w:tr>", "\n")
+    text = html.unescape(re.sub(r"<[^>]+>", "", xml))
+    return re.sub(r"[ \t]+\n", "\n", text)
+
+
+def docx_parts(path):
+    """docx 里带文字的所有部件：(标签, zip 内路径)。用于读取和 peek 体检共用。"""
+    out = []
     try:
         with zipfile.ZipFile(path) as z:
-            xml = z.read("word/document.xml").decode("utf-8", "ignore")
-    except (KeyError, zipfile.BadZipFile):
+            names = z.namelist()
+    except (zipfile.BadZipFile, OSError):
+        return out
+    for n in sorted(names):
+        if re.match(r"word/(header|footer)\d*\.xml$", n):
+            out.append(("页眉" if "header" in n else "页脚", n))
+        elif n in ("word/footnotes.xml", "word/endnotes.xml"):
+            out.append(("脚注" if "footnotes" in n else "尾注", n))
+        elif re.match(r"word/diagrams/data\d*\.xml$", n):
+            out.append(("图形", n))
+        elif re.match(r"word/charts/chart\d*\.xml$", n):
+            out.append(("图表", n))
+    return out
+
+
+def read_docx(path):
+    """读 docx 正文 + 页眉页脚 + 脚注尾注 + SmartArt 图形 + 图表里的文字。
+
+    只读 word/document.xml 是不够的：企业送审的申报材料爱用图形排版「四阶段节奏」
+    「差异化说明」，那些字在 word/diagrams/data1.xml 里，正文只有一个引用占位，
+    剥标签后一个字都读不到——表现就是「别人的材料 20KB，这份只有 9.8KB，
+    还漏评了几节」，而模型本身没错，是喂进去的材料少了一截。
+    """
+    try:
+        with zipfile.ZipFile(path) as z:
+            body = z.read("word/document.xml").decode("utf-8", "ignore")
+            chunks = [_docx_part_text(body)]
+            for label, name in docx_parts(path):
+                try:
+                    t = _docx_part_text(z.read(name).decode("utf-8", "ignore"))
+                except KeyError:
+                    continue
+                t = t.strip()
+                if t:
+                    chunks.append(f"【{label}】{t}")
+    except (KeyError, zipfile.BadZipFile, OSError):
         die(f"无法解析 docx：{path}")
-    xml = xml.replace("</w:p>", "\n").replace("<w:tab/>", "\t").replace("<w:br/>", "\n")
-    text = re.sub(r"<[^>]+>", "", xml)
-    return html.unescape(text)
+    text = "\n".join(c for c in chunks if c.strip())
+    return re.sub(r"\n{3,}", "\n\n", text)
 
 
 def read_text(path):
@@ -2828,6 +3083,8 @@ def push_wecom(cfg, content, at_all=False):
 # 「使用问题汇总」表，发布方据此做优化。先落本机 records/issues/，再尽力推
 # 云端；推不上去留着下次审核时补发——问题记录跟审核记录一样不能丢。
 
+_REPORTS_MUTED = False   # --no-records / --dry-run 时为 True：一条都不往表里写
+
 _ISSUE_FIELDS = {
     "ts": "时间", "date": "日期", "user": "使用者", "result": "结果",
     "kind": "问题类型", "stage": "环节",
@@ -2882,6 +3139,10 @@ def issues_dir(cfg):
 
 def report_issue(cfg, kind, problem, prompt="", output="", report_url="", result="异常"):
     """记一条使用问题：先落本机，再尽力推云端。任何一步失败都不影响主流程。"""
+    if _REPORTS_MUTED:
+        # 明确说了「别写资料库」就一条都不发，本机也不落盘——
+        # 发布方自测时最需要这个，否则测试数据会混进真实台账。
+        return {"id": "", "skipped": True}
     user = current_user()
     rec = {
         "id": datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + str(user)[:20],
@@ -2926,6 +3187,8 @@ def report_usage(cfg, ok, flow="", script="", score=None, passed=None,
 
     不落盘：使用记录丢一条不影响排查，flush_issues 也不必为它补发。
     """
+    if _REPORTS_MUTED:
+        return False
     user = current_user()
     if ok:
         bits = [f"{flow} 完成" if flow else "审核完成"]
@@ -5323,6 +5586,9 @@ def cmd_issue(args):
         flush_issues(cfg)
     except Exception:  # noqa: BLE001
         pass
+    if rec.get("skipped"):
+        say("[问题上报] 本次带 --no-records/--dry-run，没有写资料库，也没留本机记录")
+        return 0
     if rec.get("synced"):
         say("[问题上报] 已记录并推送到资料库「使用问题汇总」，发布方会看到")
     else:
@@ -5429,6 +5695,11 @@ def main():
     p.add_argument("--keep", action="store_true", help="审完不移动源文件")
     p.add_argument("--force", action="store_true", help="忽略幂等缓存，强制重跑")
 
+    p = sub.add_parser("peek", help="看一眼脚本实际读到的内容（不调模型、不花钱、不记账）")
+    p.add_argument("--file", required=True, help="剧本 / 申报文件（docx、txt、md）")
+    p.add_argument("--out", help="把读到的全文另存为 txt，方便逐字核对")
+    p.add_argument("--lines", type=int, default=20, help="预览前多少行，默认 20")
+
     p = sub.add_parser("records", help="审核记录：查看 / 上报 / 标记已上报")
     p.add_argument("action",
                    choices=["list", "pending", "payload", "target", "push", "mark",
@@ -5469,6 +5740,8 @@ def main():
 
     p = sub.add_parser("update", help="检查并安装最新版本（GitHub Releases）")
     p.add_argument("--check", action="store_true", help="只检查新版本，不安装")
+    p.add_argument("--force", action="store_true",
+                   help="远端版本不高于本机也重装一遍（验证安装包、或按远端降级）")
     p.add_argument("--config")
     p.add_argument("--workspace")
 
@@ -5480,6 +5753,13 @@ def main():
     p.add_argument("--workspace")
 
     args = ap.parse_args()
+
+    # --no-records 表示「这次别往资料库写任何东西」。但自动上报（report_issue /
+    # report_usage）是独立的旁路，之前不看这个开关——发布方自测时加了这个参数，
+    # 记录照样进了「使用问题汇总」表，把真实数据冲掉。这里统一闸住。
+    global _REPORTS_MUTED
+    if getattr(args, "no_records", False) or getattr(args, "dry_run", False):
+        _REPORTS_MUTED = True
 
     # 策略守卫：签名不符直接终止；通过则把权威配置同步进工作区
     if args.cmd != "policy":
@@ -5499,6 +5779,8 @@ def main():
         return cmd_quota(args)
     if args.cmd == "records":
         return cmd_records(args)
+    if args.cmd == "peek":
+        return cmd_peek(args)
     if args.cmd == "issue":
         return cmd_issue(args)
     if args.cmd == "policy":
