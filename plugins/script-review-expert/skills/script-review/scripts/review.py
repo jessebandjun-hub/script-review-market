@@ -143,9 +143,12 @@ def say(msg):
         return
     try:
         print(msg, flush=True)
-    except BrokenPipeError:
+    except (BrokenPipeError, OSError):
         # 下游（head/grep/终端关闭）先走了：照 Unix 惯例静默降级，
-        # 活照常干完（审核/上报不受影响），绝不当成异常上报
+        # 活照常干完（审核/上报不受影响），绝不当成异常上报。
+        # v2.0.4 补 OSError：Windows 上被 Electron 宿主接管 stdout 后抛的是
+        # [Errno 22] Invalid argument 而不是 BrokenPipeError，实测崩了 6 次
+        #（崩在 [关卡] / [审核词集] 这类普通行，与内容无关）。
         _BROKEN_PIPE = True
         try:
             devnull = os.open(os.devnull, os.O_WRONLY)
@@ -305,20 +308,33 @@ admin:
 
 # 剧本名归一用的后缀：把「XX-一卡」「XX v2」「XX终稿」都收敛成「XX」，
 # 这样同一个剧本走几个流程只算一个额度。
+# v2.0.4 补三类实战后缀：集数区间（1-8集）、日期版本（11.02 / 20261102）、括号序号（(2)/（11.01））。
+# 起因：HUAWEI 同一天把《诱他自毁》一卡送审四次，靠「1-8集」改成「11.02」绕过「每天两次」，
+# 记录表里当天第几次直接走到 4 —— 归一化漏一天，规则就形同虚设。
 _STEM_TAIL = re.compile(
     r"([-_ ]*(选题|一卡|二卡|全本|完本|集纲|大纲|分集))+$"
     r"|([-_ ]*[vV]\d+(\.\d+)?)+$"
     r"|([-_ ]*(终稿|定稿|修改版|修改稿|修改|新版|旧版|最终版|第\d+版))+$"
+    r"|([-_ ]*\d{1,3}-\d{1,3}集)+$"          # 1-8集
+    r"|([-_ ]+\d{1,3}-\d{1,3})+$"            # 空格后的纯区间 1-8
+    r"|([-_ ]+\d{1,2}[.\-]\d{1,2})+$"        # 一卡 11.02 / 11-02
+    r"|([-_ ]+20\d{6})+$"                     # 20261102
+    r"|([-_ ]*[(（][\d.\-]+[)）])+$"          # (2) / （11.01）
 )
 
 
 def script_stem(name):
-    """把文件名收敛成剧本标识，用于「同一剧本只扣一次」。"""
+    """把文件名收敛成剧本标识，用于「同一剧本只扣一次」和关卡账本匹配。
+
+    例：海外【赵昕彤】+《诱他自毁》一卡 1-8集.docx
+        海外【赵昕彤】+《诱他自毁》一卡 11.02.docx
+        → 都收敛成 海外【赵昕彤】+《诱他自毁》
+    """
     raw = Path(str(name or "")).stem.strip()
     if not raw:
         return ""
     out = raw
-    for _ in range(3):  # 后缀可能叠加，比如「XX-一卡 v2」
+    for _ in range(5):  # 后缀可能叠加，比如「XX-一卡 v2 11.02」
         new = _STEM_TAIL.sub("", out).strip()
         if new == out or not new:
             break
@@ -1638,6 +1654,35 @@ def _ver_tuple(v):
     return tuple(int(x) for x in nums[:4]) if nums else (0,)
 
 
+def _safe_rmtree(path):
+    """删目录，删不掉也不抛。
+
+    WorkBuddy 宿主的 sitecustomize 会把 shutil.rmtree 重定向到回收站，回收站
+    操作失败时直接抛 OSError（实测 12641 在 update 时就是这个：备份已完成、
+    替换没开始，技能目录半坏）。这里降级为逐文件删；仍不行就返回 False，
+    交给 copytree(dirs_exist_ok=True) 覆盖。
+    """
+    p = Path(path)
+    try:
+        shutil.rmtree(p)
+        return True
+    except OSError:
+        pass
+    for child in sorted(p.rglob("*"), key=lambda x: len(x.parts), reverse=True):
+        try:
+            if child.is_dir() and not child.is_symlink():
+                child.rmdir()
+            else:
+                child.unlink()
+        except OSError:
+            pass
+    try:
+        p.rmdir()
+    except OSError:
+        pass
+    return not p.exists()
+
+
 def cmd_update(args):
     """自更新：查 GitHub Releases -> 下载 -> 用当前受信代码验签 -> 备份替换。
 
@@ -1758,15 +1803,20 @@ def cmd_update(args):
         for item in SKILL_DIR.iterdir():
             if item.name in managed:
                 if item.is_dir():
-                    shutil.rmtree(item)
+                    _safe_rmtree(item)
                 else:
-                    item.unlink()
+                    try:
+                        item.unlink()
+                    except OSError:
+                        pass
         for item in new_root.iterdir():
             if item.name == "__pycache__":
                 continue
             dest = SKILL_DIR / item.name
             if item.is_dir():
-                shutil.copytree(item, dest)
+                # 删不掉就覆盖：否则旧目录残留会让 copytree 抛 FileExistsError，
+                # 更新停在「已备份、未替换」，整个技能目录处于半坏状态。
+                shutil.copytree(item, dest, dirs_exist_ok=True)
             else:
                 shutil.copy2(item, dest)
         for cache in SKILL_DIR.rglob("__pycache__"):
@@ -2620,6 +2670,8 @@ RECHECK_REL = Path("rubrics") / "_recheck.md"
 RECHECK_FLOWS = {"card2", "card2_cn", "full", "full_cn"}
 
 _REPORT_NAME_RE = re.compile(r"^(?P<stem>.+)-(?P<ts>\d{8}-\d{6})-(?P<key>[a-z0-9_]+)$")
+# 复查基线的最低字数：正常报告 3000～6000 字，几百字的是模型中止后留下的残稿
+_MIN_BASELINE_CHARS = 1200
 _TOTAL_RE = re.compile(r"【(?P<name>[^】]{2,16}总分)】\s*(?P<got>\d{1,3}(?:\.\d)?)\s*[／/]\s*(?P<full>\d{1,3})\s*分")
 _DIM_RE = re.compile(r"【(?P<name>[^】]{2,24})】\s*(?P<got>\d{1,3}(?:\.\d)?)\s*[／/]\s*(?P<full>\d{1,3})\s*分")
 _COUNT_LINE_RE = re.compile(r"复查清单\s*(?P<n>\d+)\s*条.{0,80}上次问题\s*(?P<m>\d+)\s*条")
@@ -2673,7 +2725,18 @@ def find_prev_report(cfg, key, stem, explicit=None):
     if not hits:
         return None
     hits.sort()
-    return _load_prev(hits[-1][1])
+    # 跳过废报告：未出分、或正文畸短（模型中止时留下的几百字残稿）。
+    # 拿这种报告当复查基线，等于让模型对着一段「无法审核」的说明逐条核对——
+    # 实测 HUAWEI 第二次复查的基线只有 661 字，复查必然复不出东西，越修越偏。
+    for _ts, f in reversed(hits):
+        try:
+            text = f.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if _report_total(text) is None or len(text) < _MIN_BASELINE_CHARS:
+            continue
+        return _load_prev(f)
+    return None
 
 
 def _load_prev(p):
@@ -3189,13 +3252,31 @@ def ledger_save(data):
         pass
 
 
+def _proj_entries(data, project):
+    """按归一化标识收集账本条目。
+
+    v2.0.3 及以前 gate_project 用的是原始文件名，于是「一卡 1-8集」和「一卡 11.02」
+    被当成两个项目，各自有两次机会——实测有人一天把同一关送了 4 次。这里统一按
+    script_stem 归并：老账本不用迁移，匹配时就能对上；新记录也写归一名。
+    """
+    want = script_stem(project)
+    out = []
+    for k, rows in (data.get("projects") or {}).items():
+        if k == project or script_stem(k) == want:
+            out.extend(rows or [])
+    return out
+
+
 def gate_state(data, project, line, gate, day):
-    ents = [e for e in (data.get("projects") or {}).get(project, [])
+    ents = [e for e in _proj_entries(data, project)
             if _norm_line(e.get("line")) == _norm_line(line) and e.get("gate") == gate]
-    today = [e for e in ents if e.get("day") == day]
-    passed = any(float(e.get("score") or 0) >= GATE_PASS for e in ents)
+    # 只把「出了分」的记录算作一次正式机会。未出分（模型中止、格式崩、网关断）
+    # 属于系统侧失败，不该让使用者拿当天机会买单——实测一天两次就这样被吃光了。
+    scored = [e for e in ents if e.get("score") is not None]
+    today = [e for e in scored if e.get("day") == day]
+    passed = any(float(e.get("score") or 0) >= GATE_PASS for e in scored)
     return {"attempts": len(today), "passed": passed,
-            "entries": ents, "today": today}
+            "entries": ents, "scored": scored, "today": today}
 
 
 def gate_block_reason(key, project, recheck):
@@ -3215,12 +3296,12 @@ def gate_block_reason(key, project, recheck):
         st = gate_state(data, project, line, prev_gate, day)
         if st["passed"]:
             continue
-        if st["entries"]:
+        if st["scored"]:
             return (f"前置关卡未通过：本项目（{line}线）的{GATE_NAMES[prev_gate]}已测过 "
-                    f"{len(st['entries'])} 次但未达到 {GATE_PASS} 分，"
+                    f"{len(st['scored'])} 次但未达到 {GATE_PASS} 分，"
                     f"不能审核{GATE_NAMES[gate]}。先把{GATE_NAMES[prev_gate]}改到 "
                     f"{GATE_PASS} 分，才能进入{GATE_NAMES[gate]}。")
-        # 从未测过 → 放行（直测入口），继续看更前面的前置关
+        # 从未测过（或只跑过没出分的失败）→ 放行，继续看更前面的前置关
     # 2) 当前关卡：通过即止
     st = gate_state(data, project, line, gate, day)
     if st["passed"]:
@@ -3239,17 +3320,21 @@ def gate_block_reason(key, project, recheck):
 
 
 def gate_record(key, project, score, recheck, attempt_no, report_name):
-    """审核出分后追加一条账本记录（只增不改）。"""
+    """审核出分后追加一条账本记录（只增不改）。
+
+    键用归一后的剧本标识，原始文件名单独存 file 字段供溯源——否则改个版本号
+    就换了一个项目，当天次数被重置。
+    """
     line, gate = gate_of(key)
     if gate not in GATE_ORDER:
         return
     data = ledger_load()
-    data.setdefault("projects", {}).setdefault(project, []).append({
+    data.setdefault("projects", {}).setdefault(script_stem(project) or project, []).append({
         "line": line, "gate": gate,
         "day": datetime.now().strftime("%Y-%m-%d"),
         "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "attempt": attempt_no, "score": score, "recheck": bool(recheck),
-        "report": report_name,
+        "report": report_name, "file": project,
     })
     ledger_save(data)
 
@@ -3360,9 +3445,10 @@ def cmd_audit(args):
     prev = find_prev_report(cfg, key, script_path.stem,
                             explicit=getattr(args, "prev_report", None))
     if want_recheck and not prev:
-        die("要按复查跑，但没找到这个剧本上一次的报告。\n"
+        die("要按复查跑，但没找到这个剧本上一次**有效**的报告。\n"
             f"  找的位置：{cfg['_workspace'] / 'reports'}（{script_path.stem} + {key}）\n"
-            "  上次报告在别处 → 用 --prev-report 指定；这其实是首审 → 去掉 --recheck")
+            "  未出分或内容不完整的失败报告不能当基线（对照它逐条核对没有意义）。\n"
+            "  上次报告在别处 → 用 --prev-report 指定；上次压根没出分 → 去掉 --recheck 重跑首审")
     recheck = bool(want_recheck and prev)
     if recheck:
         say(f"[复查] 基线：{prev['path'].name}"
@@ -3403,7 +3489,65 @@ def cmd_audit(args):
     for _, label in declared[len(bases):]:
         missing.append(label)
 
+    # ---- 送审信息：脚本核验完的权威上下文，随正文一起交给模型 ----
+    # 背景（v2.0.4）：审核词附录第七节要求模型自查「前置关卡是否测过未过 / 本关是否已通过 /
+    # 今天还剩几次 / 是否当天锁定 / 材料是否属于允许的版本」，但这五项证据全在脚本账本里，
+    # user 消息此前只有一段匿名正文。指令遵循强的模型会照附录办事——查不了就停下来索要，
+    # 实测 Administrator 输出 406 tok（7.7 秒）、HUAWEI 482/715/1122 tok，三次全部未出分，
+    # 一天机会被吃光。修法：脚本查完直接告诉它，模型只做比对、不再自行取证。
+    _gate_desc = (f"{gate_line}线 · {GATE_NAMES[gate_name]}" if gate_in_flow
+                  else f"{flow['name']}（非关卡流程，不涉及关卡顺序与次数）")
+    if gate_in_flow:
+        _gidx = GATE_ORDER.index(gate_name)
+        if _gidx == 0:
+            _prev_gate = "本关为首关，无前置关卡"
+        else:
+            _ldata = ledger_load()
+            _today = datetime.now().strftime("%Y-%m-%d")
+            _bits = []
+            for _pg in GATE_ORDER[:_gidx]:
+                _pst = gate_state(_ldata, gate_project, gate_line, _pg, _today)
+                if _pst["passed"]:
+                    _bits.append(f"{GATE_NAMES[_pg]}已通过")
+                elif _pst["entries"]:
+                    _bits.append(f"{GATE_NAMES[_pg]}测过未达 {GATE_PASS} 分")
+                else:
+                    _bits.append(f"{GATE_NAMES[_pg]}从未测过")
+            _prev_gate = "、".join(_bits)
+    else:
+        _prev_gate = ""
+
     user_parts = [
+        "【送审信息｜脚本已核验，无需向使用者确认】",
+        f"- 剧本文件：{script_path.name}",
+        f"- 项目标识：{gate_project}",
+        f"- 线路与关卡：{_gate_desc}",
+    ]
+    if gate_in_flow:
+        user_parts.append(
+            f"- 今日机会：第 {gate_attempt_no} 次（本关每天最多 2 次）")
+        user_parts.append(f"- 前置关卡：{_prev_gate}")
+    if recheck:
+        _sc = f"，上次 {prev['score']:g} 分" if prev["score"] is not None else "，上次未出分"
+        user_parts.append(f"- 本次模式：复查（基线 {prev['path'].name}{_sc}）")
+    else:
+        user_parts.append("- 本次模式：首次审核")
+    user_parts.append("- 关卡准入：脚本已放行（未通过前置检查的请求不会调用你）")
+    if missing:
+        user_parts.append(
+            f"- 材料缺口：未提供 {'、'.join(missing)}"
+            "（对应核对项写「无法核实」即可，其余维度照常评分）")
+    else:
+        user_parts.append("- 材料缺口：无")
+    user_parts += [
+        "",
+        "【执行要求】上面是脚本从账本核验后写入的权威值。审核词附录要求你核对项目身份、"
+        "关卡顺序、机会次数、锁定状态、材料版本的地方，一律直接采用上面的值比对，"
+        "不得再索要剧本文件名、项目账本、审核次数或历史报告，"
+        "不得以「未注明剧本文件名」「项目账本信息缺失」「无法核实是否同一稿件」为由"
+        "停止审核或拒绝出分。材料缺口只影响对应核对项（按审核词写「无法核实」），"
+        "其余维度照常打分；只有脚本明确阻断时，才可以说本次不能审。",
+        "",
         f"【审核任务】{flow['name']}",
         f"【审核标准】{flow['rubric']}（版本 {flow['rubric_ver']}）",
         "",
@@ -3439,6 +3583,20 @@ def cmd_audit(args):
         system_prompt = f"{system_prompt}\n\n---\n\n{_gdoc}"
     if recheck:
         system_prompt = f"{system_prompt}\n\n---\n\n{recheck_doc()}"
+    # 送审信息优先：附录第七节要模型自查的五项（前置关卡/通过状态/剩余机会/锁定/材料版本），
+    # 证据都在脚本账本里，脚本已写进 user 开头的【送审信息】。这里明确把权威来源指过去，
+    # 堵掉「信息不足 → 停止审核 → 索要材料」这条路径（实测最常走的失败路径）。
+    system_prompt += (
+        "\n\n---\n\n"
+        "【送审信息优先｜执行口径】\n\n"
+        "用户消息开头的【送审信息】由脚本从关卡账本核验后写入，是剧本身份、关卡顺序、"
+        "今日机会次数、锁定状态、材料清单的唯一权威来源。附录第七节要求的自查，"
+        "逐项拿【送审信息】比对后直接给出结论，不要向使用者索要文件名、项目账本、"
+        "审核次数或历史报告，也不要因为「未注明剧本文件名」「账本信息缺失」"
+        "「无法核实是否同一稿件」而停止审核或拒绝评分。\n\n"
+        "材料缺口（例如未提供基稿）只影响依赖该材料的核对项：按审核词写「无法核实」，"
+        "其余维度照常打分、照常给出总分与是否放行的结论。"
+        "只有脚本已经阻断的情形，才可以说明本次不能审。")
     system_prompt += format_rule_text(key)
 
     est_in = int((len(system_prompt) + len(user)) / 1.6)
@@ -3580,7 +3738,11 @@ def cmd_audit(args):
     if _html:
         say(f"[报告] 本机 HTML：{_html.name}（双击即看，不受资料库权限限制）")
     if gate_in_flow:
-        gate_record(key, gate_project, score, recheck, gate_attempt_no, report_path.name)
+        # mock 不写账本：试跑留下的 0 分记录会被当成「这一关已经测过且没过」，
+        # 转头把使用者的真实审核拦在门外（本机今天就撞上了：一次 --mock 试跑
+        # 让《天使》的选题变成「测过未过」，后面真正送一卡直接被拦）。
+        if not args.mock:
+            gate_record(key, gate_project, score, recheck, gate_attempt_no, report_path.name)
         # 审完立刻告知关卡剩余次数（对外唯一展示的额度信息）
         _gst2 = gate_state(ledger_load(), gate_project, gate_line, gate_name,
                            datetime.now().strftime("%Y-%m-%d"))
@@ -3602,8 +3764,10 @@ def cmd_audit(args):
                 f" · {verdict or '见报告'}")
         else:
             say(f"[结论] 总分 {score:g}/100 · {verdict or '见报告'}")
-    if fmt_problems:
-        # 结构违规自动上报：发布方在「使用问题汇总」里直接看到违规原因
+    if fmt_problems and not args.mock:
+        # 结构违规自动上报：发布方在「使用问题汇总」里直接看到违规原因。
+        # mock 报告本身没有真实评分块，必然缺结构 —— 不加这个判断，
+        # 每次本地自测都会往云端写一条"问题"，把真问题淹掉（v2.0.4 前 24 条里 7 条是这种）。
         try:
             report_issue(cfg, "输出问题",
                          "报告结构违规：" + "；".join(fmt_problems))

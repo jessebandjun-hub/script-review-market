@@ -1,6 +1,6 @@
 {
   "name": "script-review-expert",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "Private short-drama script reviewer that audits scripts against signed in-house rubrics and returns a scored report.",
   "author": {
     "name": "Sandy"
@@ -28,8 +28,8 @@
   "avatar": "avatars/expert.png",
   "categoryId": "06-ContentCreative",
   "defaultInitPrompt": {
-    "zh": "把剧本或大纲发我，我直接开审",
-    "en": "Send me the script or outline and I'll start reviewing."
+    "zh": "审一下这份稿子，正文在附件里",
+    "en": "Review this draft — it's attached"
   },
   "plugin": "script-review-expert",
   "tags": [
@@ -56,20 +56,8 @@
       "en": "Here's my card-1 — will it pass?"
     },
     {
-      "zh": "我只有选题，先看题材能不能立",
-      "en": "I only have the premise — is it worth developing?"
-    },
-    {
-      "zh": "全本二审，一卡二卡一起给你",
-      "en": "Full-script review, with card-1 and card-2 attached"
-    },
-    {
       "zh": "按上次意见改了一版，帮我复查",
       "en": "I revised it based on your last notes — please re-check"
-    },
-    {
-      "zh": "你们都有哪些审核流程",
-      "en": "What review flows do you have?"
     }
   ]
 }
