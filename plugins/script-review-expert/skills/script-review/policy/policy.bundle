@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.0.11",
-  "issued_at": "2026-11-02T15:59:18+08:00",
+  "version": "2.0.12",
+  "issued_at": "2026-11-02T16:05:01+08:00",
   "issuer": "sandy",
-  "notes": "修 update --force 的提示文案（原来打成 vv2.0.10）；自更新加固（先停网关再替换、替换失败从备份回滚、装完自检签名与完整性、并发锁、本机高于远端时明确提示、审核词同步结果如实显示、新增 update --force 重装）；docx 补读页眉页脚/脚注尾注/SmartArt 图形/图表并剔除修订删除的文字；新增 peek 送审前预览实际读到的字数；修掉「选题/一卡不支持复查」的错误说明；--no-records 时不再向使用问题汇总表写任何记录",
+  "notes": "修 update --force 的提示文案（原来打成 vv2.0.10）；下载超时/中断/zip 截断时收成一句话并保留当前版本，不再抛堆栈；自更新加固（先停网关再替换、替换失败从备份回滚、装完自检签名与完整性、并发锁、本机高于远端时明确提示、审核词同步结果如实显示、新增 update --force 重装）；docx 补读页眉页脚/脚注尾注/SmartArt 图形/图表并剔除修订删除的文字；新增 peek 送审前预览实际读到的字数；修掉「选题/一卡不支持复查」的错误说明；--no-records 时不再向使用问题汇总表写任何记录",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "01fa54f6879b7f1c",
-      "token_hash": "387f3dede66d6de693d7cc8612d6609e45c4bb4b637ec3574c36f6bfaac1a948"
+      "salt": "b42935a3c6678863",
+      "token_hash": "93f2b6f3cd60d4161060ba980f18b023359c72a4e374c0717261b5de9be2b389"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "8dda838911a87230359c2628a5a27b9f7a51d82e259399550c26674663e02d7a",
+    "scripts/review.py": "0f9dd42887fe9a413415d141bba3e584705dce6df42502c14b967b12f7cdee87",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",

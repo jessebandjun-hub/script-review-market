@@ -2072,17 +2072,28 @@ def cmd_update(args):
             "Authorization": f"Bearer {token}",
             "Accept": "application/octet-stream",
             "User-Agent": "script-review-updater"})
-        with netutil.open_url(req, proxy=proxy, timeout=180) as r, open(zpath, "wb") as f:
-            while True:
-                chunk = r.read(65536)
-                if not chunk:
-                    break
-                f.write(chunk)
-        with zipfile.ZipFile(zpath) as z:
-            if z.testzip() is not None:
-                say("[更新] 下载的 zip 已损坏，放弃安装（当前版本未动）")
-                return 1
-            z.extractall(tmp / "unzipped")
+        try:
+            with netutil.open_url(req, proxy=proxy, timeout=180) as r, open(zpath, "wb") as f:
+                while True:
+                    chunk = r.read(65536)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            # 网络抖动是常态（GitHub 在大陆经常一顿一顿）。这里必须收成一句话：
+            # 抛堆栈给使用者只会让人以为「更新把技能弄坏了」，其实目录一个字没动。
+            say(f"[更新] 下载失败（{type(e).__name__}: {e}）。当前版本未动，稍后重试即可。"
+                f"反复失败可让分发者直接发 zip，手工解压覆盖 {SKILL_DIR}")
+            return 1
+        try:
+            with zipfile.ZipFile(zpath) as z:
+                if z.testzip() is not None:
+                    say("[更新] 下载的 zip 已损坏，放弃安装（当前版本未动）")
+                    return 1
+                z.extractall(tmp / "unzipped")
+        except zipfile.BadZipFile:
+            say("[更新] 下载下来的不是有效 zip（多半被网络截断了），放弃安装（当前版本未动）")
+            return 1
         roots = [p.parent for p in (tmp / "unzipped").rglob("SKILL.md")
                  if (p.parent / "scripts" / "review.py").is_file()]
         if not roots:
