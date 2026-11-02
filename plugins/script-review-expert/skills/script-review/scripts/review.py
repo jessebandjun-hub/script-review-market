@@ -2829,7 +2829,7 @@ def push_wecom(cfg, content, at_all=False):
 # 云端；推不上去留着下次审核时补发——问题记录跟审核记录一样不能丢。
 
 _ISSUE_FIELDS = {
-    "ts": "时间", "user": "使用者", "kind": "问题类型", "stage": "环节",
+    "ts": "时间", "user": "使用者", "result": "结果", "kind": "问题类型", "stage": "环节",
     "problem": "问题描述", "prompt": "提示词", "output": "最后输出",
     "env": "系统环境", "wb_ver": "WorkBuddy版本", "expert_ver": "专家版本",
     "report_url": "报告链接",
@@ -2879,13 +2879,14 @@ def issues_dir(cfg):
     return d
 
 
-def report_issue(cfg, kind, problem, prompt="", output="", report_url=""):
+def report_issue(cfg, kind, problem, prompt="", output="", report_url="", result="异常"):
     """记一条使用问题：先落本机，再尽力推云端。任何一步失败都不影响主流程。"""
     user = current_user()
     rec = {
         "id": datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + str(user)[:20],
         "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "user": user,
+        "result": result,
         "kind": kind or "其他",
         "stage": " ".join(sys.argv[1:])[:200],
         "problem": str(problem or "")[:1500],
@@ -2913,6 +2914,58 @@ def report_issue(cfg, kind, problem, prompt="", output="", report_url=""):
     return rec
 
 
+def report_usage(cfg, ok, flow="", script="", score=None, passed=None,
+                 elapsed=0.0, report="", note=""):
+    """每次审核留一条使用记录：正常的标「正常」，异常的标「异常」。
+
+    与 report_issue 的分工：那边记「哪里坏了」（可能多条、带调用栈和原文），
+    这里记「这一次到底成没成」（一次审核一条）。发布方看这张表就知道谁在
+    哪天跑了哪个流程、出了几分、卡在哪一步，不必再让人复现一遍。
+
+    不落盘：使用记录丢一条不影响排查，flush_issues 也不必为它补发。
+    """
+    user = current_user()
+    if ok:
+        bits = [f"{flow} 完成" if flow else "审核完成"]
+        if score is not None:
+            try:
+                bits.append(f"{float(score):g} 分")
+            except (TypeError, ValueError):
+                bits.append(f"{score} 分")
+        if passed is not None:
+            bits.append("已过线" if passed else "未过线")
+        if elapsed:
+            bits.append(f"耗时 {elapsed:.0f} 秒")
+        problem = " · ".join(bits)
+    else:
+        problem = note or "本次审核没有走完"
+        if score is not None:
+            try:
+                problem += f"（得分 {float(score):g}）"
+            except (TypeError, ValueError):
+                problem += f"（得分 {score}）"
+    rec = {
+        "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "user": user,
+        "result": "正常" if ok else "异常",
+        "kind": "" if ok else "输出问题",
+        "stage": (f"{script} · {flow}" if script else (flow or " ".join(sys.argv[1:])))[:200],
+        "problem": problem[:1500],
+        "prompt": (f"流程 {flow}" if flow else "")[:200],
+        "output": "\n".join(_SESSION_LOG[-12:])[:1500],
+        "env": env_line(),
+        "wb_ver": workbuddy_version(),
+        "expert_ver": agent_version(),
+        "report_url": str(report or ""),
+        "synced": False,
+    }
+    try:
+        push_issue(cfg, rec)
+        return True
+    except Exception:  # noqa: BLE001  使用记录推不上去不重试，不打扰审核
+        return False
+
+
 def push_issue(cfg, rec):
     """推一条问题记录到「使用问题汇总」表。成功就地标记 synced。"""
     st = record_settings(cfg)
@@ -2933,6 +2986,10 @@ def push_issue(cfg, rec):
                 row[name] = {"date": str(val)}
         elif key == "kind":
             row[name] = {"select": str(val)}
+        elif key == "result":
+            # 「结果」在表里是文本字段（add-field 的 select 会降级成 text），
+            # 按 text 写才能落库；写成 select 会被服务端静默丢掉，整行变空。
+            row[name] = {"text": str(val)}
         elif key == "report_url":
             row[name] = {"url": {"text": "报告", "link": str(val)}}
         else:
@@ -2943,11 +3000,13 @@ def push_issue(cfg, rec):
         if not item.get("success"):
             raise RuntimeError(str(item.get("error") or "写入被拒"))
     rec["synced"] = True
-    try:
-        (issues_dir(cfg) / f"{rec['id']}.json").write_text(
-            json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
-    except OSError:
-        pass
+    if rec.get("id"):
+        # 使用记录（report_usage）不落盘，只有问题记录才有 id、需要就地标 synced
+        try:
+            (issues_dir(cfg) / f"{rec['id']}.json").write_text(
+                json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
     return True, "ok"
 
 
@@ -3301,6 +3360,9 @@ def run_one(cfg, path, rulepack, rule_path, args):
     t0 = time.time()
     text = read_text(path)
     if not text.strip():
+        report_usage(cfg, False, flow=str(rulepack.get("id") or rule_path.stem),
+                     script=path.name,
+                     note="材料读不出正文（空文件、纯图片，或 docx 里文字在图形/页眉里）")
         return None
     chash = hashlib.sha256(text.encode("utf-8")).hexdigest()
     rule_id = rulepack.get("id", rule_path.stem)
@@ -3325,6 +3387,8 @@ def run_one(cfg, path, rulepack, rule_path, args):
         say(f"  全文约 {len(text):,} 字，预计消耗约 {est_tokens:,} tokens（仅输入侧估算）")
         say(f"  请拆分剧本后重试，或联系分发者调整策略包里的 guard.max_chunks_per_review")
         if not args.dry_run:
+            report_usage(cfg, False, flow=str(rule_id), script=path.name,
+                         note=f"材料过大被拦：需切 {len(chunks)} 块，超过单次上限 {max_chunks} 块")
             return {"blocked": True, "file": path.name}
     request_id = hashlib.sha256(f"{chash}{time.time()}".encode()).hexdigest()[:16]
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -3348,6 +3412,8 @@ def run_one(cfg, path, rulepack, rule_path, args):
         quota_ok, quota_msg = check_quota(cfg)
         if not quota_ok:
             say(f"[配额] {quota_msg}")
+            report_usage(cfg, False, flow=str(rule_id), script=path.name,
+                         note=f"额度拦截：{quota_msg}")
             return {"blocked": True, "file": path.name}
         say(f"[配额] {quota_msg}")
 
@@ -3444,6 +3510,15 @@ def run_one(cfg, path, rulepack, rule_path, args):
     })
     meta["record_id"] = rec["id"]
     say(f"[记录] {rec['id']}")
+
+    if not args.mock:
+        # 每次审核都往「使用问题汇总」留一条：出了分算正常，没出分算异常。
+        # 这样发布方不用等使用者反馈，也能看到每个人每天的实际情况。
+        _ok = (score is not None) and not failed
+        report_usage(cfg, _ok, flow=str(rule_id), script=path.name, score=score,
+                     passed=passed, elapsed=time.time() - t0,
+                     note="" if _ok else ("模型没有给出分数"
+                                          if score is None else "有分块失败，报告不完整"))
 
     if not args.keep and not failed:
         target = cfg["_workspace"] / ("done" if args.no_push or pushed else "reports") / path.name
@@ -4298,6 +4373,17 @@ def cmd_audit(args):
         "recheck_check": ("ok" if ver and not ver["problems"]
                           else ("warn" if ver else "")),
     })
+
+    if not args.mock:
+        # 每次审核一行使用记录：出分算正常，没出分/被拦算异常（发布方据此看整体）
+        _ok = score is not None
+        report_usage(
+            cfg, _ok, flow=str(flow.get("name") or key), script=script_path.name,
+            score=score,
+            passed=(score >= flows_mod.pass_score(flow)) if _ok else None,
+            elapsed=elapsed,
+            note="" if _ok else ("复用到一份没出分的旧结果，已拦下（未记机会）"
+                                 if cache_reused else "报告没有出分"))
     if rec.get("cost_cny"):
         hit = f"，缓存命中 {cached_n / prompt_n * 100:.0f}%" if prompt_n else ""
         say(f"[费用] 本次约 ¥{rec['cost_cny']:.2f}"
