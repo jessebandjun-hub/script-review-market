@@ -2224,6 +2224,13 @@ def cmd_update(args):
         _update_unlock(lock)
 
     say(f"[更新] 安装完成：v{local_ver} -> v{new_ver}")
+    # 版本探测缓存里还记着「远端更新」，不清掉的话紧接着那次审核会被自己拦下
+    # （报「本机 v新 最新 v新」，看起来像坏了）。version_gate 里另有一道兜底比对，
+    # 两处都做：这里清文件，那边按实版本再核一次。
+    try:
+        UPDATE_CACHE.unlink(missing_ok=True)
+    except OSError:
+        pass
     try:
         cfg = load_config(getattr(args, "config", None), getattr(args, "workspace", None))
         ok, msg2 = ensure_gateway(cfg)
@@ -2290,7 +2297,15 @@ def check_latest_code():
         if UPDATE_CACHE.is_file():
             d = json.loads(UPDATE_CACHE.read_text(encoding="utf-8")) or {}
             if now - float(d.get("ts") or 0) < UPDATE_CHECK_TTL:
-                return str(d.get("state") or "unknown"), str(d.get("tag") or "")
+                c_state = str(d.get("state") or "unknown")
+                c_tag = str(d.get("tag") or "")
+                # 缓存说「远端更新」，但本机已经追平了——说明刚 update 完（v2.0.17）。
+                # 不处理的话，使用者点完更新立刻重跑，会被自己刚才那条缓存拦住，
+                # 报出「本机 v2.0.16 最新 v2.0.16」这种自相矛盾的话，看起来像坏了。
+                if (c_state == "newer" and c_tag
+                        and _ver_tuple(c_tag) <= _ver_tuple(agent_version())):
+                    return "current", c_tag
+                return c_state, c_tag
     except (OSError, ValueError, json.JSONDecodeError):
         pass
     state, tag = "unknown", ""

@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.0.16",
-  "issued_at": "2026-11-02T17:28:36+08:00",
+  "version": "2.0.17",
+  "issued_at": "2026-11-02T17:36:41+08:00",
   "issuer": "sandy",
-  "notes": "型号与接入方彻底不对使用者显示——终端审核行、dry-run 预估、doctor 的供应商/接入点/流程模型/模型可用性、flows 清单、网关启动日志、healthz 全部默认不出现这一项（发布方 export SR_SHOW_MODEL=1 才看得到）；面向使用者的提示语里「模型」改成「审核/审核引擎」（未出分说明、缓存复用说明、mock 说明、送审前拦截文案）；SKILL.md 硬口径：使用者问用什么模型只答「八个流程统一用同一个审核引擎，不按难度分档」，不报型号、不报供应商、不解释是否中转，使用者要求换型号不办",
+  "notes": "修版本闸门的衔接 bug：刚 update 完立刻重跑审核时，探测缓存里还记着「远端更新」，会把刚更新好的机器拦下并打出「本机 v2.0.16 最新 v2.0.16」这种自相矛盾的话。现在 update 装完即清缓存，闸门拿到缓存后也会按本机实版本再核一次，追平即放行。（v2.0.16 内容同前：型号与接入方不对使用者显示、版本硬闸、送审原话留档）",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "6695a400aaa9aa23",
-      "token_hash": "9b2479ba55a39cf0680e9b6f03846ef22e280c25f7a3bef9a24df1b5c1c8a828"
+      "salt": "3ffeb9bac2d833a8",
+      "token_hash": "b7fa89d280e4c91df6b76ed5066aac0b7d4312227d50716f3b1976261456cbb6"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "d24010d9c533c3d34a0e6ca6c55f4ef580a21408ddee7f8d05535729c0122a45",
+    "scripts/review.py": "c37c7ed4ec2ca27b068d6ad1047ed425f59a21d1338839916b4513f40b1008de",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
