@@ -883,6 +883,7 @@ def push_record(cfg, rec, fmap, st, want_report=True):
             if url:
                 rec["report_url"] = url
                 rec["report_folder"] = folder or space_id
+                say("[资料库] 报告页仅本空间成员可看；要外发给别人，用本机同名 .html")
         except SpaceError as e:
             say(f"[资料库] 报告没传上去，先继续写表：{e}")
 
@@ -2335,6 +2336,8 @@ def summary_for_wecom(meta, issues, score, passed, tester=""):
             lines.append(f"{tag} 第 {it['scene']} 场 · {it['dim']}：{it.get('advice', '')[:40]}")
     lines.append("")
     lines.append(f"完整报告：{meta.get('report_path', '(未落盘)')}")
+    if meta.get("report_html"):
+        lines.append(f"本机 HTML（可外发）：{meta['report_html']}")
     return "\n".join(lines)
 
 
@@ -3010,7 +3013,12 @@ def run_one(cfg, path, rulepack, rule_path, args):
     report_path = cfg["_workspace"] / "reports" / f"{path.stem}-{datetime.now():%Y%m%d-%H%M%S}-{rule_id}.md"
     report_path.write_text(report, encoding="utf-8")
     meta["report_path"] = str(report_path)
+    _html = write_report_html(report_path, title=f"{path.stem} · {rule_id} 审核报告")
+    if _html:
+        meta["report_html"] = str(_html)
     say(f"[报告] {report_path}")
+    if _html:
+        say(f"[报告] 本机 HTML：{_html.name}（双击即看，不受资料库权限限制）")
     say(f"[结论] {'通过' if passed else '未通过'} · 得分 {score} · 问题 {len(uniq)} 条")
 
     pushed = False
@@ -3556,7 +3564,10 @@ def cmd_audit(args):
     reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = reports_dir / f"{script_path.stem}-{datetime.now():%Y%m%d-%H%M%S}-{key}.md"
     report_path.write_text(body_text, encoding="utf-8")
+    _html = write_report_html(report_path, title=f"{script_path.stem} · {flow['name']} 审核报告")
     say(f"[报告] {report_path}")
+    if _html:
+        say(f"[报告] 本机 HTML：{_html.name}（双击即看，不受资料库权限限制）")
     if gate_in_flow:
         gate_record(key, gate_project, score, recheck, gate_attempt_no, report_path.name)
         # 审完立刻告知关卡剩余次数（对外唯一展示的额度信息）
@@ -3720,6 +3731,163 @@ def mock_report(flow, filename, chars, nbase, missing, key=""):
     )
 
 
+# ── 报告落盘：md + 同名 html ─────────────────────────────────────────────
+# 为什么两套：资料库里的报告页只对「剧本审核记录」空间成员开放。链接转给
+# 外部人时，平台为不暴露"文档存在"会返回 11510，前端统一显示「该资源已被
+# 删除或不存在」——看起来像文件丢了，实际是没权限。所以每份报告都在本机
+# 落一份自包含 html：双击就能看，不登录、不要权限，发文件也不经资料库。
+
+
+def _md_inline(s):
+    """行内：粗体、行内代码。先转义再套标签，报告里没有人写裸 HTML。"""
+    s = html.escape(str(s), quote=False)
+    s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
+    s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
+    return s
+
+
+def _md_table_row(s):
+    t = (s or "").strip()
+    return t.startswith("|") and t.endswith("|") and t.count("|") >= 2
+
+
+_HTML_CSS = """
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 40px 20px 80px; background: #f6f7f9; color: #1f2328;
+         font: 15px/1.85 -apple-system, BlinkMacSystemFont, "Segoe UI",
+               "PingFang SC", "Microsoft YaHei", sans-serif; }
+  main { max-width: 880px; margin: 0 auto; background: #fff; padding: 44px 52px 56px;
+         border-radius: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.06),
+         0 12px 32px rgba(0,0,0,.05); }
+  h1 { font-size: 24px; margin: 0 0 20px; padding-bottom: 14px;
+       border-bottom: 1px solid #e6e8eb; }
+  h2 { font-size: 19px; margin: 32px 0 12px; }
+  h3 { font-size: 16px; margin: 24px 0 10px; }
+  h4, h5, h6 { font-size: 15px; margin: 20px 0 8px; }
+  p { margin: 10px 0; }
+  ul, ol { margin: 10px 0; padding-left: 26px; }
+  li { margin: 4px 0; }
+  hr { border: 0; border-top: 1px solid #e6e8eb; margin: 26px 0; }
+  blockquote { margin: 14px 0; padding: 10px 16px; background: #f7f8fa;
+               border-left: 3px solid #d0d4d9; color: #4a5057; }
+  code { background: #f1f3f5; padding: 1px 5px; border-radius: 4px;
+         font-size: 13px; }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 14px; }
+  th, td { border: 1px solid #e2e5e9; padding: 8px 12px; text-align: left;
+           vertical-align: top; }
+  th { background: #f6f8fa; font-weight: 600; }
+  footer { max-width: 880px; margin: 18px auto 0; color: #8b949e;
+           font-size: 12px; text-align: center; }
+  @media print { body { background: #fff; padding: 0; }
+    main { box-shadow: none; padding: 0; max-width: none; } footer { display: none; } }
+"""
+
+
+def md_to_html(text, title=""):
+    """极简 Markdown → HTML：只覆盖报告实际用到的语法。
+
+    报告是我们自己生成的，语法面很窄（标题/列表/表格/引用/分隔线/粗体），
+    所以不引第三方库——分发包要小，也不能因为环境缺包就出不了 html。
+    """
+    lines = str(text or "").splitlines()
+    out, i, n = [], 0, len(lines)
+    while i < n:
+        raw = lines[i]
+        s = raw.strip()
+        if not s:
+            i += 1
+            continue
+        if re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", s):
+            out.append("<hr>")
+            i += 1
+            continue
+        m = re.match(r"^(#{1,6})\s+(.*)$", s)
+        if m:
+            lv = len(m.group(1))
+            out.append(f"<h{lv}>{_md_inline(m.group(2))}</h{lv}>")
+            i += 1
+            continue
+        if _md_table_row(s) and i + 1 < n \
+                and re.fullmatch(r"\|[\s:|-]+\|", lines[i + 1].strip()):
+            head = [c.strip() for c in s.strip("|").split("|")]
+            i += 2
+            rows = []
+            while i < n and _md_table_row(lines[i]):
+                rows.append([c.strip() for c in lines[i].strip().strip("|").split("|")])
+                i += 1
+            th = "".join(f"<th>{_md_inline(c)}</th>" for c in head)
+            tb = "".join("<tr>" + "".join(f"<td>{_md_inline(c)}</td>" for c in r) + "</tr>"
+                         for r in rows)
+            out.append(f"<table><thead><tr>{th}</tr></thead><tbody>{tb}</tbody></table>")
+            continue
+        if s.startswith(">"):
+            quoted = []
+            while i < n and lines[i].strip().startswith(">"):
+                quoted.append(lines[i].strip().lstrip(">").strip())
+                i += 1
+            out.append("<blockquote>"
+                       + "<br>".join(_md_inline(q) for q in quoted if q)
+                       + "</blockquote>")
+            continue
+        if re.match(r"^[-*+]\s+", s):
+            items = []
+            while i < n:
+                mm = re.match(r"^[-*+]\s+(.*)$", lines[i].strip())
+                if not mm:
+                    break
+                items.append(mm.group(1))
+                i += 1
+            out.append("<ul>" + "".join(f"<li>{_md_inline(x)}</li>" for x in items) + "</ul>")
+            continue
+        if re.match(r"^\d+[.)]\s+", s):
+            items = []
+            while i < n:
+                mm = re.match(r"^\d+[.)]\s+(.*)$", lines[i].strip())
+                if not mm:
+                    break
+                items.append(mm.group(1))
+                i += 1
+            out.append("<ol>" + "".join(f"<li>{_md_inline(x)}</li>" for x in items) + "</ol>")
+            continue
+        para = [s]
+        i += 1
+        while i < n:
+            t = lines[i].strip()
+            if (not t or t.startswith(("#", ">", "|"))
+                    or re.match(r"^[-*+]\s+", t) or re.match(r"^\d+[.)]\s+", t)
+                    or re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", t)):
+                break
+            para.append(t)
+            i += 1
+        out.append("<p>" + "<br>".join(_md_inline(x) for x in para) + "</p>")
+    return "\n".join(out)
+
+
+def write_report_html(report_path, title=""):
+    """在报告 md 旁边写一份同名 html（自包含、可双击、可打印）。失败返回 None。"""
+    p = Path(report_path)
+    if not p.is_file():
+        return None
+    out = p.with_suffix(".html")
+    try:
+        text = p.read_text(encoding="utf-8")
+        doc = (
+            "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n"
+            "<meta charset=\"utf-8\">\n"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+            f"<title>{html.escape(title or p.stem)}</title>\n"
+            f"<style>{_HTML_CSS}</style>\n</head>\n<body>\n<main>\n"
+            f"{md_to_html(text, title)}\n</main>\n"
+            "<footer>本文件为本机副本，无需登录与资料库权限，可直接转发。</footer>\n"
+            "</body>\n</html>\n"
+        )
+        out.write_text(doc, encoding="utf-8")
+        return out
+    except OSError:
+        return None
+
+
 def wecom_summary(flow, filename, score, verdict, report_path, missing,
                   tester="", stats=None, key=""):
     """企业微信推送正文（markdown）。
@@ -3784,7 +3952,14 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
         rows.append(f"> 未提供 {'、'.join(missing)}，相关核对项按「无法核实」处理")
     if stats.get("mode") == "mock":
         rows.append("> 模拟模式（--mock）：未调用模型，分数非真实结论")
-    rows.append(f"> 报告：{report_path.name if report_path else '未落盘'}")
+    if report_path:
+        rows.append(f"> 报告：{report_path.name}（本机同名 .html 双击即看）")
+    else:
+        rows.append("> 报告：未落盘")
+    # 资料库报告页只对「剧本审核记录」空间成员开放，链接一转给外部人就被平台
+    # 按 11510 显示成「文档已删除」。这句必须跟着推送走，不然群里天天问"文件呢"。
+    rows.append("> 外发：资料库里那条报告链接仅空间成员可打开（外部人看到「已删除」），"
+                "要外发请用本机 .html 或让对方在资料库点「分享」")
     return "\n".join(rows)
 
 
