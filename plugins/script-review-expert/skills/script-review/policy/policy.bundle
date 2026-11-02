@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.0.17",
-  "issued_at": "2026-11-02T17:36:41+08:00",
+  "version": "2.1.0",
+  "issued_at": "2026-11-02T18:31:11+08:00",
   "issuer": "sandy",
-  "notes": "修版本闸门的衔接 bug：刚 update 完立刻重跑审核时，探测缓存里还记着「远端更新」，会把刚更新好的机器拦下并打出「本机 v2.0.16 最新 v2.0.16」这种自相矛盾的话。现在 update 装完即清缓存，闸门拿到缓存后也会按本机实版本再核一次，追平即放行。（v2.0.16 内容同前：型号与接入方不对使用者显示、版本硬闸、送审原话留档）",
+  "notes": "额度与关卡账本改按 WorkBuddy 账号（uid）算，不再按机器算。换台电脑额度连续（今天审过的照样算已用），同机换人各算各的；关卡机会、通过状态、作废次数全部同步到资料库「关卡账本」表，换机或删本地账本都不再清零；记录表新增账号UID列，人名带账号尾号；换机复查时可从资料库取上一份报告当基线。查不到账号或账本一律退回本机判断，不拦人。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "3ffeb9bac2d833a8",
-      "token_hash": "b7fa89d280e4c91df6b76ed5066aac0b7d4312227d50716f3b1976261456cbb6"
+      "salt": "00f2d2e9f4e6dadc",
+      "token_hash": "71018f273298b3f33409d39eab512e88c1455c560952c9283b7e7844a77d70bd"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "c37c7ed4ec2ca27b068d6ad1047ed425f59a21d1338839916b4513f40b1008de",
+    "scripts/review.py": "55a6d3790e83b012da0b1987a57a004f8a8723872f441d7ce11c7434af495c0e",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,7 +41,7 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "7079bc57add7f34541bbb167bda5e569195473fc7d4fb4b24ee4689d7c3f53a7",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "f9e59c95ef38b0c3e50b8d5bf49ca72fdd5c95bd581d4258461caac22b3e8737"
+    "SKILL.md": "7c29a40bf17c18a57782c044af4d24ba64dfcf7bec84ce1f44a5b7612ad7de1e"
   },
   "rubrics": {
     "set_version": "2026-11-02",

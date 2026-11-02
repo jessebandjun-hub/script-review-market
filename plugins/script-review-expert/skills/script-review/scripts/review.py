@@ -49,6 +49,8 @@ import netutil  # noqa: E402
 
 # 受控分发模式下由签名策略包填充；为空表示开发模式（本地配置说了算）
 POLICY = {"bundle": None}
+# load_config 时记下的当前配置，给没有 cfg 参数的深层函数用（关卡账本、额度对账）
+_CFG_REF = None
 
 TEXT_EXT = {".md", ".markdown", ".txt"}
 DOCX_EXT = {".docx"}
@@ -202,6 +204,10 @@ def load_config(explicit=None, workspace=None, create_default=False):
     # 供应商：.env 里的 SR_PROVIDER 优先，其次 config.yaml 的 provider，默认官方
     prov = os.environ.get("SR_PROVIDER") or cfg.get("provider") or "openai"
     cfg["_provider"] = str(prov).strip().lower() or "openai"
+    # 深层函数（关卡账本、额度对账）没有 cfg 参数，靠这个引用拿上报配置。
+    # 只在 load_config 里赋值，不接受外部改，避免串配置。
+    global _CFG_REF
+    _CFG_REF = cfg
     return cfg
 
 
@@ -771,6 +777,129 @@ def space_call(api_name, body, timeout=90, cfg=None):
     return env.get("data") or {}
 
 
+# ---------------------------------------------------------------- 账号身份（uid）
+# 额度、关卡账本都得按「人」算。可「人」拿什么认？config.yaml 里的名字随手能改，
+# 系统登录名换台电脑就变（工作组里人人都叫 Administrator），机器则是换一台就多一份。
+# 三种都靠不住。
+#
+# WorkBuddy 账号 uid 是唯一改不了的那个：服务端字段，客户端改不动，换名字也换不掉。
+# 每个账号自带一个个人空间，那个空间的 owner 就是当前登录者——问一次就知道我是谁。
+# 两次只读调用，不建节点、不写记录，空间里不留任何痕迹。
+ACCOUNT_PATH = Path.home() / ".script-review" / "account.json"
+# 进程内只探一次：一次审核会反复问身份（额度、账本、记录），每次都打接口太浪费。
+_ACCOUNT_MEM = None
+
+
+def account_cache():
+    try:
+        d = json.loads(ACCOUNT_PATH.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def account_save(uid, name):
+    d = account_cache()
+    d.update({"uid": str(uid or ""), "name": str(name or ""),
+              "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+    try:
+        ACCOUNT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        ACCOUNT_PATH.write_text(json.dumps(d, ensure_ascii=False, indent=1),
+                                encoding="utf-8")
+        os.chmod(ACCOUNT_PATH, 0o600)
+    except OSError:
+        pass
+    return d
+
+
+def _switch_on(v):
+    return str(v or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def account_log(text):
+    """身份探测这类小事写进日志就够了，别弹到使用者脸上。"""
+    p = Path.home() / ".script-review" / "logs" / "account.log"
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}\t{text}\n")
+    except OSError:
+        pass
+
+
+def account_probe(cfg=None):
+    """问资料库「我是谁」。返回 {uid, name}，问不到返回 {}。
+
+    先看上报链路可用不可用：不可用就别去撞 90 秒超时，直接放弃。
+    """
+    if not space_preflight(cfg)[0]:
+        return {}
+    try:
+        d = space_call("space.workspace.list-user-spaces", {"limit": 50},
+                       timeout=20, cfg=cfg)
+        mine = [s for s in (d.get("spaces") or [])
+                if str(s.get("category") or "").strip().lower() == "personal"]
+        sid = ""
+        for s in mine:
+            sid = str(s.get("spaceId") or "").strip()
+            if sid:
+                break
+        if not sid:
+            return {}
+        c = space_call("space.permission.collaborators", {"spaceId": sid},
+                       timeout=20, cfg=cfg)
+        for p in c.get("collaborators") or []:
+            if str(p.get("role") or "").strip().lower() == "owner" and p.get("uid"):
+                return {"uid": str(p["uid"]), "name": str(p.get("name") or "")}
+    except (SpaceError, OSError, ValueError, TypeError):
+        return {}
+    return {}
+
+
+def whoami(cfg=None, force=False):
+    """当前账号的 uid 与名字。拿不到就返回 {} —— 所有调用方都必须能容忍空值。
+
+    探测失败时退回上次成功的缓存：网络抖动不该让额度体系当场失灵，
+    宁可沿用旧身份（并留一条日志），也不要退回「按名字算」那套。
+    """
+    global _ACCOUNT_MEM
+    if _ACCOUNT_MEM is not None and not force:
+        return _ACCOUNT_MEM
+    if _switch_on(os.environ.get("SR_NO_ACCOUNT")):
+        cached = account_cache()
+        _ACCOUNT_MEM = cached if cached.get("uid") else {}
+        return _ACCOUNT_MEM
+    got = account_probe(cfg)
+    if got.get("uid"):
+        prev = account_cache()
+        if str(prev.get("uid") or "") and str(prev.get("uid")) != got["uid"]:
+            # 同一台电脑换了账号：这不是错误，是正常切换，但值得让人看见
+            say(f"[身份] 本机账号已切换：{prev.get('name') or '?'} → "
+                f"{got.get('name') or '?'}（额度与关卡账本按新账号重新计算）")
+        account_save(got["uid"], got["name"])
+        _ACCOUNT_MEM = got
+        return got
+    cached = account_cache()
+    if cached.get("uid"):
+        account_log(f"探测失败，沿用缓存身份 {cached.get('name')} / {cached.get('uid')}")
+    _ACCOUNT_MEM = cached if cached.get("uid") else {}
+    return _ACCOUNT_MEM
+
+
+def account_tag(uid=""):
+    """给使用者看的短标识。只露前 6 位，截图外泄也定位不到完整账号。"""
+    u = str(uid or "").strip()
+    return u[:6] if u else ""
+
+
+def account_label(cfg=None):
+    """名字（uid 前 6 位），用于推送、记录表、quota show。拿不到 uid 就只给名字。"""
+    who = whoami(cfg)
+    name = (who.get("name") or "").strip() or tester_name(cfg)
+    tag = account_tag(who.get("uid"))
+    return f"{name}（{tag}）" if tag else name
+
+
 def date_folder(cfg, space_id, day=None):
     """当天的日期文件夹：有就复用，没有就当场建一个。返回文件夹节点 id。
 
@@ -919,6 +1048,17 @@ def push_record(cfg, rec, fmap, st, want_report=True):
     flow_field = (fmap.get("flow") or {}).get("name")
     if flow_field and flow:
         row[flow_field] = {"select": flows_mod.db_label(flow)}
+    # 账号 uid 硬写在这一列上，不走 settings.json 映射：字段名是我们自己定的，
+    # 而 settings.json 是各台机器本地的文件，指望它一起升级不现实。
+    # 少了这一列，换机对账就没有依据（只能退回按名字算，而名字可改）。
+    who_uid = str(whoami(cfg).get("uid") or "").strip()
+    if who_uid:
+        row["账号UID"] = {"text": who_uid}
+    # 人名带上账号尾号：同名不同号能分开，也跟旁边那列 uid 对得上。
+    # 以前这一列只写 config 里的名字，结果同一个人在两处留下了两套名字
+    # （config 写 Jesse、系统登录名是 sandy），台账根本关联不起来。
+    ufield = (fmap.get("user") or {}).get("name") or "使用者"
+    row[ufield] = {"text": account_label(cfg)}
 
     def _add(r):
         # 注意：批量写表即使单条被拒，HTTP 也是 200，拒绝原因藏在 results[].success 里
@@ -1410,6 +1550,78 @@ def quota_identity(cfg):
 
 
 
+# ---------------------------------------------------------------- 跨机额度对账
+# 「今天能审几个新剧本」以前只看本机 usage 表。换台电脑就是一张白纸——每天 2 个的
+# 名额跟着变成 4 个、6 个。现在问一次资料库当天那张记录表：这个账号今天在别的机器上
+# 审过哪些剧本，一并算进当天名额。认账号不认名字，名字能改、uid 改不了。
+# 查不到（没网、没权限、客户端模式、老记录没写 uid）就只算本地，绝不拦人。
+_DAY_SCRIPTS_MEM = {}
+
+
+def _day_db_id(cfg, sid, day):
+    """只读地找当天那张「审核记录-YYYY-MM-DD」表，找不到返回空串。
+
+    不能复用 date_folder／day_database：那两个「找不到就建」，对账只是查一下，
+    不该在空间里留下空文件夹。
+    """
+    nodes = space_call("space.workspace.list-nodes",
+                       {"spaceId": sid, "limit": 200}, timeout=30,
+                       cfg=cfg).get("nodes") or []
+    folder = next((n for n in nodes
+                   if str(n.get("title") or "").strip() == day
+                   and str(n.get("kind") or "") == "folder"), None)
+    if not folder:
+        return ""
+    sub = space_call("space.workspace.list-nodes",
+                     {"spaceId": sid, "parentNodeId": folder.get("id"), "limit": 200},
+                     timeout=30, cfg=cfg).get("nodes") or []
+    hit = next((n for n in sub
+                if str(n.get("title") or "").strip() == f"审核记录-{day}"
+                and str(n.get("kind") or "") == "database"), None)
+    return str((hit or {}).get("id") or "")
+
+
+def remote_day_scripts(cfg=None, uid=None, day=None):
+    """远端：这个账号今天审过的剧本标识集合。
+
+    查不到返回 None，与「查到了，0 个」区分开——前者不能拿来覆盖本地判断。
+    """
+    cfg = cfg or _CFG_REF
+    if not cfg:
+        return None
+    tag = str(uid if uid is not None else (whoami(cfg).get("uid") or "")).strip()
+    if not tag:
+        return None
+    day = day or datetime.now().strftime("%Y-%m-%d")
+    ck = (tag, day)
+    if ck in _DAY_SCRIPTS_MEM:
+        return _DAY_SCRIPTS_MEM[ck]
+    st = record_settings(cfg)
+    sid = str(st.get("space_id") or "").strip()
+    if not sid or not space_preflight(cfg)[0]:
+        return None
+    out = set()
+    try:
+        db = _day_db_id(cfg, sid, day)
+        if db:
+            rows = space_call("space.database.query-database",
+                              {"databaseId": db, "pageSize": 500},
+                              timeout=30, cfg=cfg).get("results") or []
+            for r in rows:
+                # 老记录没有这一列，一律跳过：宁可少算，也不把别人的额度算到头上
+                if str(r.get("账号UID") or "").strip() != tag:
+                    continue
+                name = str(r.get("剧本文件") or "").strip()
+                key = script_stem(name) or str(r.get("文件指纹") or "").strip()
+                if key:
+                    out.add(key)
+    except SpaceError as e:
+        account_log(f"当日额度对账失败：{e}")
+        return None
+    _DAY_SCRIPTS_MEM[ck] = out
+    return out
+
+
 def quota_state(cfg, user=None):
     """某人现在的额度状况。已用次数取「库」与「影子副本」的较大值。"""
     user = user or quota_identity(cfg)
@@ -1431,6 +1643,11 @@ def quota_state(cfg, user=None):
         scripts_today = [r[0] for r in conn.execute(
             "SELECT DISTINCT COALESCE(NULLIF(stem,''), file) FROM usage"
             " WHERE user=? AND day=?", (user, today)).fetchall()]
+    # 跨机对账：同一账号在别的电脑上今天已经审过的剧本，也要占今天的名额。
+    # 这一句就是「换台电脑还有额度」的补丁：本地没有、远端有，合起来才完整。
+    remote_today = remote_day_scripts(cfg)
+    if remote_today:
+        scripts_today = sorted(set(scripts_today) | set(remote_today))
     mirror = read_mirror(user)
     used = max(int(used or 0), int(mirror.get("used") or 0))
     # 总额度追加有三条来源：老 entitlement 表、影子副本、grants 清单里的 total 类。
@@ -1448,6 +1665,7 @@ def quota_state(cfg, user=None):
         # 日名额追加只在「有基础日额」时才起作用：基础是 0 表示不限，追加就没意义
         "grant_daily": grant_daily, "grant_gate": grant_gate,
         "daily_scripts_eff": (ds + grant_daily) if ds else 0,
+        "remote_today": sorted(remote_today or []),
     }
 
 
@@ -3282,7 +3500,7 @@ def report_issue(cfg, kind, problem, prompt="", output="", report_url="", result
         # 明确说了「别写资料库」就一条都不发，本机也不落盘——
         # 发布方自测时最需要这个，否则测试数据会混进真实台账。
         return {"id": "", "skipped": True}
-    user = current_user()
+    user = account_label(cfg)
     rec = {
         "id": datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + str(user)[:20],
         "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -3328,7 +3546,7 @@ def report_usage(cfg, ok, flow="", script="", score=None, passed=None,
     """
     if _REPORTS_MUTED:
         return False
-    user = current_user()
+    user = account_label(cfg)
     if ok:
         bits = [f"{flow} 完成" if flow else "审核完成"]
         if score is not None:
@@ -3494,6 +3712,120 @@ def recheck_doc():
     return p.read_text(encoding="utf-8")
 
 
+class _RemoteReport:
+    """远端报告的占位物。调用方到处在用 prev['path'].name，给它一个有 name 的空壳
+    最省事——总比把七处调用点挨个改成 .get('path') 稳妥。"""
+
+    def __init__(self, url="", title=""):
+        self.name = f"{title or '资料库报告'}（资料库）"
+        self.url = str(url or "")
+
+    def __str__(self):
+        return self.url or self.name
+
+    def is_file(self):
+        return False
+
+
+def _docxml_to_md(s):
+    """把资料库导出的文档格式压回接近原报告的 markdown。
+
+    导出的标签很少（Heading / BulletedList / NumberedList / Paragraph / Mark /
+    Divider），还原标题层级和列表就够了，不值得为它引一整个解析器。
+    """
+    t = str(s or "")
+    t = re.sub(r"^---\s*\ntitle:.*?\n---\n?", "", t, flags=re.S)
+    # 导出格式里标签后面紧跟换行+缩进，一起吃掉，否则会出现「#」单独占一行
+    t = re.sub(r'<Heading[^>]*level="(\d+)"[^>]*>\s*',
+               lambda m: "\n\n" + "#" * max(1, int(m.group(1))) + " ", t)
+    t = re.sub(r"<BulletedList[^>]*>\s*", "\n- ", t)
+    t = re.sub(r"<NumberedList[^>]*>\s*", "\n1. ", t)
+    t = re.sub(r"<Paragraph[^>]*>\s*", "\n\n", t)
+    t = re.sub(r"<Divider[^>]*/?>", "\n\n---\n\n", t)
+    t = re.sub(r"<Mark[^>]*>", "", t)
+    t = re.sub(r"</[A-Za-z][A-Za-z0-9]*>", "", t)
+    t = re.sub(r"<[^>]+>", "", t)
+    t = "\n".join(ln[2:] if ln.startswith("  ") else ln for ln in t.split("\n"))
+    t = re.sub(r"[ \t]+\n", "\n", t)
+    t = re.sub(r"\n{3,}", "\n\n", t)
+    return t.strip()
+
+
+def _stem_key(v):
+    """剧本标识的归一入口：先剥文档扩展名，再走 script_stem。
+
+    不先剥会出事：「廖羽茜11.2」这种带点的名字，Path().stem 会把「.2」当扩展名
+    再剥一次，于是带 .docx 的输入和不带的结果差一截，远端报告就对不上号了。
+    只认常见的文档扩展名，其余的点一律当名字的一部分。
+    """
+    raw = Path(str(v or "")).name
+    head, _, tail = raw.rpartition(".")
+    if head and tail.lower() in ("docx", "doc", "txt", "md", "pdf", "html"):
+        raw = head
+    return script_stem(raw)
+
+
+def _remote_prev_report(cfg, key, stem):
+    """本机 reports/ 里没有上一份报告时，从资料库取一份回来当复查基线。
+
+    换台电脑复查是真实场景：稿子在云端、报告也在云端，只有本地 reports/ 是空的。
+    以前这种情况只能重审一遍，白吃一次当天机会——而且重审出来的分数跟上次对不上，
+    本来该逐条核对修改的复查就变成了重新打分。
+    """
+    st = record_settings(cfg)
+    sid = str(st.get("space_id") or "").strip()
+    if not sid or not space_preflight(cfg)[0]:
+        return None
+    want = _stem_key(stem)
+    if not want:
+        return None
+    try:
+        nodes = space_call("space.workspace.list-nodes",
+                           {"spaceId": sid, "limit": 200}, timeout=30,
+                           cfg=cfg).get("nodes") or []
+        folders = {str(n.get("title") or "").strip(): str(n.get("id") or "").strip()
+                   for n in nodes
+                   if str(n.get("kind") or "") == "folder" and n.get("id")}
+        for back in range(0, 3):     # 报告最多往前找三天：再久就是另一个稿了
+            day = (datetime.now() - timedelta(days=back)).strftime("%Y-%m-%d")
+            fid = folders.get(day) or ""
+            if not fid:
+                continue
+            sub = space_call("space.workspace.list-nodes",
+                             {"spaceId": sid, "parentNodeId": fid, "limit": 200},
+                             timeout=30, cfg=cfg).get("nodes") or []
+            hits = []
+            for n in sub:
+                if str(n.get("kind") or "") != "doc":
+                    continue
+                title = str(n.get("title") or "").strip()
+                if not title.endswith("-" + key):
+                    continue
+                body = title[: -len(key) - 1]
+                m = re.match(r"^(?P<stem>.*)-(?P<ts>\d{8}-\d{6})$", body)
+                if not m or _stem_key(m.group("stem")) != want:
+                    continue
+                hits.append((m.group("ts"), n))
+            if not hits:
+                continue
+            hits.sort(key=lambda x: x[0])
+            for _ts, n in reversed(hits):
+                d = space_call("space.workspace.get-doc-review",
+                               {"spaceId": sid, "pageId": n.get("id")},
+                               timeout=60, cfg=cfg)
+                text = _docxml_to_md(str(d.get("content") or ""))
+                clean = _strip_machine_block(text)
+                if _report_total(clean) is None or len(clean) < _MIN_BASELINE_CHARS:
+                    continue
+                return {"path": _RemoteReport(n.get("url"), n.get("title")),
+                        "text": clean, "raw": text,
+                        "score": _report_total(clean), "ts": _header_ts(clean),
+                        "remote": True, "url": str(n.get("url") or "")}
+    except SpaceError as e:
+        account_log(f"远端复查基线获取失败（{stem} · {key}）：{e}")
+    return None
+
+
 def find_prev_report(cfg, key, stem, explicit=None):
     """找同一剧本同一流程的上一份报告，返回 dict 或 None。
 
@@ -3510,7 +3842,7 @@ def find_prev_report(cfg, key, stem, explicit=None):
 
     reports = cfg["_workspace"] / "reports"
     if not reports.is_dir():
-        return None
+        return _remote_prev_report(cfg, key, stem)
     want = script_stem(stem)
     hits = []
     for f in reports.glob(f"*-{key}.md"):
@@ -3521,7 +3853,7 @@ def find_prev_report(cfg, key, stem, explicit=None):
             continue
         hits.append((m.group("ts"), f))
     if not hits:
-        return None
+        return _remote_prev_report(cfg, key, stem)
     hits.sort()
     # 跳过废报告：未出分、或正文畸短（模型中止时留下的几百字残稿）。
     # 拿这种报告当复查基线，等于让模型对着一段「无法审核」的说明逐条核对——
@@ -3535,7 +3867,8 @@ def find_prev_report(cfg, key, stem, explicit=None):
                 or len(_strip_machine_block(text)) < _MIN_BASELINE_CHARS:
             continue
         return _load_prev(f)
-    return None
+    # 本机翻遍了也没有：去资料库看看别的电脑上审过没有
+    return _remote_prev_report(cfg, key, stem)
 
 
 def _load_prev(p):
@@ -4153,11 +4486,77 @@ def ledger_path():
     return Path.home() / ".script-review" / "projects.json"
 
 
-def ledger_load():
+def _ledger_local():
+    """本地账本原文。**所有写操作只碰这一份**，远端行绝不写回本地文件。"""
     try:
         return json.loads(ledger_path().read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {"projects": {}}
+
+
+def _gate_key(e):
+    """一条账本记录的去重键。本地和远端各存一份，靠它认成同一条。"""
+    sc = e.get("score")
+    return (str(e.get("line") or ""), str(e.get("gate") or ""),
+            str(e.get("day") or ""), str(e.get("ts") or ""),
+            "" if sc is None else f"{float(sc):g}")
+
+
+def _ledger_merge(base, rows):
+    """本地账本 + 远端账本，并成一份可查的视图。
+
+    远端作废是「追加一条 作废=是 的行」，不是原地改，所以这里要先把作废标记
+    回填到对应的那条记录上，行为才和本地一致。
+    """
+    out = json.loads(json.dumps(base or {}))
+    projs = out.setdefault("projects", {})
+    have = set()
+    for rs in projs.values():
+        for e in rs or []:
+            have.add(_gate_key(e))
+    dead = {_gate_key(r) for r in rows if r.get("void")}
+    if dead:
+        for rs in projs.values():
+            for e in rs or []:
+                if not e.get("void") and _gate_key(e) in dead:
+                    e["void"] = True
+    for r in rows:
+        # 作废行本身不是一次审核，它只是「把某一条划掉」的标记。
+        # 当成独立记录加进来会让那一天既算一次、又被作废，两边都不对。
+        if r.get("void"):
+            continue
+        k = _gate_key(r)
+        if k in have:
+            continue
+        key = str(r.get("_proj") or "").strip()
+        if not key:
+            continue
+        have.add(k)
+        row = {kk: v for kk, v in r.items() if not kk.startswith("_")}
+        if k in dead:
+            row["void"] = True
+        projs.setdefault(key, []).append(row)
+    return out
+
+
+def ledger_load(cfg=None):
+    """读账本：本地 + 远端合并后的视图。
+
+    以前只有本地 projects.json 这一份，换台电脑（或者删掉它）就等于把
+    「一卡过了没有、今天还剩几次、能不能跳到二卡」全部清零——实测有人靠换机
+    把同一关卡到 4 次，也有人在一台机器上一卡没过、另一台直接测二卡。
+    现在真正的账本在资料库那张「关卡账本」表上：任何机器出分都往上追加一行，
+    读的时候并起来。查不到远端（没网、没权限、客户端模式）就用本地，不拦人。
+    """
+    base = _ledger_local()
+    if cfg is None:
+        cfg = _CFG_REF
+    if not cfg or _switch_on(os.environ.get("SR_NO_LEDGER_SYNC")):
+        return base
+    rows = gate_remote_rows(cfg)
+    if not rows:
+        return base
+    return _ledger_merge(base, rows)
 
 
 def ledger_save(data):
@@ -4168,6 +4567,175 @@ def ledger_save(data):
         os.chmod(p, 0o600)
     except OSError:
         pass
+
+
+# ---------------------------------------------------------------- 远端关卡账本
+# 一张表，一行一条「某剧本某关某天出分」。只追加、不修改，天然支持多机同时写，
+# 也不会出现两台机器互相覆盖的情况。
+GATE_LEDGER_TITLE = "关卡账本"
+GATE_LEDGER_CACHE = Path.home() / ".script-review" / "gate-ledger.json"
+_GATE_ROWS = None       # 进程内缓存：远端账本行
+_GATE_DB = ""           # 进程内缓存：账本表 id
+
+
+def _gate_db_remember(db_id):
+    global _GATE_DB
+    _GATE_DB = str(db_id or "").strip()
+    if not _GATE_DB:
+        return
+    try:
+        GATE_LEDGER_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        GATE_LEDGER_CACHE.write_text(
+            json.dumps({"id": _GATE_DB,
+                        "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")},
+                       ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _gate_db_create(cfg, space_id):
+    """在空间根目录建「关卡账本」。字段类型必须显式给 config，否则会被降级成 text。"""
+    def text(n):
+        return {"name": n, "config": {"text": {}}}
+
+    props = [text("剧本标识"), text("线路"), text("关卡"), text("日期"),
+             {"name": "得分",
+              "config": {"number": {"decimalPlaces": 0, "useSeparate": False}}},
+             text("复查"), text("作废"), text("账号UID"), text("账号名"),
+             text("时间"), text("报告名"), text("原始文件")]
+    d = space_call("space.database.create-database",
+                   {"spaceId": space_id, "parentId": space_id,
+                    "title": GATE_LEDGER_TITLE, "properties": props}, cfg=cfg)
+    db = str(d.get("id") or d.get("nodeBlockId") or "").strip()
+    if db:
+        _gate_db_remember(db)
+        account_log(f"已创建关卡账本表 {db}")
+    return db
+
+
+def gate_ledger_db(cfg=None):
+    """关卡账本表 id：先看缓存，再看空间里有没有，都没有才建。
+
+    表 id 一旦生成就不会变，缓存命中时零网络开销——这一步在每次审核里都会走到。
+    """
+    global _GATE_DB
+    if _GATE_DB:
+        return _GATE_DB
+    cfg = cfg or _CFG_REF
+    if not cfg:
+        return ""
+    st = record_settings(cfg)
+    pre = str(st.get("gate_ledger_id") or "").strip()
+    if pre:
+        _gate_db_remember(pre)
+        return pre
+    try:
+        d = json.loads(GATE_LEDGER_CACHE.read_text(encoding="utf-8"))
+        if str(d.get("id") or "").strip():
+            _GATE_DB = str(d["id"]).strip()
+            return _GATE_DB
+    except (OSError, json.JSONDecodeError):
+        pass
+    sid = str(st.get("space_id") or "").strip()
+    if not sid or not space_preflight(cfg)[0]:
+        return ""
+    try:
+        nodes = space_call("space.workspace.list-nodes",
+                           {"spaceId": sid, "limit": 200}, timeout=30,
+                           cfg=cfg).get("nodes") or []
+        hit = next((n for n in nodes
+                    if str(n.get("title") or "").strip() == GATE_LEDGER_TITLE
+                    and str(n.get("kind") or "") == "database"), None)
+        if hit and str(hit.get("id") or "").strip():
+            _gate_db_remember(hit["id"])
+            return _GATE_DB
+        return _gate_db_create(cfg, sid)
+    except SpaceError as e:
+        account_log(f"关卡账本表定位失败：{e}")
+        return ""
+
+
+def gate_remote_rows(cfg=None):
+    """远端账本全部行，转成与本地 entries 同构的结构。失败返回空列表。
+
+    只取最近 500 条（约一个月）：一个剧本从选题走到三卡最多几天，
+    再老的记录对「今天还剩几次」「这一关过没过」没有影响。
+    """
+    global _GATE_ROWS
+    if _GATE_ROWS is not None:
+        return _GATE_ROWS
+    cfg = cfg or _CFG_REF
+    raw = []
+    db = gate_ledger_db(cfg) if cfg else ""
+    if db:
+        try:
+            d = space_call("space.database.query-database",
+                           {"databaseId": db, "pageSize": 500}, timeout=30, cfg=cfg)
+            raw = d.get("results") or []
+        except SpaceError as e:
+            account_log(f"关卡账本读取失败：{e}")
+            raw = []
+    out = []
+    for r in raw:
+        proj = str(r.get("剧本标识") or "").strip()
+        if not proj:
+            continue
+        sc = r.get("得分")
+        out.append({
+            "_proj": script_stem(proj) or proj,
+            "line": str(r.get("线路") or ""),
+            "gate": str(r.get("关卡") or ""),
+            "day": str(r.get("日期") or ""),
+            "ts": str(r.get("时间") or ""),
+            "score": (float(sc) if isinstance(sc, (int, float)) else None),
+            "recheck": str(r.get("复查") or "").strip() == "是",
+            "void": str(r.get("作废") or "").strip() == "是",
+            "report": str(r.get("报告名") or ""),
+            "file": str(r.get("原始文件") or ""),
+            "attempt": 0,
+        })
+    _GATE_ROWS = out
+    return out
+
+
+def gate_remote_append(project, entry, cfg=None):
+    """往远端账本追加一行。失败只记日志 —— 本机账本已经写了，不能因为网络挂掉审核。"""
+    global _GATE_ROWS
+    cfg = cfg or _CFG_REF
+    if not cfg:
+        return False
+    db = gate_ledger_db(cfg)
+    if not db:
+        return False
+    who = whoami(cfg)
+    def text(v):
+        return {"text": str(v or "")}
+    row = {
+        "剧本标识": text(script_stem(project) or project),
+        "线路": text(entry.get("line")),
+        "关卡": text(entry.get("gate")),
+        "日期": text(entry.get("day")),
+        "复查": text("是" if entry.get("recheck") else "否"),
+        "作废": text("是" if entry.get("void") else "否"),
+        "账号UID": text(who.get("uid")),
+        "账号名": text(who.get("name") or tester_name(cfg)),
+        "时间": text(entry.get("ts")),
+        "报告名": text(entry.get("report")),
+        "原始文件": text(entry.get("file")),
+    }
+    if entry.get("score") is not None:
+        row["得分"] = {"number": float(entry["score"])}
+    try:
+        out = space_call("space.database.batch-add-records",
+                         {"databaseId": db, "records": [row]}, timeout=30, cfg=cfg)
+        for item in out.get("results") or []:
+            if not item.get("success"):
+                raise SpaceError("rejected", str(item.get("error") or "写入被拒"))
+    except SpaceError as e:
+        account_log(f"关卡账本写入失败（{project} · {entry.get('gate')}）：{e}")
+        return False
+    _GATE_ROWS = None   # 下一次读重新拉，别拿写入前的快照判机会
+    return True
 
 
 def _proj_entries(data, project):
@@ -4251,19 +4819,25 @@ def gate_record(key, project, score, recheck, attempt_no, report_name):
 
     键用归一后的剧本标识，原始文件名单独存 file 字段供溯源——否则改个版本号
     就换了一个项目，当天次数被重置。
+
+    本地和远端各写一份：本地供离线时用，远端供换机器时用。
     """
     line, gate = gate_of(key)
     if gate not in GATE_ORDER:
         return
-    data = ledger_load()
-    data.setdefault("projects", {}).setdefault(script_stem(project) or project, []).append({
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    entry = {
         "line": line, "gate": gate,
-        "day": datetime.now().strftime("%Y-%m-%d"),
-        "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "day": ts[:10], "ts": ts,
         "attempt": attempt_no, "score": score, "recheck": bool(recheck),
         "report": report_name, "file": project, "void": False,
-    })
+    }
+    # 本地：读原文、写原文。ledger_load() 是合并视图，写回去会把远端行腌进本地文件
+    data = _ledger_local()
+    data.setdefault("projects", {}).setdefault(
+        script_stem(project) or project, []).append(dict(entry))
     ledger_save(data)
+    gate_remote_append(project, entry)
 
 
 # 一天能作废几次：只给操作失误留一次兜底，多了就变成刷次数的后门。
@@ -4277,6 +4851,7 @@ def gate_void(project, line, gate, day=None, reason=""):
     每关每天最多一次，超出直接拒绝——这是额度规则，不是善意建议。
     """
     day = day or datetime.now().strftime("%Y-%m-%d")
+    # 判断用合并视图（别的机器昨天作废过，这里也要算进去），写入只碰本地原文
     data = ledger_load()
     st = gate_state(data, project, line, gate, day)
     if st["passed"]:
@@ -4291,10 +4866,11 @@ def gate_void(project, line, gate, day=None, reason=""):
     if not st["today"]:
         return False, f"今天没有可作废的记录（{GATE_NAMES[gate]} · {day}）。"
 
-    # 找当天最近一条未作废的已出分记录，就地打标
+    # 找当天最近一条未作废的已出分记录
     want = script_stem(project)
+    local = _ledger_local()
     target = None
-    for k, rows in (data.get("projects") or {}).items():
+    for k, rows in (local.get("projects") or {}).items():
         if not (k == project or script_stem(k) == want):
             continue
         for e in rows or []:
@@ -4303,12 +4879,30 @@ def gate_void(project, line, gate, day=None, reason=""):
                     and e.get("score") is not None and not e.get("void")):
                 if target is None or str(e.get("ts")) >= str(target.get("ts")):
                     target = e
-    if target is None:
-        return False, "没找到可作废的记录，账本可能已被其他进程改动，请重跑 gate status 核对。"
-    target["void"] = True
-    target["void_reason"] = reason or "操作失误"
-    target["void_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    ledger_save(data)
+    if target is not None:
+        # 本机有这份记录：本地就地打标
+        target["void"] = True
+        target["void_reason"] = reason or "操作失误"
+        target["void_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        ledger_save(local)
+    else:
+        # 本机账本里没有：这份是别的电脑审的。远端追加一条作废行即可，
+        # 合并时会把它对应的那次剔掉，不需要改原来那条。
+        cands = [e for e in st["today"]
+                 if e.get("gate") == gate
+                 and _norm_line(e.get("line")) == _norm_line(line)]
+        if not cands:
+            return False, ("没找到可作废的记录，账本可能已被其他进程改动，"
+                           "请重跑 gate status 核对。")
+        cands.sort(key=lambda e: str(e.get("ts") or ""))
+        target = dict(cands[-1])
+    gate_remote_append(project, {
+        "line": target.get("line"), "gate": target.get("gate"),
+        "day": target.get("day"), "ts": target.get("ts"),
+        "score": target.get("score"), "recheck": target.get("recheck"),
+        "report": target.get("report"), "file": target.get("file"),
+        "void": True,
+    })
     return True, (f"已作废 {target.get('ts')} 那次（{target.get('score') if target.get('score') is not None else '未出分'} 分"
                   f" · 报告 {target.get('report')}）。\n"
                   f"  本次不计入当天机会，机会已还给使用者；记录保留在账本里可查。")
