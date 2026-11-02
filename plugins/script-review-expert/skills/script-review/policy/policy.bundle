@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.0.5",
-  "issued_at": "2026-11-02T14:26:39+08:00",
+  "version": "2.0.6",
+  "issued_at": "2026-11-02T14:53:50+08:00",
   "issuer": "sandy",
-  "notes": "操作失误不再扣当天机会——送审前体检（材料过短/缺基稿）在调模型前拦截，压根不记账、不花额度；出分后判定为误送的可用 gate void 作废，只打标记不删记录，每关每天限一次（防止改判成绩）；新增 gate status 随时看今天用了几次",
+  "notes": "按人发额度——加额码升级为 SR2，可指定 daily（每天多送几个新剧本）/ gate（每关每天多几次机会）/ total（总额度），都按人签发、到期自动作废；码里带序号，同一张码兑不了第二次；quota show 显示总额度、每日剧本、关卡机会三行与追加明细；新增 quota codes（签发台账）与 quota revoke（撤销追加，需管理口令）；旧 SR1 码继续可用",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "5bc79cf306cada5a",
-      "token_hash": "0159c5274eb0373f548ab15493fe7ef66a03dfaf41e4fb0706e0948d687ea4cb"
+      "salt": "c3f78c828e64d0d7",
+      "token_hash": "bd8af20cd6640b6da9f844e4ce64e270f8b39656602640598ea7102b922e3949"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "eb1ec9933d048f746f487edc9fc1d30162fc5862587c8e6a6526fa5a2de7e1d3",
+    "scripts/review.py": "4021fa0b5eda45b9c1dc5f6f13265e16b851c20d289de616a480b3598e495ead",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,7 +41,7 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "c305638125cdd3fd14ae7f592c59a5b1d9e93f25d754a72e758901cd3f9b280c",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "25bfd66972844ccff16a8b429c180065a5f3fc2f5a8d3678342bc6e626f050cf"
+    "SKILL.md": "fdf4cdc7d0d1ea9fdb82e01081ddc22aaf76bea0937c4f5f34b704ce4bd68e97"
   },
   "rubrics": {
     "set_version": "2026-11-02",

@@ -1215,6 +1215,35 @@ def mirror_path():
     return Path.home() / ".script-review" / "usage-mirror.json"
 
 
+# 签发台账只在发行机上生成：发过谁、发了多少、什么时候到期、序号是多少。
+# 使用者的机器上不会有这个文件，也不影响兑换（兑换只看码里的签名）。
+ISSUED_PATH = Path.home() / ".script-review" / "issued.json"
+
+
+def issued_raw():
+    try:
+        rows = json.loads(ISSUED_PATH.read_text(encoding="utf-8"))
+        return rows if isinstance(rows, list) else []
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def issued_log(name, kind, add, exp, serial, code):
+    rows = issued_raw()
+    rows.append({
+        "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "name": name, "kind": kind, "add": int(add), "exp": exp,
+        "serial": serial, "code": code, "revoked": False,
+    })
+    ISSUED_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ISSUED_PATH.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    try:
+        os.chmod(ISSUED_PATH, 0o600)
+    except OSError:
+        pass
+    return ISSUED_PATH
+
+
 def mirror_raw():
     try:
         return json.loads(mirror_path().read_text(encoding="utf-8"))
@@ -1256,6 +1285,90 @@ def reset_mirror(user):
         users[user] = {"used": 0, "granted": int(users[user].get("granted") or 0),
                        "updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
         mirror_save(data)
+
+
+# ---------------------------------------------------------------- 追加额度（加额码）
+# 三类追加各算各的，互不影响：
+#   total —— 总额度（老语义，永久有效，同时写 entitlement 表兼容旧账本）
+#   daily —— 每天能送几个「新」剧本，生效到 exp
+#   gate  —— 每关每天几次机会，生效到 exp
+#
+# 刻意不把 daily/gate 累加成一个数字存在 user 上，而是存一张「追加条目」清单、
+# 用的时候按当天日期过滤。这样授权自己会到期：收回一张授权只要让 exp 过期，
+# 不用挨个去改别人的机器；发行机也只管发码，不需要维护远端状态。
+GRANT_KINDS = ("total", "daily", "gate")
+GRANT_NAMES = {"total": "总额度", "daily": "每日剧本", "gate": "关卡机会"}
+
+
+def grants_raw():
+    return list(mirror_raw().get("grants") or [])
+
+
+def _exp_num(v):
+    """把各种写法的日期压成 YYYYMMDD 数字串，空串表示不过期。"""
+    return re.sub(r"\D", "", str(v or ""))[:8]
+
+
+def active_grant(user, kind, day=None):
+    """某人某类追加额度里，今天仍然有效的合计。"""
+    day = _exp_num(day or datetime.now().strftime("%Y-%m-%d"))
+    total = 0
+    for g in grants_raw():
+        if str(g.get("user") or "") != str(user or ""):
+            continue
+        if str(g.get("kind") or "total") != kind:
+            continue
+        exp = _exp_num(g.get("exp"))
+        if exp and exp < day:
+            continue
+        total += int(g.get("add") or 0)
+    return total
+
+
+def grant_push(user, kind, add, exp, serial="", note=""):
+    """追加一条授权。同时把 serial 记进已兑清单——同一个码第二次来会被拦下。"""
+    data = mirror_raw()
+    data.setdefault("grants", []).append({
+        "user": user, "kind": kind, "add": int(add), "exp": _exp_num(exp),
+        "serial": serial, "note": note,
+        "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    })
+    if serial:
+        data.setdefault("redeemed", []).append(serial)
+    mirror_save(data)
+
+
+def grant_used(user, kind):
+    """某类追加里已经作废（exp 改到过去）的合计，用于展示和撤销核对。"""
+    day = _exp_num(datetime.now().strftime("%Y-%m-%d"))
+    return sum(int(g.get("add") or 0) for g in grants_raw()
+               if str(g.get("user") or "") == str(user or "")
+               and str(g.get("kind") or "total") == kind
+               and _exp_num(g.get("exp")) and _exp_num(g.get("exp")) < day)
+
+
+def grant_revoke(user, serial=None, kind=None):
+    """作废一张授权：把 exp 改成昨天，立即失效。不删条目，留着可查。"""
+    data = mirror_raw()
+    yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
+    hit = 0
+    for g in data.get("grants") or []:
+        if user and str(g.get("user") or "") != str(user):
+            continue
+        if serial and str(g.get("serial") or "") != str(serial):
+            continue
+        if kind and str(g.get("kind") or "total") != kind:
+            continue
+        exp = _exp_num(g.get("exp"))
+        # 空 exp = 不过期，要作废；已经过期的跳过，别把历史条目越改越乱
+        if exp and exp < _exp_num(yesterday):
+            continue
+        g["exp"] = yesterday
+        g["revoked_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        hit += 1
+    if hit:
+        mirror_save(data)
+    return hit
 
 
 def quota_identity(cfg):
@@ -1309,19 +1422,28 @@ def quota_state(cfg, user=None):
             " WHERE user=? AND day=?", (user, today)).fetchall()]
     mirror = read_mirror(user)
     used = max(int(used or 0), int(mirror.get("used") or 0))
-    granted = max(granted, int(mirror.get("granted") or 0))
+    # 总额度追加有三条来源：老 entitlement 表、影子副本、grants 清单里的 total 类。
+    # 取最大值而不是相加，因为同一个数在三处各留了一份，相加会翻倍。
+    granted = max(granted, int(mirror.get("granted") or 0),
+                  active_grant(user, "total"))
+    grant_daily = active_grant(user, "daily")
+    grant_gate = active_grant(user, "gate")
     limit = (base + granted) if base else 0
     return {
         "user": user, "base": base, "granted": granted, "limit": limit,
         "used": used, "left": (limit - used) if base else 0,
         "mode": mode, "unlimited": not base,
         "daily_scripts": ds, "scripts_today": scripts_today,
+        # 日名额追加只在「有基础日额」时才起作用：基础是 0 表示不限，追加就没意义
+        "grant_daily": grant_daily, "grant_gate": grant_gate,
+        "daily_scripts_eff": (ds + grant_daily) if ds else 0,
     }
 
 
 # ---------------------------------------------------------------- 加额码
 
-CODE_PREFIX = "SR1"
+CODE_PREFIX = "SR2"
+LEGACY_PREFIX = "SR1"
 
 
 def _b32e(raw):
@@ -1351,22 +1473,36 @@ def signing_seed():
     return seed
 
 
-def quota_code_make(name, add, days=365):
-    """签发加额码。用私钥签，只有发行机能做——使用者改代码也造不出码。"""
+def quota_code_make(name, add, days=365, kind="total"):
+    """签发加额码。用私钥签，只有发行机能做——使用者改代码也造不出码。
+
+    码体（SR2）：tag|kind|add|exp|serial
+      kind   total 总额度 / daily 每日新剧本名额 / gate 每关每天机会
+      exp    兑换与生效截止日；对 daily/gate 来说就是「发到哪天为止」
+      serial 8 位随机序号，兑换后记进本机已兑清单，同一个码兑不了第二次
+    """
     add = int(add)
     if add <= 0:
         die("加的次数要大于 0：--add 3")
+    kind = str(kind or "total").strip().lower()
+    if kind not in GRANT_KINDS:
+        die(f"未知额度类型 {kind}，只能选 {'/'.join(GRANT_KINDS)}")
     exp = (datetime.now() + timedelta(days=int(days))).strftime("%Y%m%d")
-    body = f"{name_tag(name)}|{add}|{exp}"
+    serial = os.urandom(4).hex()
+    body = f"{name_tag(name)}|{kind}|{add}|{exp}|{serial}"
     sig = ed25519.sign(signing_seed(), body.encode("utf-8"))
-    return body, f"{CODE_PREFIX}.{_b32e(body.encode())}.{_b32e(sig)}"
+    return body, f"{CODE_PREFIX}.{_b32e(body.encode())}.{_b32e(sig)}", serial
 
 
 def quota_code_read(code, user):
-    """验签 + 核对是不是发给当前这个人 + 看有没有过期。"""
+    """验签 + 核对是不是发给当前这个人 + 看有没有过期 + 看有没有兑过。
+
+    返回 {add, exp, kind, serial}。老的 SR1 码（tag|add|exp）仍然认，
+    一律按 total 处理，已经发出去的码不作废。
+    """
     parts = str(code).strip().replace("\n", "").replace(" ", "").split(".")
-    if len(parts) != 3 or parts[0].upper() != CODE_PREFIX:
-        die("加额码格式不对，应形如 SR1.xxxx.yyyy，请整条复制，别漏掉点号后的部分")
+    if len(parts) != 3 or parts[0].upper() not in (CODE_PREFIX, LEGACY_PREFIX):
+        die("加额码格式不对，应形如 SR2.xxxx.yyyy，请整条复制，别漏掉点号后的部分")
     try:
         body = _b32d(parts[1]).decode("utf-8")
         sig = _b32d(parts[2])
@@ -1375,32 +1511,50 @@ def quota_code_read(code, user):
     pk = bytes.fromhex(policy_guard.PUBKEY_HEX)
     if pk == b"\x00" * 32 or not ed25519.verify(pk, body.encode("utf-8"), sig):
         die("加额码签名无效：不是本工具官方签发，请核对来源后再用")
+    f = body.split("|")
     try:
-        tag, add, exp = body.split("|")
+        if len(f) == 3:            # SR1 老码
+            tag, add, exp = f
+            kind, serial = "total", ""
+        elif len(f) == 5:          # SR2
+            tag, kind, add, exp, serial = f
+        else:
+            raise ValueError
         add = int(add)
     except ValueError:
         die("加额码内容损坏，请让管理员重新发一个")
+    if kind not in GRANT_KINDS:
+        die("加额码类型未知，请让管理员用新版工具重新签发")
     if tag != name_tag(user):
         die(f"这个码不是发给「{user}」的，请向管理员索取你本人的那一个")
     if exp < datetime.now().strftime("%Y%m%d"):
         die(f"加额码已过期（{exp[:4]}-{exp[4:6]}-{exp[6:]}），请让管理员重新签发")
-    return add, exp
+    if serial and serial in (mirror_raw().get("redeemed") or []):
+        die("这个码已经兑换过了，不能重复使用。请让管理员查台账后再发一张。")
+    return {"add": add, "exp": exp, "kind": kind, "serial": serial}
 
 
-def grant_add(cfg, user, add, note=""):
-    """把加额记进库和影子副本，两边都加。"""
+def grant_add(cfg, user, add, note="", kind="total", exp="", serial=""):
+    """把追加记进 grants 清单（total 类额外写 entitlement 表，兼容旧账本）。
+
+    返回这类追加现在的生效合计。
+    """
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    with db_conn(cfg) as conn:
-        conn.execute(
-            "INSERT INTO entitlement(user, granted, note, updated) VALUES(?,?,?,?)"
-            " ON CONFLICT(user) DO UPDATE SET granted=granted+?,"
-            " note=?, updated=?",
-            (user, int(add), note, now, int(add), note, now))
-        row = conn.execute("SELECT granted FROM entitlement WHERE user=?", (user,)).fetchone()
-        total_granted = int(row[0]) if row else int(add)
+    grant_push(user, kind, add, exp, serial=serial, note=note)
+    if kind == "total":
+        with db_conn(cfg) as conn:
+            conn.execute(
+                "INSERT INTO entitlement(user, granted, note, updated) VALUES(?,?,?,?)"
+                " ON CONFLICT(user) DO UPDATE SET granted=granted+?,"
+                " note=?, updated=?",
+                (user, int(add), note, now, int(add), note, now))
+    # 影子副本里的 granted 是「总额度」的口径，只让 total 类去动它
     st = quota_state(cfg, user)
-    write_mirror(user, st["used"], max(total_granted, st["granted"]))
-    return total_granted
+    if kind == "total":
+        write_mirror(user, st["used"], st["granted"])
+    else:
+        write_mirror(user, st["used"], int(read_mirror(user).get("granted") or 0))
+    return (active_grant(user, kind) if kind != "total" else st["granted"])
 
 
 DEFAULT_GUARD = {
@@ -1436,11 +1590,14 @@ def check_quota(cfg, quiet=False, user=None, stem=None):
     hit = []
     if not st["unlimited"] and st["used"] >= st["limit"]:
         hit.append(f"{st['user']} 的额度已用完（{st['used']}/{st['limit']} {unit}）")
-    # 每日剧本额度：今天已审过的剧本继续走流程不受限，新剧本要占名额
-    if ds and stem and st["mode"] == "script":
+    # 每日剧本额度：今天已审过的剧本继续走流程不受限，新剧本要占名额。
+    # 有效名额 = 策略包下发的 daily_scripts + 管理员发给本人的追加（有期限）。
+    ds_eff = st["daily_scripts_eff"] or ds
+    extra = f"（含追加 {ds_eff - ds}）" if ds_eff > ds else ""
+    if ds_eff and stem and st["mode"] == "script":
         today_stems = set(st["scripts_today"])
-        if stem not in today_stems and len(today_stems) >= ds:
-            hit.append(f"今日剧本额度已用完（每天最多 {ds} 个新剧本，"
+        if stem not in today_stems and len(today_stems) >= ds_eff:
+            hit.append(f"今日剧本额度已用完（每天最多 {ds_eff} 个新剧本{extra}，"
                        f"今日已审 {len(today_stems)} 个：{'、'.join(sorted(today_stems))}）。"
                        "明天名额重新计算；当天已审过的剧本可继续走后续关卡")
     if daily and c["day"] >= daily:
@@ -1454,8 +1611,9 @@ def check_quota(cfg, quiet=False, user=None, stem=None):
 
     if not hit:
         # 对外只展示每日剧本额度；月度/动作次数/token 属于内部闸，不逐条播报
-        if ds and st["mode"] == "script":
-            return True, f"今日剧本额度 剩 {max(0, ds - len(set(st['scripts_today'])))}/{ds} 个新剧本"
+        if ds_eff and st["mode"] == "script":
+            return True, (f"今日剧本额度 剩 {max(0, ds_eff - len(set(st['scripts_today'])))}"
+                          f"/{ds_eff} 个新剧本{extra}")
         left = []
         if not st["unlimited"]:
             left.append(f"剩 {st['left']}/{st['limit']} {unit}")
@@ -1515,16 +1673,40 @@ def cmd_quota(args):
         unit = "个剧本" if st["mode"] == "script" else "次"
         say(f"使用者：{user}")
         if st["unlimited"]:
-            say(f"  额度   不限（已用 {st['used']} {unit}）")
+            say(f"  总额度   不限（已用 {st['used']} {unit}）")
         else:
             extra = f"（含追加 {st['granted']}）" if st["granted"] else ""
-            say(f"  额度   {st['used']}/{st['limit']} {unit}　剩余 {st['left']} {unit}{extra}")
-        say("  口径   " + ("按剧本算（同一剧本多个流程只扣 1 次）"
-                           if st["mode"] == "script" else "每次审核都算一次"))
+            say(f"  总额度   {st['used']}/{st['limit']} {unit}　剩余 {st['left']} {unit}{extra}")
+        say("  口径     " + ("按剧本算（同一剧本多个流程只扣 1 次）"
+                             if st["mode"] == "script" else "每次审核都算一次"))
+        # 真正管住使用者的是下面两行：日名额和关卡机会
+        ds, dse = st["daily_scripts"], st["daily_scripts_eff"]
+        if ds:
+            _g = f"（含追加 {dse - ds}）" if dse > ds else ""
+            say(f"  每日剧本 {dse} 个新剧本/天{_g}　今日已用 {len(set(st['scripts_today']))}")
+        else:
+            say("  每日剧本 不限（不按天限制新剧本）")
+        _cap = gate_cap()
+        _g = f"（含追加 {_cap - GATE_TRIES}）" if _cap > GATE_TRIES else ""
+        say(f"  关卡机会 每关每天 {_cap} 次{_g}")
         if daily or monthly:
-            say(f"  今日   {fmt(c['day'], daily)}    token {c['day_tokens']:,}")
-            say(f"  本月   {fmt(c['month'], monthly)}    token {c['month_tokens']:,}")
-        say(f"  配置   {quota_path(cfg)}")
+            say(f"  今日     {fmt(c['day'], daily)}    token {c['day_tokens']:,}")
+            say(f"  本月     {fmt(c['month'], monthly)}    token {c['month_tokens']:,}")
+        # 追加明细：过期的不显示，但要让人知道自己拿到过什么
+        today = datetime.now().strftime("%Y%m%d")
+        live = [g for g in grants_raw()
+                if str(g.get("user") or "") == user
+                and (not _exp_num(g.get("exp")) or _exp_num(g.get("exp")) >= today)]
+        if live:
+            say("  追加明细：")
+            for g in live:
+                k = str(g.get("kind") or "total")
+                e = _exp_num(g.get("exp"))
+                when = f"{e[:4]}-{e[4:6]}-{e[6:]}" if e else "长期"
+                say(f"    {GRANT_NAMES.get(k, k)} +{int(g.get('add') or 0)}"
+                    f"　至 {when}"
+                    + (f"　#{g.get('serial')}" if g.get("serial") else ""))
+        say(f"  配置     {quota_path(cfg)}")
         say(f"  超限策略 {mode}")
         adm = (q.get("admin") or {})
         say(f"  管理口令 {'已设置' if adm.get('token_hash') else '未设置（本机可改配额）'}")
@@ -1534,10 +1716,20 @@ def cmd_quota(args):
         if not dev:
             die("只有发行机能签发加额码（本机没有签名私钥）")
         if not args.name or not args.add:
-            die("签发需要指定：--name 张三 --add 3")
-        body, code = quota_code_make(args.name, args.add, args.days or 365)
-        exp = body.split("|")[2]
-        say(f"加额码：{args.name} +{args.add} 个剧本额度，有效至 {exp[:4]}-{exp[4:6]}-{exp[6:]}")
+            die("签发需要指定：--name 张三 --add 2 [--kind daily|gate|total] [--days 30]")
+        kind = str(args.kind or "daily").strip().lower()
+        days = args.days if args.days is not None else (365 if kind == "total" else 30)
+        body, code, serial = quota_code_make(args.name, args.add, days, kind)
+        exp = body.split("|")[3]
+        exp_h = f"{exp[:4]}-{exp[4:6]}-{exp[6:]}"
+        say(f"加额码：{args.name} · {GRANT_NAMES[kind]} +{args.add} · 有效至 {exp_h}")
+        if kind == "daily":
+            say("  对方从今天起每天能多送这么多个新剧本，到期自动失效。")
+        elif kind == "gate":
+            say("  对方每个关卡每天能多审这么多次（通过线仍是 90 分，不会放宽）。")
+        else:
+            say("  给的是总额度（历史口径）。注意：策略包把 total 设为 0 时总额度不限，"
+                "这张码不会带来额外限制或放宽，日常请用 --kind daily。")
         say("")
         say(code)
         say("")
@@ -1547,7 +1739,23 @@ def cmd_quota(args):
             out = Path(args.out).expanduser()
             out.write_text(code + "\n", encoding="utf-8")
             say(f"  已另存为文件：{out}（不方便粘贴长文本时，让对方用 --file 读取）")
-        audit_quota(cfg, "issue", f"{args.name} +{args.add} exp={exp}")
+        ledger = issued_log(args.name, kind, args.add, exp, serial, code)
+        say(f"  已记入签发台账：{ledger}（quota codes 可查）")
+        audit_quota(cfg, "issue", f"{args.name} {kind}+{args.add} exp={exp} #{serial}")
+        return 0
+
+    if args.action == "codes":
+        rows = issued_raw()
+        if not rows:
+            say(f"签发台账还是空的（{ISSUED_PATH}）。只有发行机签发过码才会有记录。")
+            return 0
+        say(f"签发台账 · {len(rows)} 张 · {ISSUED_PATH}")
+        for r in rows:
+            e = _exp_num(r.get("exp"))
+            when = f"{e[:4]}-{e[4:6]}-{e[6:]}" if e else "-"
+            say(f"  {r.get('at','')}  {r.get('name','')}  {GRANT_NAMES.get(r.get('kind'), r.get('kind'))}"
+                f" +{r.get('add')}  至 {when}  #{r.get('serial')}"
+                + ("  [已作废]" if r.get("revoked") else ""))
         return 0
 
     if args.action == "redeem":
@@ -1559,14 +1767,24 @@ def cmd_quota(args):
             code = f.read_text(encoding="utf-8").strip()
         if not code:
             die("把管理员发给你的加额码整条贴进来：\n"
-                "  python3 review.py quota redeem SR1.xxxx.yyyy")
+                "  python3 review.py quota redeem SR2.xxxx.yyyy")
         user = quota_identity(cfg)
-        add, exp = quota_code_read(code, user)
-        grant_add(cfg, user, add, note=f"code-exp-{exp}")
-        audit_quota(cfg, "redeem", f"{user} +{add}")
+        info = quota_code_read(code, user)
+        kind, add, exp, serial = info["kind"], info["add"], info["exp"], info["serial"]
+        grant_add(cfg, user, add, note=f"code-{serial or 'legacy'}",
+                  kind=kind, exp=exp, serial=serial)
+        audit_quota(cfg, "redeem", f"{user} {kind}+{add} exp={exp} #{serial or '-'}")
         st = quota_state(cfg, user)
-        say(f"已为 {user} 增加 {add} 个额度")
-        say(f"  现在 {st['used']}/{st['limit']}，还剩 {st['left']} 个")
+        say(f"已为 {user} 增加：{GRANT_NAMES.get(kind, kind)} +{add}"
+            f"（有效至 {exp[:4]}-{exp[4:6]}-{exp[6:]}）")
+        if kind == "daily":
+            say(f"  现在每天可送 {st['daily_scripts_eff']} 个新剧本"
+                f"（基础 {st['daily_scripts']} + 追加 {st['grant_daily']}）")
+        elif kind == "gate":
+            say(f"  现在每关每天 {gate_cap()} 次机会"
+                f"（基础 {GATE_TRIES} + 追加 {st['grant_gate']}），通过线仍是 {GATE_PASS} 分")
+        else:
+            say(f"  现在 {st['used']}/{st['limit'] or '不限'}，还剩 {st['left'] or '不限'} 个")
         return 0
 
     if args.action == "rebind":
@@ -1587,6 +1805,34 @@ def cmd_quota(args):
     ok, why = is_admin(cfg, args.admin_token)
     if not ok:
         die(why)
+
+    if args.action == "revoke":
+        # 撤销在「用的人这台机器」上做：授权清单本来就在他机器里，改 exp 立刻生效。
+        # 发行机不需要联网去改别人的机器，也不会因为对方离线就撤不掉。
+        if not args.serial and not args.kind:
+            die("要撤哪一条：--serial 序号（quota show 里的 #xxxx），"
+                "或 --kind daily|gate|total 把这一类全部作废")
+        if args.kind and args.kind not in GRANT_KINDS:
+            die(f"未知额度类型 {args.kind}，只能选 {'/'.join(GRANT_KINDS)}")
+        user = quota_identity(cfg)
+        n = grant_revoke(user, serial=args.serial, kind=args.kind)
+        if not n:
+            say("没有匹配的、仍在生效的授权，什么也没改。")
+            return 1
+        # 顺带把发行台账里对应的条目标成已作废（只有发行机有这份台账）
+        if args.serial:
+            rows = issued_raw()
+            for r in rows:
+                if str(r.get("serial") or "") == str(args.serial):
+                    r["revoked"] = True
+            if rows:
+                ISSUED_PATH.write_text(json.dumps(rows, ensure_ascii=False, indent=1),
+                                       encoding="utf-8")
+        audit_quota(cfg, "revoke", f"{user} serial={args.serial or '-'} kind={args.kind or '-'}")
+        say(f"已作废 {n} 条追加授权，立即失效（条目保留，账可查）。")
+        st = quota_state(cfg, user)
+        say(f"  现在每日剧本 {st['daily_scripts_eff']} 个 · 每关每天 {gate_cap()} 次机会")
+        return 0
 
     if args.action == "set":
         if POLICY.get("bundle") and not dev:
@@ -2058,7 +2304,9 @@ def _gate_status(args):
         key = script_stem(name) or name
         groups.setdefault(key, []).append(name)
     shown = 0
-    say(f"关卡账本 · 今天 {today} · 每关每天 2 次 · 通过线 {GATE_PASS} 分")
+    cap = gate_cap()
+    extra = f"（含追加 {cap - GATE_TRIES} 次）" if cap > GATE_TRIES else ""
+    say(f"关卡账本 · 今天 {today} · 每关每天 {cap} 次{extra} · 通过线 {GATE_PASS} 分")
     for key in sorted(groups):
         if want and key != want:
             continue
@@ -2074,7 +2322,7 @@ def _gate_status(args):
         say(f"  {key}")
         for line, gate in sorted(pairs, key=lambda k: GATE_ORDER.index(k[1])):
             st = gate_state(data, key, line, gate, today)
-            state = "已通过" if st["passed"] else f"今日 {st['attempts']}/2"
+            state = "已通过" if st["passed"] else f"今日 {st['attempts']}/{cap}"
             tail = f" · 今日作废 {st['voids']} 次" if st["voids"] else ""
             say(f"    {line}线 · {GATE_NAMES[gate]:<4} {state}{tail}")
     if not shown:
@@ -2097,8 +2345,9 @@ def _gate_void_cmd(args):
     if ok:
         st = gate_state(ledger_load(), project, line, gate,
                         datetime.now().strftime("%Y-%m-%d"))
-        left = max(0, 2 - st["attempts"])
-        say(f"[关卡] {GATE_NAMES[gate]} 今日已用 {st['attempts']}/2，剩余 {left} 次"
+        cap = gate_cap()
+        left = max(0, cap - st["attempts"])
+        say(f"[关卡] {GATE_NAMES[gate]} 今日已用 {st['attempts']}/{cap}，剩余 {left} 次"
             + ("（第 2 次必须是复查：加 --recheck）" if st["attempts"] == 1 else ""))
     return 0 if ok else 1
 
@@ -3285,6 +3534,23 @@ def cmd_menu(args):
 GATE_ORDER = ("topic", "card1", "card2", "full")
 GATE_NAMES = {"topic": "选题", "card1": "一卡", "card2": "二卡", "full": "三卡"}
 GATE_PASS = 90
+GATE_TRIES = 2      # 每关每天的基础机会：第 1 次正式审核 + 第 2 次复查
+
+
+def gate_cap():
+    """每关每天实际能用几次 = 基础 2 次 + 管理员给本人追加的 gate 额度。
+
+    一台机器只绑一个人（quota_identity 首次运行就锁定），所以「本人」直接取
+    影子副本里记的身份名，不必每条账目带 user——老账本本来也没有这一列。
+    """
+    cap = GATE_TRIES
+    try:
+        who = str((mirror_raw().get("identity") or {}).get("name") or "")
+        if who:
+            cap += active_grant(who, "gate")
+    except Exception:  # noqa: BLE001  额度算不出来也不能把审核卡死
+        pass
+    return cap
 
 
 def gate_of(key):
@@ -3381,10 +3647,13 @@ def gate_block_reason(key, project, recheck):
     if st["passed"]:
         return (f"该关卡已通过：本项目（{line}线）的{GATE_NAMES[gate]}此前已达到 "
                 f"{GATE_PASS} 分，按规则通过即止，不再重复审核，也不为刷分重跑。")
-    # 3) 当天锁定：今天第 2 次已用完
-    if st["attempts"] >= 2:
-        return ("本关卡两次机会已用完，今日不得再次审核；当前得分未达到 90 分，"
-                "不得进入下一关。明天机会重新计算（每天每关最多两次：第 1 次正式审核 + 第 2 次复查）。")
+    # 3) 当天锁定：今天的机会用完了（基础 2 次 + 管理员追加）
+    cap = gate_cap()
+    if st["attempts"] >= cap:
+        bonus = f"（含管理员追加 {cap - GATE_TRIES} 次）" if cap > GATE_TRIES else ""
+        return (f"本关卡今日 {cap} 次机会已用完{bonus}，今日不得再次审核；当前得分未达到 90 分，"
+                "不得进入下一关。明天机会重新计算（第 1 次正式审核 + 第 2 次复查，"
+                "需要再加机会请找发布方要加额码）。")
     # 4) 第 2 次机会必须是复查：换会话、换文件名、拆分文本都不产生新的正式机会
     if st["attempts"] >= 1 and not recheck:
         return ("本项目该关卡今天已审过 1 次未过。第 2 次机会必须按复查规则跑："
@@ -3877,8 +4146,10 @@ def cmd_audit(args):
                 f"本关通过，允许进入下一关")
         else:
             extra = ""
-            if gate_attempt_no >= 2:
-                extra = "；本关卡两次机会已用完，今日不得再次审核（次日机会重新计算）"
+            _cap = gate_cap()
+            if gate_attempt_no >= _cap:
+                extra = (f"；本关卡今日 {_cap} 次机会已用完，今日不得再次审核"
+                         "（次日机会重新计算）")
             header.append(
                 f"- 关卡状态：项目 {gate_project} · {gate_line}线 · {GATE_NAMES[gate_name]} · "
                 f"第 {gate_attempt_no} 次 · 本次 {('%g' % score) if score is not None else '未出分'} 分，"
@@ -3915,10 +4186,10 @@ def cmd_audit(args):
             _sc = f"{score:g} 分" if score is not None else "见报告"
             say(f"[关卡] {GATE_NAMES[gate_name]} 已通过（{_sc}）"
                 + (f"，下一关：{GATE_NAMES[_nxt]}" if _nxt else "。本项目本线全部关卡完成"))
-        elif _gst2["attempts"] >= 2:
-            say(f"[关卡] {GATE_NAMES[gate_name]} 今日 2 次机会已用完，明天机会重新计算")
+        elif _gst2["attempts"] >= gate_cap():
+            say(f"[关卡] {GATE_NAMES[gate_name]} 今日 {gate_cap()} 次机会已用完，明天机会重新计算")
         else:
-            _left = 2 - _gst2["attempts"]
+            _left = gate_cap() - _gst2["attempts"]
             say(f"[关卡] {GATE_NAMES[gate_name]} 今日剩余 {_left} 次"
                 + ("（第 2 次必须是复查 --recheck）" if _left == 1 else ""))
     if score is not None:
@@ -4946,10 +5217,12 @@ def main():
     p.add_argument("--config")
     p.add_argument("--workspace")
 
-    p = sub.add_parser("quota", help="查看额度、兑换加额码（改配置需管理口令）")
+    p = sub.add_parser("quota", help="查看额度、签发/兑换加额码（改配置需管理口令）")
     p.add_argument("action",
-                   choices=["show", "set", "passwd", "reset", "issue", "redeem", "rebind"],
-                   help="show 看剩余 / redeem 兑加额码 / issue 签发加额码(仅发行机) / "
+                   choices=["show", "set", "passwd", "reset", "issue", "redeem",
+                            "rebind", "codes", "revoke"],
+                   help="show 看额度 / issue 签发加额码(仅发行机) / codes 签发台账(仅发行机) / "
+                        "redeem 兑加额码 / revoke 撤销追加(需口令) / "
                         "rebind 换绑身份(仅发行机) / set 改配置 / reset 清计数")
     p.add_argument("--total", type=int, help="每人总共几个剧本额度，0=不限")
     p.add_argument("--count-mode", choices=["script", "run"],
@@ -4962,7 +5235,11 @@ def main():
     p.add_argument("--period", choices=["day", "month", "all"], help="reset 时重置哪个范围")
     p.add_argument("--name", help="issue/rebind 时的使用者姓名")
     p.add_argument("--add", type=int, help="issue 时加几个额度")
-    p.add_argument("--days", type=int, default=365, help="加额码有效天数，默认 365")
+    p.add_argument("--kind", choices=list(GRANT_KINDS),
+                   help="issue/revoke 时指定额度类型：daily 每日剧本 / gate 关卡机会 / total 总额度")
+    p.add_argument("--serial", help="revoke 时指定要作废的授权序号（quota show 里的 #xxxx）")
+    p.add_argument("--days", type=int, default=None,
+                   help="加额码有效天数；daily/gate 默认 30 天，total 默认 365 天")
     p.add_argument("code", nargs="?", help="redeem 时直接把加额码贴在 action 后面")
     p.add_argument("--code", dest="code_opt", help="同上，显式写法")
     p.add_argument("--file", help="redeem 时从文件读加额码")
