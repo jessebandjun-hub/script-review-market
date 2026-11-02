@@ -12,6 +12,7 @@
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -29,6 +30,13 @@ DISTRIBUTION_MODE = True
 POLICY_REL = Path("policy") / "policy.bundle"
 SIG_REL = Path("policy") / "policy.sig"
 FORMAT = "script-review-policy/1"
+
+# 审核词从 v2.0.0 起与代码包分开签：代码包只签「代码 + SKILL.md」，
+# 审核词由独立的 manifest.json + rubrics.sig 签，可以单独更新而不动代码版本。
+RUBRICS_DIR = Path("rubrics")
+MANIFEST_REL = RUBRICS_DIR / "manifest.json"
+RUBRICS_SIG_REL = RUBRICS_DIR / "rubrics.sig"
+RUBRICS_FORMAT = "script-review-rubrics/1"
 
 
 def canonical(obj) -> bytes:
@@ -105,6 +113,80 @@ def verify_integrity(bundle, skill_dir):
         if got != want:
             bad.append(rel)
     return (not bad), bad
+
+
+# ── 审核词包（v2.0.0 起独立签名）────────────────────────────────────────
+
+def _vtuple(v):
+    """'2026-11-02' / 'rubrics-2026-11-02' -> (2026, 11, 2)，纯数字比较。"""
+    nums = re.findall(r"\d+", str(v or ""))
+    return tuple(int(x) for x in nums[:4]) if nums else (0,)
+
+
+def load_rubrics_manifest(skill_dir):
+    """读取并验签 rubrics/manifest.json。返回 (状态, manifest, 说明)：ok / absent / invalid"""
+    root = Path(skill_dir)
+    mpath = root / MANIFEST_REL
+    spath = root / RUBRICS_SIG_REL
+    if not mpath.is_file():
+        return "absent", None, "没有审核词清单（用随代码包内置的审核词）"
+    if not spath.is_file():
+        return "invalid", None, "审核词清单缺少签名文件 rubrics/rubrics.sig"
+    if PUBKEY_HEX == "0" * 64:
+        return "invalid", None, "策略守卫未内置公钥，无法校验审核词包"
+    try:
+        man = json.loads(mpath.read_text(encoding="utf-8"))
+        sig = bytes.fromhex(spath.read_text(encoding="utf-8").strip())
+    except (json.JSONDecodeError, ValueError) as e:
+        return "invalid", None, f"审核词清单损坏：{e}"
+    if man.get("format") != RUBRICS_FORMAT:
+        return "invalid", None, f"审核词清单格式不支持：{man.get('format')}"
+    signed = dict(man)
+    signed.pop("signature", None)
+    if not ed25519.verify(bytes.fromhex(PUBKEY_HEX), canonical(signed), sig):
+        return "invalid", None, ("审核词包签名校验失败 —— 审核词被改过，或不是官方发布的版本。\n"
+                                 "  请执行 python3 review.py rubrics update 重新拉取官方审核词。")
+    return "ok", man, "审核词包签名校验通过"
+
+
+def verify_rubrics(skill_dir, bundle, manifest=None):
+    """核对审核词。有清单按清单逐文件校验，没清单按代码包内置哈希校验。
+
+    返回 (ok, 问题列表, 版本, 来源)。来源：package=独立审核词包 / builtin=随代码包内置
+    """
+    root = Path(skill_dir)
+    pol = bundle.get("rubrics") or {}
+    if manifest:
+        bad = []
+        files = manifest.get("files") or {}
+        if not files:
+            bad.append("审核词清单里没有任何文件")
+        for name, meta in files.items():
+            p = root / RUBRICS_DIR / name
+            if not p.is_file():
+                bad.append(f"{name}（缺失）")
+                continue
+            if hashlib.sha256(p.read_bytes()).hexdigest() != str(meta.get("sha256") or ""):
+                bad.append(name)
+        ver = str(manifest.get("version") or "")
+        floor = str(bundle.get("rubrics_min") or pol.get("min") or "")
+        if ver and floor and _vtuple(ver) < _vtuple(floor):
+            bad.append(f"审核词集 {ver} 低于最低要求 {floor}（旧标准不许回滚使用）")
+        return (not bad), bad, ver, "package"
+
+    # 没有独立审核词包：核对随代码包下发的内置审核词（和 v1.x 一样强）
+    expected = pol.get("sha") or {}
+    if not expected:
+        return True, [], str(pol.get("set_version") or ""), "builtin"
+    bad = []
+    for name, want in expected.items():
+        p = root / RUBRICS_DIR / name
+        if not p.is_file():
+            bad.append(f"{name}（缺失）")
+            continue
+        if hashlib.sha256(p.read_bytes()).hexdigest() != want:
+            bad.append(name)
+    return (not bad), bad, str(pol.get("set_version") or ""), "builtin"
 
 
 def _write_if_changed(path: Path, text: str, mode=0o600):
@@ -210,6 +292,7 @@ def sync_to_workspace(bundle, workspace: Path):
 def policy_summary(bundle):
     pol = bundle.get("policy") or {}
     q = pol.get("quota") or {}
+    rub = bundle.get("rubrics") or {}
     return {
         "version": bundle.get("version", "?"),
         "issued_at": bundle.get("issued_at", "?"),
@@ -222,6 +305,9 @@ def policy_summary(bundle):
         "enforcement": q.get("enforcement", "hard"),
         "rules": sorted((pol.get("rules") or {}).keys()),
         "files_guarded": len(bundle.get("integrity") or {}),
+        "rubrics_builtin": rub.get("set_version", ""),
+        "rubrics_min": bundle.get("rubrics_min", ""),
+        "rubrics_files": len(rub.get("sha") or {}),
     }
 
 
@@ -258,8 +344,46 @@ def enforce(cfg, hard=True):
             sys.exit(3)
         return None
 
+    # 审核词单独校验：改了审核词（哪怕只改一个字）也必须被拦下，
+    # 但这一层不随代码版本变化 —— 换了新审核词包，代码版本可以不动。
+    rstate, rman, rwhy = load_rubrics_manifest(skill_dir)
+    if rstate == "invalid":
+        print(f"\n[审核词校验失败] {rwhy}\n", file=sys.stderr)
+        if hard:
+            sys.exit(3)
+        return None
+    rok, rbad, rver, rsrc = verify_rubrics(skill_dir, bundle,
+                                           rman if rstate == "ok" else None)
+    if not rok:
+        print("\n[审核词校验失败] 以下审核词与签名不一致：", file=sys.stderr)
+        for f in rbad:
+            print(f"  - {f}", file=sys.stderr)
+        print("\n  审核词被改动或版本过期，拒绝运行。"
+              "请执行 python3 review.py rubrics update 拉取官方审核词。\n", file=sys.stderr)
+        if hard:
+            sys.exit(3)
+        return None
+
     try:
         sync_to_workspace(bundle, cfg["_workspace"])
     except OSError as e:
         print(f"[警告] 策略同步失败：{e}", file=sys.stderr)
     return bundle
+
+
+def rubrics_status(skill_dir, bundle=None):
+    """给 CLI 用的审核词状态：版本、来源、最低要求。"""
+    root = Path(skill_dir)
+    bundle = bundle or {}
+    state, man, why = load_rubrics_manifest(root)
+    if state == "ok":
+        return {"state": "ok", "version": str(man.get("version") or ""),
+                "source": "package", "files": len(man.get("files") or {}),
+                "min": str(bundle.get("rubrics_min") or
+                           (bundle.get("rubrics") or {}).get("min") or ""),
+                "why": why}
+    pol = bundle.get("rubrics") or {}
+    return {"state": state, "version": str(pol.get("set_version") or ""),
+            "source": "builtin", "files": len(pol.get("sha") or {}),
+            "min": str(bundle.get("rubrics_min") or pol.get("min") or ""),
+            "why": why}

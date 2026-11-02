@@ -1653,14 +1653,23 @@ def cmd_update(args):
             "MARKET_TOKEN=github_pat_...（市场链接里 oauth2: 与 @ 之间那串，只读）")
         return 1
 
-    api = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+    # 代码版本不认 releases/latest：审核词包也是 Release，latest 可能指向 rubrics-*。
+    # 只从 tag 形如 v2.0.0 的发布里挑最大的那个。
+    api = f"https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=50"
     hdr = {"Authorization": f"Bearer {token}",
            "Accept": "application/vnd.github+json",
            "User-Agent": "script-review-updater"}
     proxy, why = netutil.choose("https://api.github.com")
     try:
         with netutil.open_url(api, headers=hdr, proxy=proxy, timeout=20) as r:
-            rel = json.loads(r.read().decode("utf-8"))
+            rels = json.loads(r.read().decode("utf-8"))
+        cands = [x for x in (rels or [])
+                 if str(x.get("tag_name", "")).startswith("v") and not x.get("draft")]
+        if not cands:
+            say("[更新] 仓库里没有代码版本 Release（token 失效/过期，或仓库不可见）")
+            return 1
+        cands.sort(key=lambda x: _ver_tuple(x["tag_name"]))
+        rel = cands[-1]
     except urllib.error.HTTPError as e:
         if e.code == 404:
             say("[更新] 查不到最新 release：token 失效/过期，或仓库不可见。请找分发者换新链接。")
@@ -1765,7 +1774,206 @@ def cmd_update(args):
         say(f"[网关] {msg2}")
     except Exception as e:  # noqa: BLE001
         say(f"[网关] 重启失败（不影响已装的新版本）：{e}")
+    # 代码更新完顺手对一次审核词：新代码可能要求更高的最低版本
+    try:
+        _rubrics_update(None, quiet=True)
+    except Exception:  # noqa: BLE001
+        pass
     return 0
+
+
+# ── 审核词包：独立更新通道（v2.0.0 起）────────────────────────────────
+# 审核词改一个字的频率远高于改代码，两者版本解耦：
+#   代码包  v2.0.0        —— 改代码/流程才升
+#   审核词集 rubrics-2026-11-02 —— 每次改审核词就发一个新的
+# 审核词包用同一把私钥签 rubrics/manifest.json，逐文件 sha256；低版本会被
+# policy.bundle 里的 rubrics_min 拦下，使用者回滚旧标准等于装不上。
+_RUBRICS_TAG_PREFIX = "rubrics-"
+_RUBRICS_CACHE = Path.home() / ".script-review" / "rubrics-check.json"
+_RUBRICS_BACKUP = Path.home() / ".script-review" / "rubrics-backup"
+RUBRICS_CHECK_TTL = 600          # 秒：同一台机器 10 分钟内不重复探版本
+
+
+def rubrics_set():
+    """当前生效的审核词集：版本、来源（包/内置）、文件数、最低要求。"""
+    return policy_guard.rubrics_status(SKILL_DIR, POLICY.get("bundle") or {})
+
+
+def apply_rubrics_versions():
+    """把审核词集版本灌进流程表。推送、菜单、报告里显示的审核词版本都取这里。"""
+    ver = str(rubrics_set().get("version") or "").strip()
+    if not ver:
+        return ""
+    for f in flows_mod.FLOWS.values():
+        f["rubric_ver"] = ver
+    return ver
+
+
+def _gh_json(url, token, timeout=20):
+    hdr = {"Authorization": f"Bearer {token}",
+           "Accept": "application/vnd.github+json",
+           "User-Agent": "script-review-rubrics"}
+    proxy, _ = netutil.choose("https://api.github.com")
+    req = urllib.request.Request(url, headers=hdr)
+    with netutil.open_url(req, proxy=proxy, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _latest_rubrics_release(token):
+    """在所有 Release 里找 tag 形如 rubrics-YYYY-MM-DD 的最新一个。"""
+    rels = _gh_json(f"https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=50", token)
+    cands = [r for r in rels
+             if str(r.get("tag_name", "")).startswith(_RUBRICS_TAG_PREFIX)
+             and not r.get("draft")]
+    if not cands:
+        return None
+    cands.sort(key=lambda r: _ver_tuple(r["tag_name"][len(_RUBRICS_TAG_PREFIX):]))
+    return cands[-1]
+
+
+def _rubrics_update(args=None, quiet=False):
+    """拉取并安装最新审核词包。quiet=True 时不打印过程（审核前的自动检查用）。"""
+    def out(msg):
+        if not quiet:
+            say(msg)
+
+    bundle = POLICY.get("bundle") or {}
+    st = rubrics_set()
+    local_ver = str(st.get("version") or "")
+    token = (os.environ.get("MARKET_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
+    if not token:
+        out("[审核词] 未配置市场 token（.env 的 MARKET_TOKEN），跳过自动更新")
+        return 1
+    try:
+        rel = _latest_rubrics_release(token)
+    except Exception as e:  # noqa: BLE001
+        if quiet:
+            return 1
+        say(f"[审核词] 查版本失败：{e}")
+        return 1
+    if not rel:
+        out("[审核词] 远端还没有审核词包（只有随代码包内置的版本）")
+        return 0
+
+    tag = str(rel.get("tag_name"))
+    remote_ver = tag[len(_RUBRICS_TAG_PREFIX):]
+    if _ver_tuple(remote_ver) <= _ver_tuple(local_ver) and not getattr(args, "force", False):
+        out(f"[审核词] 已是最新：{local_ver or '内置'}")
+        return 0
+    if getattr(args, "check", False):
+        say(f"[审核词] 发现新审核词集 {remote_ver}（当前 {local_ver or '内置'}），"
+            "执行 python3 review.py rubrics update 安装")
+        return 2
+
+    asset = next((a for a in (rel.get("assets") or [])
+                  if str(a.get("name", "")).endswith(".zip")
+                  and str(a.get("name", "")).startswith(_RUBRICS_TAG_PREFIX)), None)
+    if not asset:
+        out(f"[审核词] {tag} 没有可安装的 zip，请联系分发者")
+        return 1
+
+    out(f"[审核词] 发现 {remote_ver}（当前 {local_ver or '内置'}），下载中…")
+    tmp = Path(tempfile.mkdtemp(prefix="sr-rubrics-"))
+    try:
+        zpath = tmp / "rubrics.zip"
+        hdr = {"Authorization": f"Bearer {token}",
+               "Accept": "application/octet-stream",
+               "User-Agent": "script-review-rubrics"}
+        proxy, _ = netutil.choose("https://api.github.com")
+        req = urllib.request.Request(asset["url"], headers=hdr)
+        with netutil.open_url(req, proxy=proxy, timeout=180) as r, open(zpath, "wb") as f:
+            while True:
+                chunk = r.read(65536)
+                if not chunk:
+                    break
+                f.write(chunk)
+        with zipfile.ZipFile(zpath) as z:
+            if z.testzip() is not None:
+                out("[审核词] 下载的包已损坏，放弃安装")
+                return 1
+            z.extractall(tmp / "u")
+        roots = [p.parent.parent for p in (tmp / "u").rglob("manifest.json")
+                 if p.parent.name == "rubrics"]
+        if not roots:
+            out("[审核词] 包里找不到 rubrics/manifest.json，放弃安装")
+            return 1
+        root = roots[0]
+        rstate, man, rwhy = policy_guard.load_rubrics_manifest(root)
+        if rstate != "ok":
+            out(f"[审核词] 校验失败，放弃安装：{rwhy}")
+            return 1
+        ok, bad, ver, _ = policy_guard.verify_rubrics(root, bundle, man)
+        if not ok:
+            out(f"[审核词] 校验失败，放弃安装：{', '.join(bad)}")
+            return 1
+
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = _RUBRICS_BACKUP / f"{local_ver or 'builtin'}-{stamp}"
+        try:
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(SKILL_DIR / "rubrics", backup, dirs_exist_ok=True)
+        except OSError:
+            backup = None
+
+        src = root / "rubrics"
+        for item in sorted(src.iterdir()):
+            if item.is_file():
+                shutil.copy2(item, SKILL_DIR / "rubrics" / item.name)
+        apply_rubrics_versions()
+        out(f"[审核词] 安装完成：{local_ver or '内置'} → {ver}"
+            + (f"（旧版已备份到 {backup.name}）" if backup else ""))
+        return 0
+    except Exception as e:  # noqa: BLE001
+        if quiet:
+            return 1
+        say(f"[审核词] 更新失败：{e}")
+        return 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def maybe_refresh_rubrics():
+    """审核前自动对一次审核词：10 分钟内只查一次，任何失败都不影响审核。
+
+    返回「本次刚更新到的版本号」，没更新返回空串。
+    """
+    try:
+        now = time.time()
+        last = 0.0
+        if _RUBRICS_CACHE.is_file():
+            try:
+                last = float(json.loads(_RUBRICS_CACHE.read_text(encoding="utf-8")).get("ts") or 0)
+            except (OSError, ValueError, json.JSONDecodeError):
+                last = 0.0
+        if now - last < RUBRICS_CHECK_TTL:
+            return ""
+        _RUBRICS_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        _RUBRICS_CACHE.write_text(json.dumps({"ts": now}), encoding="utf-8")
+        before = str(rubrics_set().get("version") or "")
+        rc = _rubrics_update(None, quiet=True)
+        after = str(rubrics_set().get("version") or "")
+        return after if (rc == 0 and after and after != before) else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def cmd_rubrics(args):
+    action = getattr(args, "action", None) or "status"
+    st = rubrics_set()
+    if action in ("status", "info"):
+        src = "独立审核词包" if st["source"] == "package" else "随代码包内置"
+        say(f"审核词集：{st['version'] or '未知'}　来源：{src}"
+            f"　文件 {st['files']} 个　最低要求 {st['min'] or '未设'}")
+        state, man, why = policy_guard.load_rubrics_manifest(SKILL_DIR)
+        if state == "ok":
+            for name, m in (man.get("files") or {}).items():
+                say(f"  {name:22s} {m.get('label', ''):12s} {m.get('bytes', 0):>7,} 字节"
+                    f"  {m.get('sha256', '')[:12]}")
+            say(f"  签发：{man.get('issued_at', '?')}　版本 {man.get('version')}")
+        else:
+            say(f"  {why}")
+        return 0
+    return _rubrics_update(args)
 
 
 def cmd_policy(args):
@@ -1787,6 +1995,10 @@ def cmd_policy(args):
             f" · 每日 {s['daily']} 次 · 每月 {s['monthly']} 次 · {s['enforcement']}")
         say(f"规则包：{', '.join(s['rules'])}")
         say(f"完整性保护：{s['files_guarded']} 个文件")
+        _rb = policy_guard.rubrics_status(skill, bundle)
+        say(f"审核词集：{_rb['version'] or '未知'}"
+            f"（{'独立审核词包' if _rb['source'] == 'package' else '随代码包内置'}"
+            f" · {_rb['files']} 个文件 · 最低 {_rb['min'] or '未设'}）")
         if bundle.get("notes"):
             say(f"说明：{bundle['notes']}")
         say("（受控模式：本地无法修改配额、口令与规则，改动会被策略包覆盖）")
@@ -3098,6 +3310,11 @@ def cmd_audit(args):
             say(f"[问题上报] 补发之前没推上去的使用问题 {_in} 条")
     except Exception:  # noqa: BLE001  问题补发失败不拦着正事
         pass
+    # 审核词自动对齐：审核词改得比代码勤，这里静默对一次最新版（失败不拦审核）
+    if not getattr(args, "offline", False):
+        _newrv = maybe_refresh_rubrics()
+        if _newrv:
+            say(f"[审核词] 已自动更新到 {_newrv}")
     key, flow = flows_mod.resolve(args.flow)
     if not key:
         names = "、".join(f"{k}（{f['name']}）" for k, f in flows_mod.list_all())
@@ -4036,7 +4253,15 @@ def cmd_doctor(args):
             line("流程模型", True, f"[{prov}] 国外 " + " · ".join(_ov),
                  "改 scripts/flows.py 的 SUPPLIER_DEFAULT 或单个流程的 models")
             line("国内流程", True, " · ".join(_cn) if _cn else "未接入",
-                 "国内四份审核词同时受签名保护，改完要重签")
+                 "审核词与代码分开签，改审核词只需重发审核词包，不用升代码版本")
+
+        # 审核词集版本：群里推送、报告都靠它溯源，装的是哪一版必须一眼能看到
+        _rb = rubrics_set()
+        _rb_src = "独立审核词包" if _rb["source"] == "package" else "随代码包内置"
+        line("审核词集", bool(_rb["version"]),
+             f"{_rb['version'] or '未知'}（{_rb_src} · {_rb['files']} 个文件"
+             f" · 最低 {_rb['min'] or '未设'}）",
+             "改审核词后跑 python3 review.py rubrics update 即可，代码版本不变")
 
         # 模型 ID 是最容易在换供应商时炸的东西，而且报错长得像 Key 失效。
         # 这里直接问供应商要清单，对不上就当场说清楚是哪个名字不存在。
@@ -4231,6 +4456,8 @@ def main():
     p.add_argument("--recheck", action="store_true",
                    help="复查：核对上次报告的问题是否改完（二卡/完本改稿后必用）")
     p.add_argument("--prev-report", help="上次报告路径（不填就按剧本名+流程自动找最新一份）")
+    p.add_argument("--offline", action="store_true",
+                   help="不联网：跳过审核词自动更新，直接用本机已装的审核词")
     p.add_argument("--config")
     p.add_argument("--workspace")
 
@@ -4291,6 +4518,13 @@ def main():
     p.add_argument("--config")
     p.add_argument("--workspace")
 
+    p = sub.add_parser("rubrics", help="审核词包：查看当前审核词集 / 拉取最新审核词（不动代码版本）")
+    p.add_argument("action", nargs="?", default="status", choices=["status", "update", "check"],
+                   help="status=看当前版本（默认）；update=安装最新；check=只看有没有新版")
+    p.add_argument("--force", action="store_true", help="版本相同也重装")
+    p.add_argument("--config")
+    p.add_argument("--workspace")
+
     args = ap.parse_args()
 
     # 策略守卫：签名不符直接终止；通过则把权威配置同步进工作区
@@ -4298,6 +4532,7 @@ def main():
         guard_cfg = load_config(getattr(args, "config", None),
                                 getattr(args, "workspace", None), create_default=True)
         POLICY["bundle"] = policy_guard.enforce(guard_cfg)
+        apply_rubrics_versions()
     if args.cmd == "init":
         return cmd_init(args)
     if args.cmd == "check":
@@ -4316,6 +4551,8 @@ def main():
         return cmd_policy(args)
     if args.cmd == "update":
         return cmd_update(args)
+    if args.cmd == "rubrics":
+        return cmd_rubrics(args)
     if args.cmd == "audit":
         return cmd_audit(args)
     if args.cmd == "menu":

@@ -1,0 +1,59 @@
+{
+  "format": "script-review-rubrics/1",
+  "version": "2026-11-02",
+  "issued_at": "2026-11-02T10:33:42+08:00",
+  "issuer": "sandy",
+  "files": {
+    "_recheck.md": {
+      "sha256": "cdc362a1c8237bcfe62128bdc31e605575b263dc1ddacb8d629581082e874fcd",
+      "label": "复查执行规则",
+      "bytes": 10113
+    },
+    "_gates.md": {
+      "sha256": "e41b32b94efb8f4229a02a06f08bae330f3302cc286e7f931b726dd17e0f393a",
+      "label": "关卡执行规则",
+      "bytes": 5240
+    },
+    "overseas-topic.md": {
+      "sha256": "7dc4889452fdc14aa3548744a652e45b8a1078808012596296c66bc52cb6bde4",
+      "label": "海外选题审核词",
+      "bytes": 16140
+    },
+    "overseas-card1.md": {
+      "sha256": "30efa09b4d40dedd30d2ed007370d1407a946a356e7fa15451e42c41a603fe7e",
+      "label": "海外一卡审核词",
+      "bytes": 57487
+    },
+    "overseas-card2.md": {
+      "sha256": "563b478f21299d806caa7c3d095bb67a5ff33fc1911c08885a9df2291986c3cb",
+      "label": "海外二卡审核词",
+      "bytes": 60080
+    },
+    "overseas-full.md": {
+      "sha256": "58706934fa885c8e90115f66e14f704d326bda48b9c5b4828fcee30906028aac",
+      "label": "海外完本审核词",
+      "bytes": 84962
+    },
+    "domestic-topic.md": {
+      "sha256": "12e8a826e0d39193f513aae63dd6e13e89cd27c23ca61cec5f05a48ca5c98ff3",
+      "label": "国内选题审核词",
+      "bytes": 42189
+    },
+    "domestic-card1.md": {
+      "sha256": "98ee8197696716ae574f6afe5f19666279232cefb532b5f4a24e8eca29b03857",
+      "label": "国内一卡审核词",
+      "bytes": 64500
+    },
+    "domestic-card2.md": {
+      "sha256": "1f1e8fa16552dfe822ca20af18e66c8047ba1020205a0d94b47f420e7c8e5a60",
+      "label": "国内二卡审核词",
+      "bytes": 60753
+    },
+    "domestic-full.md": {
+      "sha256": "24d8266a60b83392a8aeb7b0393f3e1878c75e27194edaf6a5cf7a5c1b4b7ccf",
+      "label": "国内完本审核词",
+      "bytes": 88171
+    }
+  },
+  "notes": "资料库 11.2 版：八份审核词全部更新（海外选题 2.5 / 海外一卡 / 海外二卡 / 海外完本 / 国内选题 / 国内一卡 / 国内二卡 / 国内完本）"
+}
