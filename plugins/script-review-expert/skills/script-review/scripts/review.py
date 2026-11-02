@@ -20,6 +20,7 @@ import subprocess
 import shutil
 import sys
 import time
+import tempfile
 import html
 import zipfile
 import urllib.request
