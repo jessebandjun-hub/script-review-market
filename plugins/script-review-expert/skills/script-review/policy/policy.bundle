@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.0.8",
-  "issued_at": "2026-11-02T15:29:13+08:00",
+  "version": "2.0.9",
+  "issued_at": "2026-11-02T15:43:38+08:00",
   "issuer": "sandy",
-  "notes": "每次审核都往「使用问题汇总」留一条使用记录——正常的标「正常」（写明流程、得分、是否过线、耗时），异常的标「异常」（写明卡在哪一步：材料读不出正文、材料过大、额度用完、报告没出分）；发布方不用等使用者反馈，就能在表里看到每个人每天的实际情况。新增表字段「结果」",
+  "notes": "使用记录新增「日期」栏（YYYY-MM-DD，纯文本），表里可直接按天筛选、按天分组看「今天谁跑了几次、几次正常几次异常」；「时间」列保留具体时刻，两者互不影响。旧版积压在本机的问题记录补发时自动按时间补上日期，不会出现空日期行",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "533d57313392753b",
-      "token_hash": "6563a34750362b80a8f1ef9c90eaadae261376f1c9b47913556f85657169d8c5"
+      "salt": "6349d0ac5d88752e",
+      "token_hash": "c33008730a2b950c974508cce96136894e32293171b84e8f6eebee7c3c7a86d3"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "8de89d736e21c7d1e9fd47951d05c39bdb39793f8e9babc30dee6e6bd783efa3",
+    "scripts/review.py": "c3aaef6a4be2d813101afd2eec35dd5e3777e6a456c8e0c1f5d128fd43413a50",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,7 +41,7 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "7b971eba14364cddc6f0e6e55863be28e2721936885306f6545195e5fca8859b",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "f9fc8be1bb0668a67bf25bdc58997e340172b288105e795d4374dd84c7ae97ab"
+    "SKILL.md": "bfb8583c27a88edba0fae627b11193346e89c7e4d777ad8ae186b43bcb1f3e02"
   },
   "rubrics": {
     "set_version": "2026-11-02",

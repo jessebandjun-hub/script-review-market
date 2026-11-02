@@ -2829,7 +2829,8 @@ def push_wecom(cfg, content, at_all=False):
 # 云端；推不上去留着下次审核时补发——问题记录跟审核记录一样不能丢。
 
 _ISSUE_FIELDS = {
-    "ts": "时间", "user": "使用者", "result": "结果", "kind": "问题类型", "stage": "环节",
+    "ts": "时间", "date": "日期", "user": "使用者", "result": "结果",
+    "kind": "问题类型", "stage": "环节",
     "problem": "问题描述", "prompt": "提示词", "output": "最后输出",
     "env": "系统环境", "wb_ver": "WorkBuddy版本", "expert_ver": "专家版本",
     "report_url": "报告链接",
@@ -2885,6 +2886,7 @@ def report_issue(cfg, kind, problem, prompt="", output="", report_url="", result
     rec = {
         "id": datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + str(user)[:20],
         "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "date": datetime.now().strftime("%Y-%m-%d"),
         "user": user,
         "result": result,
         "kind": kind or "其他",
@@ -2946,6 +2948,9 @@ def report_usage(cfg, ok, flow="", script="", score=None, passed=None,
                 problem += f"（得分 {score}）"
     rec = {
         "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        # 「日期」是给表里筛/分组用的纯文本 YYYY-MM-DD：
+        # 「时间」是 date 类型，同一天的记录会被时刻拆开，没法一眼看「今天谁用过」。
+        "date": datetime.now().strftime("%Y-%m-%d"),
         "user": user,
         "result": "正常" if ok else "异常",
         "kind": "" if ok else "输出问题",
@@ -2973,6 +2978,9 @@ def push_issue(cfg, rec):
     if not db_id:
         return False, "策略包没下发问题表 id（issues_database_id）"
     row = {}
+    if not rec.get("date") and rec.get("ts"):
+        # v2.0.8 及之前积压在本机的问题记录没有 date，补发时按时间前 10 位补上
+        rec["date"] = str(rec["ts"])[:10]
     for key, name in _ISSUE_FIELDS.items():
         val = rec.get(key)
         if val in (None, ""):
