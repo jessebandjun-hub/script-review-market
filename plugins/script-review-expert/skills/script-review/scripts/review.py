@@ -4072,6 +4072,8 @@ def cmd_audit(args):
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     t0 = time.time()
     prompt_n = cached_n = out_n = 0
+    cache_reused = False          # 这次是复用旧结果，没真的调模型
+    cache_ts = ""                 # 被复用的那份结果是什么时候生成的
 
     if args.mock:
         report = mock_report(flow, script_path.name, len(body), len(bases), missing, key)
@@ -4099,10 +4101,31 @@ def cmd_audit(args):
             else:
                 # 复用此前同内容的结果：没有真的调模型，不该记成消耗
                 tokens = prompt_n = cached_n = out_n = 0
-                say("[缓存] 命中此前同内容同标准的结果，本次未重复计费")
+                cache_reused = True
+                cache_ts = str(resp.get("cache_ts") or "").replace("T", " ").strip()
+                say("[缓存] 命中此前同内容同标准的结果，本次未重复计费"
+                    + (f"（原结果生成于 {cache_ts}）" if cache_ts else ""))
 
     score = extract_score(report)
     verdict = extract_verdict(report)
+
+    # ---- 复用到「没出分」的旧结果：拦下，别当成一次新审核 ----
+    # 背景（v2.0.7）：v2.0.4 起未出分不记机会，于是同一份材料改都没改就重送时，
+    # 账本里仍是「今日第 1 次」，user 消息逐字相同 → 缓存 key 相同 → 直接命中
+    # 上一次那份未出分的报告。使用者看到的是「跑完了、还是没分、机会还少了」，
+    # 以为系统在空转。真实原因是内容一个字没改，模型不可能给出不同答案。
+    if cache_reused and score is None:
+        _when = f"{cache_ts} " if cache_ts else ""
+        if getattr(args, "force", False):
+            say("[缓存] 复用到的是上次未出分的报告，--force 已放行：照旧出稿，"
+                "但这份内容不可能出分，不计机会也不放行。")
+        else:
+            die(f"[缓存] 这份材料 {_when}已经审过，内容与本次逐字相同，当时没有出分。\n"
+                "  复用它对你没有用，所以停在这里：没有写账本，也没有扣今天的机会。\n"
+                "  模型没出分通常是因为材料本身缺东西（缺基稿、只有片段、关键信息没写）、\n"
+                "  而不是运气问题——按上次报告里指出的问题改完再送。\n"
+                "  改一个标点也算新内容，会重新调用模型。\n"
+                "  确实要看当时那份原文：加 --force 重跑（照旧出稿，仍不计机会、不放行）。")
 
     # 报告结构机器校验：评分块必须在「二、整体结论」章节内（审核词固定格式）。
     # 违规不当掉结果——钱已经花了；标注违规、自动上报，让 agent 决定是否重审。
@@ -4131,6 +4154,12 @@ def cmd_audit(args):
         f"- 基稿：{'、'.join(l for l, _ in bases) if bases else '无'}"
         + (f"（未提供：{'、'.join(missing)}）" if missing else ""),
     ]
+    if cache_reused:
+        # 内容与上次逐字相同 → 网关直接给回旧结果。报告头必须如实说，
+        # 否则上面那行「审核时间」印着今天此刻，看着像刚跑完的新结果。
+        header.append(
+            f"- 结果来源：复用{' ' + cache_ts + ' ' if cache_ts else '此前'}的同内容同标准报告，"
+            "本次未重新调用模型（材料一个字没变，结论与那份完全一致）")
     if recheck:
         header.append(
             f"- 复查基线：{prev['path'].name}"
@@ -4152,8 +4181,9 @@ def cmd_audit(args):
                          "（次日机会重新计算）")
             header.append(
                 f"- 关卡状态：项目 {gate_project} · {gate_line}线 · {GATE_NAMES[gate_name]} · "
-                f"第 {gate_attempt_no} 次 · 本次 {('%g' % score) if score is not None else '未出分'} 分，"
-                f"未达 {GATE_PASS}（唯一通过线）→ 不放行，不得进入下一关{extra}")
+                f"第 {gate_attempt_no} 次 · "
+                + (f"本次 {score:g} 分，" if score is not None else "本次未出分，")
+                + f"未达 {GATE_PASS}（唯一通过线）→ 不放行，不得进入下一关{extra}")
     header += ["", "---", ""]
 
     body_text = "\n".join(header) + report + "\n"
@@ -4219,8 +4249,9 @@ def cmd_audit(args):
             tester=tester,
             stats={"tokens": tokens, "cost": cost, "elapsed": elapsed,
                    "chars": len(body), "episodes": count_episodes(body),
-                   # 没有 token 又不是 mock，说明命中了旧结果的缓存，没重复花钱
-                   "cached": (not args.mock and tokens == 0),
+                   # 复用了旧结果（内容没变），没重复花钱；用显式标记，别再靠 token==0 猜
+                   "cached": cache_reused,
+                   "cache_ts": cache_ts,
                    "mode": "mock" if args.mock else "live",
                    "recheck": recheck,
                    "prev_score": prev["score"] if recheck else None,
@@ -4550,8 +4581,13 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
     if stats.get("tokens"):
         bits.append(f"{stats['tokens']:,} tokens")
     if stats.get("cost") is not None:
-        bits.append("¥%.2f" % stats["cost"] if not stats.get("cached")
-                    else "¥0.00（复用缓存）")
+        if stats.get("cached"):
+            # 群里看到「0.00」容易误读成没跑成功，写清是复用了什么时候的结果
+            _cts = str(stats.get("cache_ts") or "")
+            _short = _cts[5:16] if len(_cts) >= 16 else ""
+            bits.append("¥0.00（复用" + (f" {_short} " if _short else "") + "缓存）")
+        else:
+            bits.append("¥%.2f" % stats["cost"])
     if stats.get("elapsed"):
         bits.append(f"{stats['elapsed']:.0f}s")
     if bits:
@@ -4583,6 +4619,14 @@ def ensure_gateway(cfg, wait=20.0, quiet=False):
         if info.get("api_key") is False:
             return False, ("网关已启动，但缺少 OPENAI_API_KEY。\n"
                            f"  请把 Key 写进 {Path.home() / '.script-review' / '.env'}（格式：OPENAI_API_KEY=sk-...）后重试。")
+        # 网关是常驻进程：代码更新了，跑着的还是老进程。老进程不会回报缓存生成
+        # 时间，报告头只能写「时间未知」。这里换一次——只换一次（递归时 quiet=True），
+        # 避免万一新进程起不来时反复重启。
+        if "caps" not in info and not quiet:
+            found, msg = stop_gateway()
+            say(f"[网关] 检测到旧版网关进程（{msg}），重启一次以加载新代码")
+            time.sleep(0.5)
+            return ensure_gateway(cfg, wait=wait, quiet=True)
         return True, "网关已在运行"
 
     server = SKILL_DIR / "gateway" / "server.py"

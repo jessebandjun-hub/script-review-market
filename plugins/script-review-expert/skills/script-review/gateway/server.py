@@ -318,15 +318,21 @@ def cache_prefix_key(payload):
 
 
 def cache_get(key):
+    """返回 (结果, 是否命中, 该结果的写入时间)。
+
+    第三个返回值是 v2.0.7 加的：命中缓存时上层要如实告诉使用者「这份报告是几点的
+    结果」，而不是把当前时间写进报告头——以前复用了上午的结果，报告上却印着下午
+    的时间，看起来像刚跑过。
+    """
     with _cache_lock, sqlite3.connect(CACHE_DB) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS cache(k TEXT PRIMARY KEY, v TEXT, ts TEXT)")
-        row = conn.execute("SELECT v FROM cache WHERE k=?", (key,)).fetchone()
+        row = conn.execute("SELECT v, ts FROM cache WHERE k=?", (key,)).fetchone()
     if row:
         try:
-            return json.loads(row[0]), True
+            return json.loads(row[0]), True, str(row[1] or "")
         except json.JSONDecodeError:
-            return None, False
-    return None, False
+            return None, False, ""
+    return None, False, ""
 
 
 def cache_put(key, value):
@@ -552,6 +558,10 @@ class Handler(BaseHTTPRequestHandler):
                 "proxy_source": SETTINGS.get("_proxy_src") or "直连",
                 "model": SETTINGS["model"],
                 "cache": CACHE_DB.exists(),
+                # 能力标记：上层据此判断「跑着的这个网关进程是不是旧代码」。
+                # 网关改完代码不会自动重启，使用者只跑 run 时进程还是老的，
+                # 拿不到 cache_ts 就只能写「时间未知」，所以这里显式报能力。
+                "caps": ["cache_ts"],
                 "guard": current_guard_limits(),
                 "usage": usage_snapshot(),
             })
@@ -588,11 +598,12 @@ class Handler(BaseHTTPRequestHandler):
 
         key = cache_key(payload)
         rid = payload.get("request_id")
-        cached, hit = cache_get(key)
+        cached, hit, cache_ts = cache_get(key)
         if hit:
             origin = (cached or {}).get("origin_request_id")
             audit({"event": "cache.hit", "request_id": rid, "key": key[:12], "origin": origin})
             return self._json(200, {"request_id": rid, "cached": True, "cache_origin": origin,
+                                    "cache_ts": cache_ts,
                                     "text": cached.get("text"), "issues": cached.get("issues"),
                                     "usage": cached.get("usage", {})})
 
@@ -608,13 +619,13 @@ class Handler(BaseHTTPRequestHandler):
         if not leader:
             audit({"event": "cache.inflight_wait", "request_id": rid, "key": key[:12]})
             other.wait(timeout=float(SETTINGS.get("timeout", 300)) + 60)
-            cached, hit = cache_get(key)
+            cached, hit, cache_ts = cache_get(key)
             if hit:
                 origin = (cached or {}).get("origin_request_id")
                 audit({"event": "cache.hit", "request_id": rid, "key": key[:12],
                        "origin": origin, "after_wait": True})
                 return self._json(200, {"request_id": rid, "cached": True,
-                                        "cache_origin": origin,
+                                        "cache_origin": origin, "cache_ts": cache_ts,
                                         "text": cached.get("text"),
                                         "issues": cached.get("issues"),
                                         "usage": cached.get("usage", {})})

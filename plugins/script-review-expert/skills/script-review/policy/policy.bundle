@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.0.6",
-  "issued_at": "2026-11-02T14:53:50+08:00",
+  "version": "2.0.7",
+  "issued_at": "2026-11-02T15:05:31+08:00",
   "issuer": "sandy",
-  "notes": "按人发额度——加额码升级为 SR2，可指定 daily（每天多送几个新剧本）/ gate（每关每天多几次机会）/ total（总额度），都按人签发、到期自动作废；码里带序号，同一张码兑不了第二次；quota show 显示总额度、每日剧本、关卡机会三行与追加明细；新增 quota codes（签发台账）与 quota revoke（撤销追加，需管理口令）；旧 SR1 码继续可用",
+  "notes": "缓存命中不再冒充新审核——报告头新增「结果来源」一行，写明复用了几点几分那份同内容同标准的结果、本次未调用模型；命中到「未出分」的旧结果时当场拦下（不写账本、不扣当天机会），提示改完材料再送，--force 可看原文；网关 healthz 增加能力标记，检测到旧版网关进程会自动重启一次以加载新代码",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "c3f78c828e64d0d7",
-      "token_hash": "bd8af20cd6640b6da9f844e4ce64e270f8b39656602640598ea7102b922e3949"
+      "salt": "84b4b0cc236ceceb",
+      "token_hash": "955329f2b8ed765a75c31269a7acd74d113031bd8b5c414ce32436b68549ef6c"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,16 +32,16 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "4021fa0b5eda45b9c1dc5f6f13265e16b851c20d289de616a480b3598e495ead",
+    "scripts/review.py": "d9e03846960c1405e05a644bd566310f745c398183e0cddfa86147600cc8967b",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "d177fb30d4dab7df91ba98b091764925255ecfab48dada7db96a6db06a8c28e4",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
-    "gateway/server.py": "c305638125cdd3fd14ae7f592c59a5b1d9e93f25d754a72e758901cd3f9b280c",
+    "gateway/server.py": "7b971eba14364cddc6f0e6e55863be28e2721936885306f6545195e5fca8859b",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "fdf4cdc7d0d1ea9fdb82e01081ddc22aaf76bea0937c4f5f34b704ce4bd68e97"
+    "SKILL.md": "86d214c0425924310062583d9be084c16f71bc591ae5d1186fa1fe1367954828"
   },
   "rubrics": {
     "set_version": "2026-11-02",
