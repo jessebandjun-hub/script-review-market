@@ -197,8 +197,66 @@ def known_models():
     return out
 
 
+# ── 叫法归一：用户嘴里的名字千变万化，这里统一折成 key ──────────────────
+# 「国外 = 海外 = 境外 = 出海」，「三卡 = 全本 = 完本 = 全文」，「审核/审核词/
+# 标准/报告」这类尾巴一律剥掉。所以「海外一卡」「国外一卡审核」「境外二卡」
+# 「海外完本审核」都落到同一个流程，不必每多一种说法就回来补一次别名表。
+_REGION_WORDS = (
+    ("国内", "国内"), ("内销", "国内"), ("domestic", "国内"),
+    ("国外", "国外"), ("海外", "国外"), ("境外", "国外"), ("出海", "国外"),
+    ("overseas", "国外"), ("foreign", "国外"),
+)
+_STAGE_WORDS = (
+    ("选题", "t"), ("立项", "t"), ("topic", "t"),
+    ("一卡", "1"), ("card1", "1"),
+    ("二卡", "2"), ("card2", "2"),
+    ("三卡", "3"), ("全本", "3"), ("完本", "3"), ("全文", "3"),
+    ("card3", "3"), ("full", "3"),
+)
+_NOISE_TAIL = ("审核词", "审核报告", "审核标准", "审核", "标准", "报告",
+               "流程", "环节", "的")
+_CANON = {
+    ("国外", "t"): "topic", ("国外", "1"): "card1",
+    ("国外", "2"): "card2", ("国外", "3"): "full",
+    ("国内", "t"): "topic_cn", ("国内", "1"): "card1_cn",
+    ("国内", "2"): "card2_cn", ("国内", "3"): "full_cn",
+}
+
+
+def canonical(text):
+    """把口语叫法折成流程 key（如「海外一卡」→ card1）；折不出来返回 None。"""
+    s = str(text or "").strip().lower()
+    if not s:
+        return None
+    for ch in " \t\r\n-_·、,，.。:：/\\|()（）「」《》【】'\"“”":
+        s = s.replace(ch, "")
+    changed = True
+    while changed:
+        changed = False
+        for w in _NOISE_TAIL:
+            if len(s) > len(w) and s.endswith(w):
+                s = s[: -len(w)]
+                changed = True
+    region = ""
+    for w, r in _REGION_WORDS:
+        if w in s:
+            region = r
+            s = s.replace(w, "")
+            break
+    stage = ""
+    for w, t in _STAGE_WORDS:
+        if w in s:
+            stage = t
+            s = s.replace(w, "")
+            break
+    if not stage:
+        return None
+    # 只说「一卡」「完本」不点区域时按国外算，跟历史口径一致
+    return _CANON.get((region or "国外", stage))
+
+
 def resolve(name):
-    """按 id、中文别名或菜单编号（1-8）找流程，返回 (key, flow) 或 (None, None)。"""
+    """按 id、中文别名、口语叫法或菜单编号（1-8）找流程，返回 (key, flow)。"""
     if not name:
         return None, None
     key = str(name).strip().lower()
@@ -218,6 +276,10 @@ def resolve(name):
     for k, f in FLOWS.items():
         if key in (str(f.get("name", "")).lower(), str(f.get("db_label", "")).lower()):
             return k, f
+    # 最后一层：口语归一（海外一卡 / 境外二卡 / 海外完本审核 / overseas card1）
+    ck = canonical(key)
+    if ck:
+        return ck, FLOWS[ck]
     return None, None
 
 
@@ -245,7 +307,8 @@ def by_name(name):
     for f in FLOWS.values():
         if text in f.get("alias", []):
             return f
-    return None
+    ck = canonical(text)
+    return FLOWS[ck] if ck else None
 
 
 def is_domestic(flow):

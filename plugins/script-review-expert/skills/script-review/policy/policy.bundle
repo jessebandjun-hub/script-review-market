@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.0.0",
-  "issued_at": "2026-11-02T10:38:44+08:00",
+  "version": "2.0.1",
+  "issued_at": "2026-11-02T10:44:10+08:00",
   "issuer": "sandy",
-  "notes": "代码包与审核词包分离签名——改审核词不再升代码版本；审核词由 rubrics/manifest.json 独立签名，可单独更新；新增 rubrics update 通道与审核前自动对齐",
+  "notes": "流程名口语归一——海外/境外/出海一律等同国外，三卡/全本/完本同一个流程，末尾「审核/标准/报告」自动剥掉；输入怎么叫都认，输出仍用八个固定名",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "f34ae71cef07722d",
-      "token_hash": "d6492246019f26f649f5b375b3cc9181fc657683fd89c6486905f4a1be4291f4"
+      "salt": "276ee3c4e51632f3",
+      "token_hash": "c3735eddc52ebcd8d2a33e340effdf6cacc7a9805c5e5aa2fd2df57a3d11034c"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -37,11 +37,11 @@
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
-    "scripts/flows.py": "3bf88311cdc01dd890627061f7110798a1f2441f2ad1b45188848fe3c0b88921",
+    "scripts/flows.py": "d177fb30d4dab7df91ba98b091764925255ecfab48dada7db96a6db06a8c28e4",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "c305638125cdd3fd14ae7f592c59a5b1d9e93f25d754a72e758901cd3f9b280c",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "c48d8f716e4237f42ec09420fabde3332e63da0c6e655c9870c0510fd93c83e0"
+    "SKILL.md": "3db14d3952c118768fc04d3903978d32e531445c82abafa6559a89e371a2d52a"
   },
   "rubrics": {
     "set_version": "2026-11-02",
