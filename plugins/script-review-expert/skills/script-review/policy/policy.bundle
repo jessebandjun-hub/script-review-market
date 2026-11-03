@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.11",
-  "issued_at": "2026-11-03T16:27:53+08:00",
+  "version": "2.1.12",
+  "issued_at": "2026-11-03T19:04:04+08:00",
   "issuer": "sandy",
-  "notes": "新增「重发报告」命令：有人说群里没收到、资料库里少一条、报告链接打不开时，不必重跑审核（不花钱、不吃关卡机会），用本地那条记录把缺的环节补上。可以只补群消息、只补审核记录、只补报告文件，也可以一起补；默认先查资料库里有没有，同一条不会写两遍，只有确认真的缺了才强制再写。可以先预演看要发什么再真发。每次重发都留痕，事后能查这条补过没有。审核标准、报告格式、额度规则均不变。",
+  "notes": "演练（--mock）不再推企业微信、也不再 @ 人，只在本地把消息预览打印一遍。以前每次链路自检都会往群里发一条「0 分 · 演练」并 @ 全员，别人会当成有人审核没过；新机器上岗前按流程跑的那次自检尤其如此。要验证 webhook 通路可以显式加 --push-mock，但那条消息永不 @ 人，标题带「演练 · 非真实成绩」，得分行不写数字。审核标准、报告格式、额度规则均不变。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "e9af6d93e919be20",
-      "token_hash": "7ff8c492ce9e9da19109be889699f9a9a2dc2a1819c272540de5961c9e21f91e"
+      "salt": "1bd30dd481b418c6",
+      "token_hash": "70e9fa95a80a040cd9cbfecebc9c758a7979425ce0e503f2d5beb74ff21c4e5c"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "d796cf098ab4bfd743d93b1a8fb449c80f7ede4bbb760d63926e92867df8f000",
+    "scripts/review.py": "3a42d026568ccdead801e498160379c43384d4ead39fa58b417423161f6071a2",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,7 +41,7 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "bcb9e00d496d060d1e029ecbb494c9d8b5beebd878b63fd12dcd7bb782bb30e4",
     "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
-    "SKILL.md": "eee17d89133d697c7a6d14c5f0c0527cb7e3b177756b62a9b1b6cef0ed2095cc"
+    "SKILL.md": "e61f06fab9e963fe5a1b2cae80752546afd50d29ca7d48d68e0625f479aa353c"
   },
   "rubrics": {
     "set_version": "2026-11-02",

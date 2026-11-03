@@ -5922,7 +5922,7 @@ def cmd_audit(args):
         # 群里只发正式成绩。结构不合格的报告推出去，别人看到「78 分 · 通过」会
         # 当成这一关过了，实际账本里什么都没有——宁可群里少一条，也不能发错一条。
         say("[企业微信] 报告结构不合格，本次不推送（群里只发正式成绩）")
-    elif not args.no_push:
+    else:
         summary = wecom_summary(
             flow, script_path.name, score, verdict, report_path, missing,
             tester=tester,
@@ -5936,14 +5936,25 @@ def cmd_audit(args):
                    "prev_score": prev["score"] if recheck else None,
                    "recheck_count": (ver or {}).get("count") if recheck else None},
             key=key)
-        ok, msg = push_wecom(cfg, summary,
-                             at_all=(score is None
-                                     or score < flows_mod.pass_score(flow)))
-        say(f"[企业微信] {'已推送到群' if ok else '未推送：' + msg}")
-        if ok:
-            for ln in summary.splitlines()[1:5]:
+        # 演练（--mock）默认不进群：群里只发正式成绩。--mock 是给 agent 做链路
+        # 自检用的（SKILL.md 要求新机跑一次），它固定产出 0 分，而 0 分必然触发
+        # 「未达标 @全员」——每来一台新机器就惊动全组一次，群里还多一条 0 分假成绩。
+        # 要看渲染，本地预览就够；真要验 webhook 通路，显式加 --push-mock，
+        # 且不管什么情况都不 @ 人。
+        if args.mock and not getattr(args, "push_mock", False):
+            say("[企业微信] 演练模式，本次不推送（群里只发正式成绩；要验 webhook 加 --push-mock）")
+            say("[企业微信] 演练消息预览（未发送）：")
+            for ln in summary.splitlines()[1:]:
                 say(f"  {ln}")
-        pushed = ok
+        elif not args.no_push:
+            ok, msg = push_wecom(cfg, summary,
+                                 at_all=wecom_should_at_all(
+                                     score, flows_mod.pass_score(flow), args.mock))
+            say(f"[企业微信] {'已推送到群' if ok else '未推送：' + msg}")
+            if ok:
+                for ln in summary.splitlines()[1:5]:
+                    say(f"  {ln}")
+            pushed = ok
 
     save_run(cfg, {
         "content_hash": hashlib.sha256(body.encode("utf-8")).hexdigest(),
@@ -6302,6 +6313,19 @@ def write_report_html(report_path, title=""):
         return None
 
 
+def wecom_should_at_all(score, line, mock=False):
+    """该不该在群里 @ 全员。
+
+    规则：没出分、或没过线就 @——这是给发布方看的「这条没过」的信号。
+    但演练（--mock）永远不 @：它固定产出 0 分，必然落进「未过线」，于是每次
+    链路自检都会 @ 全组一次，而那条消息里的 0 分还是假的。单独抽出来是为了
+    能直接断言这个判断，别让它再被顺手改回去。
+    """
+    if mock:
+        return False
+    return score is None or score < line
+
+
 def wecom_summary(flow, filename, score, verdict, report_path, missing,
                   tester="", stats=None, key=""):
     """企业微信推送正文（markdown）。
@@ -6316,6 +6340,9 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
     line = flows_mod.pass_score(flow)
     no = flow_no(key)
     head = f"## 剧本审核 · {flow['name']}"
+    if stats.get("mode") == "mock":
+        # 演练消息（只有 --push-mock 才会真发）一眼能认出不是成绩
+        head += "（演练 · 非真实成绩）"
     rows = [
         head,
         f"**测试人**：{tester or current_user()}",
@@ -6325,7 +6352,10 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
         f"**审核词**：{flow.get('rubric', '?')} v{flow.get('rubric_ver', '?')}",
     ]
     # 得分单独一行，颜色随是否达标变：达标绿、未达标橙红，群里扫一眼就知道
-    if score is None:
+    if stats.get("mode") == "mock":
+        # 演练固定写 0 分，直接显示 0 会被当成「有人审挂了」
+        rows.append("**得分**：<font color=\"comment\">演练</font>（模拟模式，未实际审核）")
+    elif score is None:
         rows.append(f"**得分**：<font color=\"comment\">未评分</font>（报告未给出数字总分）")
     else:
         color = "info" if score >= line else "warning"
@@ -6369,8 +6399,6 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
 
     if missing:
         rows.append(f"> 未提供 {'、'.join(missing)}，相关核对项按「无法核实」处理")
-    if stats.get("mode") == "mock":
-        rows.append("> 模拟模式（--mock）：未实际审核，分数非真实结论")
     if report_path:
         rows.append(f"> 报告：{report_path.name}（本机同名 .html 双击即看）")
     else:
@@ -7297,6 +7325,8 @@ def main():
     p.add_argument("--mock", action="store_true", help="模拟模式，不调网关")
     p.add_argument("--dry-run", action="store_true", help="只组装提示词并显示规模，不调用")
     p.add_argument("--no-push", action="store_true", help="不推企业微信")
+    p.add_argument("--push-mock", action="store_true",
+                   help="演练时也推企业微信（只为验证 webhook 通路，永不 @ 人）")
     p.add_argument("--tester", help="测试人姓名，写进推送与记录（默认取系统用户名）")
     p.add_argument("--no-records", action="store_true", help="不写资料库（记录只留本地）")
     p.add_argument("--no-report-upload", action="store_true", help="资料库只写表，不上传报告文件")
