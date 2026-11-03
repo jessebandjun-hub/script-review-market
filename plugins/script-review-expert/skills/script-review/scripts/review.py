@@ -1142,6 +1142,15 @@ def push_pending(cfg, ids=None, want_report=True):
     # 组件缺失 / 要换票这类问题是全局的，逐条报同一句话没有意义，先统一拦一次
     ready, why, fix = space_preflight(cfg)
     if not ready:
+        # 这条路径以前什么都不留：票没换/组件缺失时审核记录无声消失，
+        # 问题表里也查不到任何痕迹。补一条只落盘的问题记录，token 就位后
+        # 随 flush_issues 自动上报，发布方能在表里看到「谁的哪条没上去、为什么」。
+        try:
+            report_issue(cfg, "推送失败",
+                         f"审核记录没上报：{why}" + (f"（{fix}）" if fix else ""),
+                         output="\n".join(_SESSION_LOG[-15:]))
+        except Exception:  # noqa: BLE001
+            pass
         return 0, len(todo), [f"❌ {len(todo)} 条记录没上报：{why}"
                               + (f"（{fix}）" if fix else "")]
     ok = bad = 0
@@ -3637,7 +3646,9 @@ def report_usage(cfg, ok, flow="", script="", score=None, passed=None,
     这里记「这一次到底成没成」（一次审核一条）。发布方看这张表就知道谁在
     哪天跑了哪个流程、出了几分、卡在哪一步，不必再让人复现一遍。
 
-    不落盘：使用记录丢一条不影响排查，flush_issues 也不必为它补发。
+    落盘：推不上去就留文件，flush_issues 下次补发。以前推不上直接丢，
+    「群里推了、问题表正常流水却永远缺一条」查无可查——正是这条静默丢弃
+    让使用人的审核看起来「没发生过」。
     """
     if _REPORTS_MUTED:
         return False
@@ -3679,10 +3690,19 @@ def report_usage(cfg, ok, flow="", script="", score=None, passed=None,
         "report_url": str(report or ""),
         "synced": False,
     }
+    # 与 report_issue 同款：先落盘再推，推不上留文件等 flush_issues 补发。
+    # id 必须在这里就给：push_issue 成功后会就地把 synced=True 写回这个文件。
+    rec["id"] = (datetime.now().strftime("%Y%m%d-%H%M%S")
+                 + "-u-" + str(rec.get("user") or "")[:20])
+    try:
+        (issues_dir(cfg) / f"{rec['id']}.json").write_text(
+            json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        return False
     try:
         push_issue(cfg, rec)
         return True
-    except Exception:  # noqa: BLE001  使用记录推不上去不重试，不打扰审核
+    except Exception:  # noqa: BLE001  不重试、不中断审核，文件留着下次补发
         return False
 
 

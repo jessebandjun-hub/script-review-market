@@ -9,7 +9,7 @@
       "name": "script-review-expert",
       "source": "./plugins/script-review-expert",
       "description": "按内部审核词逐条审短剧剧本，海外与国内两套标准、共八个流程（选题、一卡、二卡、全本 ×2）。",
-      "version": "2.1.8",
+      "version": "2.1.9",
       "category": "content-creative"
     }
   ]
