@@ -20,10 +20,21 @@ models 字段 = 流程级覆盖，键为供应商名。**八个流程默认都�
 # ── 供应商默认模型（2026-10-31 起全部流程统一走 gpt-6.1-terra）─────────────
 # 改模型只改这一行，八个流程同时生效；某个流程要特殊对待，就在该流程里写
 # "models": {"tuantuan": "gpt-6.1-sol"} 覆盖。
-# 团团AI 实测可用清单（2026-10-31）：gpt-6-astra / gpt-6-sol / gpt-6.1-sol /
-# gpt-6.1-terra / gpt-5.6-sol / gpt-5.6-terra；gpt-6-luna 在该 key 分组下 404。
+#
+# 两家都实测过（2026-11-03）：
+#   团团AI 中转：gpt-6-astra / gpt-6-sol / gpt-6.1-sol / gpt-6.1-terra /
+#               gpt-5.6-sol / gpt-5.6-terra 可用；gpt-6-luna 在该 key 分组下 404。
+#   OpenAI 官方：gpt-6.1-terra / gpt-6-luna / gpt-6-astra 均返回 200。
+#
+# openai 这一行不能省。没有它，切到官方后 model_for() 会掉回各流程自带的
+# "model"（gpt-6-luna / gpt-6-astra），那是 1.x 时代留下的型号 —— 官方认，
+# 但跟中转跑的不是同一个模型，同一份稿子的分数会整体偏移，历史报告就不能比了。
+# 两家都指到同一个 terra，换供应商只换钱包不换尺子。
 # terra 冷启动约 38s，预热后单轮约 7s；整篇审核（1–4 分钟）影响可忽略。
-SUPPLIER_DEFAULT = {"tuantuan": "gpt-6.1-terra"}
+SUPPLIER_DEFAULT = {
+    "tuantuan": "gpt-6.1-terra",
+    "openai": "gpt-6.1-terra",
+}
 
 
 FLOWS = {

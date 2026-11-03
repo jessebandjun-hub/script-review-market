@@ -571,7 +571,9 @@ cd "<技能目录>" && python3 build/migrate.py export
 | 场景 | 实际引擎 |
 | --- | --- |
 | 中转（`SR_PROVIDER=tuantuan`，当前） | `gpt-6.1-terra` × 八个流程 |
-| 官方（`SR_PROVIDER=openai`） | 各流程 `model` 字段：选题/一卡/二卡 `gpt-6-luna`，全本 `gpt-6-astra` |
+| 官方（`SR_PROVIDER=openai`） | 同样是 `gpt-6.1-terra` × 八个流程 |
+
+两家刻意指到同一个型号：换供应商只换钱包，不换尺子。早先官方那侧没有映射，会掉回各流程自带的 `gpt-6-luna` / `gpt-6-astra`——那是 1.x 留下的型号，官方认，但跟中转跑的不是同一个模型，同一份稿子的分数会整体偏移，历史报告就不能比了。`SUPPLIER_DEFAULT` 里两家各一行，就是为了堵这个口子。
 
 使用者要求「这次换个模型」→ **不办**，按上面的口径回绝。`--model` 只留给发布方复现问题，别在对话里提这个参数。
 
@@ -594,9 +596,40 @@ cd "<技能目录>" && python3 build/migrate.py export
 | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | 需要（自动检测系统代理） |
 | `tuantuan` | `https://hk1.heliumlabz.com/v1` | `TUANTUAN_API_KEY` | 强制直连，不用代理 |
 
-代理跟着供应商自动切：每家可以单独写 `proxy`（中转那家内置了 `direct`），没写的沿用全局。所以换供应商时**不需要手动改代理** —— 唯一要确认的是网络真能通，跑一次 `doctor` 看「切官方可行」即可。
+代理跟着供应商自动切：每家可以单独写 `proxy`（中转那家内置了 `direct`），没写的沿用全局。换供应商时**不需要手动改代理**，网关启动会实测挑一个真能到接入点的。
 
-用户说「换团团 / 用中转站 / 我买了个 API 中转」时，只改 `~/.script-review/.env` 一处：
+### 切之前先预检，别改完再试
+
+改 `.env` 是改配置，一旦密钥错、代理没开、型号不认，要等第一条审核跑到一半才报错，几分钟白等。所以先跑：
+
+```bash
+python3 $CLI provider --provider openai --probe
+```
+
+它只看不动：列出接入点、密钥有没有、会走哪个代理、八个流程会用哪个型号，然后各发一个最小请求实测。全绿再动手：
+
+```
+[openai] OpenAI 官方
+  接入点  https://api.openai.com/v1
+  密钥    OPENAI_API_KEY 已配置（164 位）
+  代理    http://127.0.0.1:10808　来源: Windows 系统代理（实测可达）
+  模型    gpt-6.1-terra
+  探测    ✅ gpt-6.1-terra  OK 2.5s · gpt-6.1-terra
+```
+
+三种常用形态：
+
+| 命令 | 用途 |
+| --- | --- |
+| `provider` | 只看当前走哪家、型号是什么 |
+| `provider --all` | 两家都列一遍，对比密钥与代理 |
+| `provider --provider openai --probe` | 不动配置，实测官方通道能不能用 |
+
+探测报错怎么读：`HTTP 5xx · 对方服务故障` 是那边挂了，跟本地无关，等一会儿再试；`连不上` 是代理或网络；`HTTP 401` 是密钥不对；超时先加 `--timeout 60`（terra 冷启动约 38 秒，给短了会误判）。
+
+### 确认可用后再切
+
+只改 `~/.script-review/.env` 一处：
 
 ```
 SR_PROVIDER=tuantuan

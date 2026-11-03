@@ -6200,6 +6200,143 @@ def gateway_endpoint(cfg):
     return p.hostname or "127.0.0.1", p.port or 8081
 
 
+def provider_models(prov):
+    """该供应商下八个流程实际会用的模型，去重保序。"""
+    out = []
+    for _k, f in flows_mod.list_all():
+        m = flows_mod.model_for(f, prov)
+        if m and m not in out:
+            out.append(m)
+    return out
+
+
+def probe_model(spec, proxy, model, timeout=45):
+    """给某个模型发一个最小请求，返回 (是否可用, 说明)。
+
+    不走网关、不记账、不落报告 —— 只回答「接入点通不通、这个 key 认不认、
+    这个型号认不认」。切供应商之前用它，比改完配置再等一次三分钟的审核划算。
+    """
+    base = str(spec.get("base_url") or "").rstrip("/")
+    key_env = spec.get("key_env") or "OPENAI_API_KEY"
+    key = os.environ.get(key_env, "") or os.environ.get("OPENAI_API_KEY", "")
+    if not base:
+        return False, "未配置接入点"
+    if not key:
+        return False, f"{key_env} 未配置"
+
+    def once(field):
+        body = {"model": model,
+                "messages": [{"role": "user", "content": "ping"}],
+                field: 8}
+        req = urllib.request.Request(
+            f"{base}/chat/completions", data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {key}"})
+        chosen = "" if netutil.is_loopback(base) else netutil.normalize(proxy)
+        t0 = time.time()
+        try:
+            with netutil.make_opener(chosen).open(req, timeout=timeout) as r:
+                d = json.load(r)
+            return True, f"OK {time.time() - t0:.1f}s · {d.get('model') or model}"
+        except urllib.error.HTTPError as e:
+            detail = e.read()[:400].decode("utf-8", "replace")
+            low = detail.lower()
+            # 官方新推理模型不认 max_tokens，只认 max_completion_tokens；反过来
+            # 有些中转只认老名字。两边都试一次，别让参数名把「能用」判成「不能用」。
+            if e.code == 400 and field == "max_completion_tokens" and "max_tokens" in low:
+                return once("max_tokens")
+            if e.code >= 500 and "<html" in low:
+                # nginx/网关层的 5xx 是对方服务挂了，跟本地配置无关。
+                # 不分开说，人会去翻 .env 和代理，白折腾半小时。
+                return False, f"HTTP {e.code} · 对方服务故障（不是本地配置问题，稍后重试）"
+            try:
+                msg = str(json.loads(detail)["error"].get("message", ""))[:100]
+            except Exception:  # noqa: BLE001
+                msg = detail.replace("\n", " ")[:100]
+            return False, f"HTTP {e.code} · {msg}"
+        except urllib.error.URLError as e:
+            return False, f"连不上：{getattr(e, 'reason', e)}"
+        except Exception as e:  # noqa: BLE001
+            return False, f"{type(e).__name__}: {e}"
+
+    return once("max_completion_tokens")
+
+
+def cmd_provider(args):
+    """看当前走哪家，并在不动配置的前提下预检另一家能不能用。
+
+    存在的理由：换供应商要改 .env 再重启网关，密钥错、代理没开、型号不认这类
+    问题，都要等第一条审核跑到一半才暴露，几分钟白等还可能白花钱。这里先用
+    一个最小请求把三件事一次问清。
+    """
+    cfg = load_config(args.config, args.workspace)
+    cur, cur_spec = provider_spec(cfg)
+
+    if args.provider:
+        want = args.provider.strip().lower()
+        if want not in PROVIDER_DEFAULTS:
+            die(f"未知供应商：{want}（可选：{'、'.join(PROVIDER_DEFAULTS)}）")
+        names = [want]
+    elif args.all:
+        names = list(PROVIDER_DEFAULTS)
+    else:
+        names = [cur]
+
+    say(f"当前生效：{cur_spec.get('label') or cur}（{cur}）\n")
+    gw_yaml = SKILL_DIR / "gateway" / "gateway.yaml"
+    gw_pxy = ""
+    if gw_yaml.is_file():
+        gw_pxy = str((load_yaml_file(gw_yaml) or {}).get("proxy") or "").strip()
+
+    bad = 0
+    for name in names:
+        spec = dict(PROVIDER_DEFAULTS[name])
+        over = (cfg.get("providers") or {}).get(name)
+        if isinstance(over, dict):
+            spec.update({k: v for k, v in over.items() if v})
+        key_env = spec.get("key_env") or "OPENAI_API_KEY"
+        key = os.environ.get(key_env, "") or os.environ.get("OPENAI_API_KEY", "")
+        # 供应商自己指定了代理就用它（中转 direct），否则跟全局走。
+        # 走全局时必须和网关同一个策略：放权模式下多来源要实测择优 ——
+        # 环境变量里的代理和服务器的系统代理经常并存且只有一个通，
+        # 按优先级硬取会判出「官方不通」，那正是切换前最不该出现的误判。
+        prov_pxy = str(spec.get("proxy") or "").strip()
+        pxy, pxy_src = netutil.resolve(prov_pxy or gw_pxy)
+        if not prov_pxy and netutil.is_auto(gw_pxy) and len(netutil.candidates()) > 1:
+            _base = str(spec.get("base_url") or "").rstrip("/")
+            pxy, pxy_src = netutil.choose(_base + "/models", timeout=2.5)
+        models = provider_models(name)
+
+        say(f"[{name}] {spec.get('label') or name}" + ("　← 当前" if name == cur else ""))
+        say(f"  接入点  {spec.get('base_url') or '-'}")
+        say(f"  密钥    {key_env} " + (f"已配置（{len(key)} 位）" if key else "未配置"))
+        say(f"  代理    {netutil.mask(pxy) if pxy else '直连'}　来源: {pxy_src}")
+        say(f"  模型    {'、'.join(models) if models else '未映射'}")
+        if args.probe:
+            if not models:
+                bad += 1
+                say("  探测    ❌ 没有可用型号映射（flows.py 的 SUPPLIER_DEFAULT 缺这一家）")
+            for m in models:
+                ok, msg = probe_model(spec, pxy, m, timeout=args.timeout)
+                if not ok and ("timed out" in msg.lower() or "timeout" in msg.lower()):
+                    # terra 冷启动约 38s，超时多半不是配置错，是首发太慢
+                    msg += "（terra 冷启动约 38s，可加大 --timeout 再试一次）"
+                say(f"  探测    {'✅' if ok else '❌'} {m}  {msg}")
+                if not ok:
+                    bad += 1
+        say("")
+
+    if args.probe:
+        if bad:
+            say(f"有 {bad} 项不通，先别切 —— 切过去要等审核跑到一半才报错。")
+        else:
+            say("全部可用。改 ~/.script-review/.env 的 SR_PROVIDER 后执行 "
+                "python review.py gateway restart 即生效。")
+    elif len(names) == 1 and names[0] != cur:
+        say("加 --probe 实测一次（会花极少量 token）；确认可用再改配置。")
+    return 0 if not bad else 1
+
+
 def cmd_gateway(args):
     """查看/重启网关。跨平台 —— 不用记 pkill 和 taskkill 的区别。"""
     cfg = load_config(args.config, args.workspace)
@@ -6722,6 +6859,15 @@ def main():
     p.add_argument("--config")
     p.add_argument("--workspace")
 
+    p = sub.add_parser("provider", help="供应商体检：看当前接入，预检另一家能不能用（不改配置）")
+    p.add_argument("--provider", help="要预检的供应商：openai / tuantuan")
+    p.add_argument("--all", action="store_true", help="内置供应商全列一遍")
+    p.add_argument("--probe", action="store_true", help="发一个最小请求实测（花极少量 token）")
+    p.add_argument("--timeout", type=int, default=45,
+                   help="单次探测超时秒数（默认 45；terra 冷启动约 38s，给短了会误判）")
+    p.add_argument("--config")
+    p.add_argument("--workspace")
+
     p = sub.add_parser("quota", help="查看额度、签发/兑换加额码（改配置需管理口令）")
     p.add_argument("action",
                    choices=["show", "set", "passwd", "reset", "issue", "redeem",
@@ -6892,6 +7038,8 @@ def main():
         return cmd_doctor(args)
     if args.cmd == "gateway":
         return cmd_gateway(args)
+    if args.cmd == "provider":
+        return cmd_provider(args)
     if args.cmd == "quota":
         return cmd_quota(args)
     if args.cmd == "records":

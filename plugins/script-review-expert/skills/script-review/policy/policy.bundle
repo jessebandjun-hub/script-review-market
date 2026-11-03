@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.4",
-  "issued_at": "2026-11-03T10:31:55+08:00",
+  "version": "2.1.5",
+  "issued_at": "2026-11-03T10:54:46+08:00",
   "issuer": "sandy",
-  "notes": "六处「机器校验形同虚设」的修补，全部围绕一件事——不合格的报告不能算成绩。① 分数提取只认带标签的写法（【XX总分】/「总分：」/「评分：」），删掉原来的裸 x／100分 兜底：一份写明「本次暂缓审核」的拒答报告里有「上次正式结果 78／100分」，被读成本次 78 分写进记录、按 78 分推群、还触发未达标 @。② 维度求和只在「二、整体结论」章节内数：第十节复述一次卡点得分，同一个 20 分被加两遍，98 分的自洽报告被报成 118 分不一致。③ 结构不合格不再照常放行：不写关卡账本、不推企业微信、不占当天名额，退出码 2 并给出重跑命令。④ 只有「出分且结构合格」才占当天剧本名额，拒答、断流、结构不合格只留 token 记录。⑤ 网关与客户端都把上游中途掐断（RemoteDisconnected / IncompleteRead / RST）当可重试错误，不再打一屏 traceback。⑥ 额度统计读库时统一归一剧本标识，2.0.2 时代写入的原始文件名不再被当成新剧本多扣一次。",
+  "notes": "让「换到 OpenAI 官方」变成可预先验证的操作。① 新增 provider 子命令：不改任何配置，先列出接入点、密钥、会走哪个代理、八个流程用哪个型号，--probe 时各发一个最小请求实测。以前切供应商只能改完 .env 重启网关，密钥错或代理没开要等第一条审核跑到一半才暴露，几分钟白等。② flows.py 的 SUPPLIER_DEFAULT 补上 openai 映射，指到与中转同一个 gpt-6.1-terra：原先切官方会掉回各流程自带的 gpt-6-luna / gpt-6-astra，那是 1.x 遗留型号，官方认但跟中转不是同一个模型，同稿分数会整体偏移、历史报告不可比。③ 探测能区分「对方 5xx 服务故障」和「本地配置错」，前者不该让人去翻 .env 和代理；超时提示补上 terra 冷启动约 38 秒、可加大 --timeout。本次不改任何默认行为，tuantuan 路径完全不变，现有机器升级后感受不到差别。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "d2bb53fd94fe3551",
-      "token_hash": "7a52bb6493fc41f638ca572559050afc7ad92ed12cf7a8e0860283caf4ad244b"
+      "salt": "59f904047a75e59b",
+      "token_hash": "c2bbb10e3bfb46ee646dabccdb3e6700ac1cd659f354e9c334d24d9f75d3663e"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,16 +32,16 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "c1975207ee88fdd5afb2595ad21154b0439e9f1fdde418be3211e91bbd2a0189",
+    "scripts/review.py": "1d52f4ccb8b94ceda42a0043c5663685d4f657bdf24b3df0cc54ab88ecdd09f1",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
-    "scripts/flows.py": "d177fb30d4dab7df91ba98b091764925255ecfab48dada7db96a6db06a8c28e4",
+    "scripts/flows.py": "c5978afe578b00c398fe9ed508df66850768ac6777ff7c22e68c811c2f526d47",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "5e616825a1268126630bc72c71b1467750809f8f97b931ceb12ec67859837871",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "f994d45997f86350236db4e7b87a0b57aa055dc318ba80451463b2678d3797fd"
+    "SKILL.md": "9c8e603f33a522124404031e33df6ab62db20fb472fab7b8331723cfeb72f855"
   },
   "rubrics": {
     "set_version": "2026-11-02",
