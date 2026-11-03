@@ -360,6 +360,39 @@ def script_stem(name):
     return out or raw
 
 
+# 额度统计用的「同一部剧」标识：书名号里的剧名就是主键。
+# 起因：2026-11-03 同一个账号当天送了两版《酒吧女郎是王牌特工》——
+#   【海外选题申报】+《酒吧女郎是王牌特工》编剧：王桂英.docx
+#   【海外选题申报】+《酒吧女郎是王牌特工》+（王桂英+11.2终版）.docx
+# script_stem 只剥结尾的关卡/版本/日期，「+（人名+11.2终版）」这种括号整体剥不掉，
+# 同一部剧于是算成两个新剧本，当天第 3 个真新剧本被自己的改稿卡在门外。
+# 剧名相同就是同一部剧（换集数、换版本号、改作者备注都绕不过去），
+# 没书名号的退回 script_stem，再顺手把「第01集」这类分集尾缀剥掉。
+_BOOK_TITLE = re.compile(r"《([^》]{1,80})》")
+_EP_TAIL = re.compile(r"([-_ ]*第?\d{1,4}[集话])+$")
+
+
+def quota_key(name):
+    """额度口径的剧本标识。只用于「今天审了几个新剧本」，不参与关卡账本匹配。
+
+    关卡账本仍用 script_stem：账本是按「线路+关卡」存成绩的，标识放宽会把
+    不同线路的同名剧本串到一起；额度只关心「是不是同一部剧」，越稳越好。
+    """
+    base = script_stem(name) or ""
+    if not base:
+        return ""
+    m = _BOOK_TITLE.search(base)
+    if m:
+        return f"《{m.group(1).strip()}》"
+    out = base
+    for _ in range(3):
+        new = _EP_TAIL.sub("", out).strip()
+        if new == out or not new:
+            break
+        out = new
+    return out or base
+
+
 # ---------------------------------------------------------------- 审核记录（供上报资料库）
 
 def records_dir(cfg):
@@ -1613,7 +1646,7 @@ def remote_day_scripts(cfg=None, uid=None, day=None):
                 if str(r.get("账号UID") or "").strip() != tag:
                     continue
                 name = str(r.get("剧本文件") or "").strip()
-                key = script_stem(name) or str(r.get("文件指纹") or "").strip()
+                key = quota_key(name) or str(r.get("文件指纹") or "").strip()
                 if key:
                     out.add(key)
     except SpaceError as e:
@@ -1639,11 +1672,13 @@ def quota_state(cfg, user=None):
         # 结构不合格的失败记录照样留在库里供核对 token，但不能替使用者吃掉
         # 一个当天剧本名额（HUAWEI 那本从头到尾没产出过一份有效报告，
         # 却实打实占掉了一个）。老库没有 status 列的行按 done 处理。
-        # 读出来的标识统一过一遍 script_stem：2.0.2 时代写的是原始文件名，
+        # 读出来的标识统一过一遍 quota_key：2.0.2 时代写的是原始文件名，
         # 不归一会和后来的记录对不上，同一剧本复查被判成新剧本又多扣一个。
+        # v2.1.6 起归到「剧名」这一层：同一部剧改一版重送（文件名多出
+        # 「+（作者+11.2终版）」）不该再吃一个新剧本名额，见 quota_key 的注释。
         def _norm_key(v):
             v = str(v or "").strip()
-            return (script_stem(v) or v) if v else ""
+            return (quota_key(v) or v) if v else ""
 
         keys = conn.execute(
             "SELECT DISTINCT COALESCE(NULLIF(stem,''), file) FROM usage"
@@ -5310,7 +5345,7 @@ def cmd_audit(args):
 
     if not args.mock:
         # 先算额度再启网关：已经用完就别把服务拉起来了，也省得等几十秒
-        quota_ok, quota_msg = check_quota(cfg, stem=script_stem(script_path.name))
+        quota_ok, quota_msg = check_quota(cfg, stem=quota_key(script_path.name))
         if not quota_ok:
             say(f"[额度] {quota_msg}")
             return 1
