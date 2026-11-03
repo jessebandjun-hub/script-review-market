@@ -3918,6 +3918,8 @@ def _remote_prev_report(cfg, key, stem):
                                timeout=60, cfg=cfg)
                 text = _docxml_to_md(str(d.get("content") or ""))
                 clean = _strip_machine_block(text)
+                if format_verify(clean, key):
+                    continue
                 if _report_total(clean) is None or len(clean) < _MIN_BASELINE_CHARS:
                     continue
                 return {"path": _RemoteReport(n.get("url"), n.get("title")),
@@ -3965,6 +3967,10 @@ def find_prev_report(cfg, key, stem, explicit=None):
         try:
             text = f.read_text(encoding="utf-8")
         except OSError:
+            continue
+        # 结构不合格的报告（缺整体结论章节等）不能当基线：它照样带得出分数，
+        # 但逐条核对的对象是残缺报告，越修越偏（v2.1.8：实测 68 分坏报告被当基线提示）。
+        if format_verify(text, key):
             continue
         if _report_total(text) is None \
                 or len(_strip_machine_block(text)) < _MIN_BASELINE_CHARS:
@@ -4177,7 +4183,7 @@ def parse_recheck_line(text):
     seg = flat[m.start():m.start() + 160]
     for label, field in (("已修复", "fixed"), ("部分修复", "partial"),
                          ("未修改", "unfixed"), ("无法核实", "unknown")):
-        mm = re.search(label + r"\s*[|｜]?\s*(\d+)", seg)
+        mm = re.search(label + r"\s*[：:丨|｜]?\s*(\d+)", seg)
         if mm:
             out[field] = int(mm.group(1))
     return out
@@ -4197,14 +4203,18 @@ def recheck_verify(prev_text, new_text, prev_score=None):
         prev_score = _report_total(_norm_scores(prev_text))
 
     problems = []
+    # hard = 客观算术/计数错误，与结构不合格同级处理（不计成绩）；
+    # problems 里其余条目（缺章节、防压分等主观提醒）保持警告。
+    hard = []
     if not math_ok["dims"]:
         # 一条维度分都没读到。多半是模型换了写法（表格、全角、加粗都算），
         # 也可能是压根没写维度分。不核对就放过等于没校验，必须说出来。
         problems.append("没读到各维度得分（【XX】x／y 分、【XX】：x/分、【XX】x 分等写法都认），无法核对总分是否等于维度之和")
     elif not math_ok["ok"]:
-        problems.append(
-            f"维度分加起来 {math_ok['sum']:g} 分，总分写的是 "
-            f"{math_ok['total'] if math_ok['total'] is not None else '（没读到）'} 分")
+        _p = (f"维度分加起来 {math_ok['sum']:g} 分，总分写的是 "
+              f"{math_ok['total'] if math_ok['total'] is not None else '（没读到）'} 分")
+        problems.append(_p)
+        hard.append(_p)
     # 章节名模型有时写成「【复查对照】」，有时写成「## 三、复查对照」。
     # 只认带方括号的那种会把规范分节的报告误判成缺章节，复查校验天天报红。
     if "复查对照" not in new_text:
@@ -4214,10 +4224,15 @@ def recheck_verify(prev_text, new_text, prev_score=None):
     else:
         parts = [cnt.get(k) for k in ("fixed", "partial", "unfixed", "unknown")]
         if all(v is not None for v in parts) and sum(parts) != cnt["n"]:
-            problems.append(f"核对行自相矛盾：{cnt['n']} 条 ≠ "
-                            f"已修复+部分修复+未修改+无法核实 = {sum(parts)}")
+            _p = (f"核对行自相矛盾：{cnt['n']} 条 ≠ "
+                  f"已修复+部分修复+未修改+无法核实 = {sum(parts)}")
+            problems.append(_p)
+            hard.append(_p)
         if cnt["n"] != marks:
-            problems.append(f"清单写 {cnt['n']} 条，正文只有 {marks} 个「复查①…」条目")
+            _p = f"清单写 {cnt['n']} 条，正文只有 {marks} 个「复查①…」条目"
+            problems.append(_p)
+            if marks < cnt["n"]:
+                hard.append(_p)
         if prev_n and cnt["m"] < prev_n:
             problems.append(f"上次报告里有 {prev_n} 处必须修改，本次只认了 {cnt['m']} 条")
         # 防压分校准（仅上次 85～90 分时生效）：全部修复却仍低于 90，
@@ -4229,7 +4244,7 @@ def recheck_verify(prev_text, new_text, prev_score=None):
                 f"防压分校准：上次 {prev_score:g} 分（85～90 区间）且 {cnt['n']} 条问题全部已修复，"
                 f"本次总分仍为 {math_ok['total']:g}（低于 90）——"
                 "必须在一致性声明里写明质量仍未达标的逐条依据，写不出就是惯性压分，评分不成立")
-    return {"problems": problems, "count": cnt, "marks": marks,
+    return {"problems": problems, "hard": hard, "count": cnt, "marks": marks,
             "prev_items": prev_n, "math": math_ok, "prev_score": prev_score}
 
 
@@ -5442,20 +5457,25 @@ def cmd_audit(args):
     # 不写关卡账本、不推企业微信、不占当天剧本名额，只落盘并标注要重跑。
     # 钱已经花了是事实，但花掉的应该是 token，不该顺带放行一个项目。
     fmt_problems = format_verify(report, key)
-    struct_bad = bool(fmt_problems) and not args.mock
+    # 复查的两道机器校验：分数自洽（维度之和 = 总分）+ 清单闭环（条数对得上）。
+    # 放在 struct_bad 计算之前：复查报告里的客观算术/计数错误（97≠96、24≠20、12≠11）
+    # 与结构不合格同级——成绩照发等于把算错的分数当正式结果推给群里（v2.1.8 前只警告）。
+    ver = recheck_verify(prev["text"], report, prev_score=prev["score"]) if recheck else None
+    recheck_hard = list((ver or {}).get("hard") or [])
+    struct_bad = bool(fmt_problems or recheck_hard) and not args.mock
     if fmt_problems:
         for pb in fmt_problems:
             say(f"[格式校验] ⚠ {pb}")
         if struct_bad:
             say("[格式校验] 本次不计成绩：不写关卡账本、不推企业微信、不占当天剧本名额")
-
-    # 复查的两道机器校验：分数自洽（维度之和 = 总分）+ 清单闭环（条数对得上）
-    ver = recheck_verify(prev["text"], report, prev_score=prev["score"]) if recheck else None
     if ver:
-        if ver["problems"]:
-            for pb in ver["problems"]:
-                say(f"[复查校验] ⚠ {pb}")
-        else:
+        for pb in recheck_hard:
+            say(f"[复查校验] ✗ {pb}")
+        for pb in [p for p in ver["problems"] if p not in recheck_hard]:
+            say(f"[复查校验] ⚠ {pb}")
+        if recheck_hard:
+            say("[复查校验] 本次不计成绩：不写关卡账本、不推企业微信、不占当天剧本名额")
+        if not ver["problems"]:
             cnt = ver["count"] or {}
             say(f"[复查校验] 通过：清单 {cnt.get('n', '?')} 条闭合，"
                 f"维度分合计 {ver['math']['sum']:g} 分 = 总分"
@@ -5565,14 +5585,16 @@ def cmd_audit(args):
         else:
             say(f"[结论] 总分 {score:g}/100 · {verdict or '见报告'}")
     elif struct_bad:
-        say("[结论] 报告结构不合格，本次不计成绩 · 见报告底部「格式校验」")
-    if fmt_problems and not args.mock:
-        # 结构违规自动上报：发布方在「使用问题汇总」里直接看到违规原因。
+        say("[结论] 报告未通过机器校验，本次不计成绩 · 见报告底部「格式校验」「复查机器校验」")
+    _report_bad = fmt_problems or recheck_hard
+    if _report_bad and not args.mock:
+        # 结构违规/复查算术错误自动上报：发布方在「使用问题汇总」里直接看到违规原因。
         # mock 报告本身没有真实评分块，必然缺结构 —— 不加这个判断，
         # 每次本地自测都会往云端写一条"问题"，把真问题淹掉（v2.0.4 前 24 条里 7 条是这种）。
+        _why = ([f"结构：{p}" for p in fmt_problems]
+                + [f"复查算术：{p}" for p in recheck_hard])
         try:
-            report_issue(cfg, "输出问题",
-                         "报告结构违规：" + "；".join(fmt_problems))
+            report_issue(cfg, "输出问题", "报告校验违规：" + "；".join(_why))
         except Exception:  # noqa: BLE001
             pass
 
@@ -5689,8 +5711,9 @@ def cmd_audit(args):
             say(f"[资料库] 自动上报未完成（记录已留本地，可稍后 records push 重推）：{e}")
     say(f"[完成] 耗时 {time.time() - t0:.1f}s")
     if struct_bad:
-        say("[未计成绩] 报告结构不合格：已落盘，但不进关卡账本、不推企业微信、不占当天名额。")
-        say("  先看报告底部「格式校验」那几条；最常见的是评分块没放进整体结论章节，或章节标题写法不对。")
+        say("[未计成绩] 报告未通过机器校验：已落盘，但不进关卡账本、不推企业微信、不占当天名额。")
+        say("  先看报告底部「格式校验」与「复查机器校验」那几条；最常见的是评分块没放进整体结论章节、"
+            "章节标题写法不对，或维度分加起来与总分对不上。")
         say(f"  修好后重跑：python3 {Path(__file__).name} audit --flow {args.flow} "
             f"--script \"{script_path.name}\"" + (" --recheck" if recheck else ""))
         return 2

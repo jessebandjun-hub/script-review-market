@@ -371,6 +371,11 @@ def _report_has_score_section(text):
                           str(text or ""), re.M))
 
 
+def cache_delete(key):
+    with _cache_lock, sqlite3.connect(CACHE_DB) as conn:
+        conn.execute("DELETE FROM cache WHERE k=?", (key,))
+
+
 def cache_put(key, value):
     with _cache_lock, sqlite3.connect(CACHE_DB) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS cache(k TEXT PRIMARY KEY, v TEXT, ts TEXT)")
@@ -659,6 +664,12 @@ class Handler(BaseHTTPRequestHandler):
         key = cache_key(payload)
         rid = payload.get("request_id")
         cached, hit, cache_ts = cache_get(key)
+        # v2.1.7 只挡了写入侧：旧版本缓存进来的坏报告（缺整体结论章节）仍在库里，
+        # 命中后照样返回、永远卡死。命中侧也要预检：坏缓存删掉当未命中，重新生成。
+        if hit and is_prompt and not _report_has_score_section((cached or {}).get("text")):
+            cache_delete(key)
+            audit({"event": "cache.drop_invalid_report", "request_id": rid, "key": key[:12]})
+            cached, hit, cache_ts = None, False, ""
         if hit:
             origin = (cached or {}).get("origin_request_id")
             audit({"event": "cache.hit", "request_id": rid, "key": key[:12], "origin": origin})
@@ -680,6 +691,11 @@ class Handler(BaseHTTPRequestHandler):
             audit({"event": "cache.inflight_wait", "request_id": rid, "key": key[:12]})
             other.wait(timeout=float(SETTINGS.get("timeout", 300)) + 60)
             cached, hit, cache_ts = cache_get(key)
+            if hit and is_prompt and not _report_has_score_section((cached or {}).get("text")):
+                cache_delete(key)
+                audit({"event": "cache.drop_invalid_report", "request_id": rid,
+                       "key": key[:12], "after_wait": True})
+                cached, hit, cache_ts = None, False, ""
             if hit:
                 origin = (cached or {}).get("origin_request_id")
                 audit({"event": "cache.hit", "request_id": rid, "key": key[:12],
