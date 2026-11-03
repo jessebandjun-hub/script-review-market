@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.9",
-  "issued_at": "2026-11-03T14:46:03+08:00",
+  "version": "2.1.10",
+  "issued_at": "2026-11-03T15:37:40+08:00",
   "issuer": "sandy",
-  "notes": "修复「企微推了、资料库里却什么都查不到」的两处静默丢弃，不改审核标准与报告格式。① 使用记录（问题表里「正常」那类流水）推不上资料库时不再直接丢：先落本机，下次审核或补报时自动补发——以前票过期/没换票时，一次审核在群里明明推了，问题表和审核记录里却永远缺这一条，查无可查。② 审核记录上报的预检失败（组件缺失、客户端模式没换票）以前什么问题记录都不留，现在补一条「推送失败」留痕，token 就位后随补发队列自动上报，发布方能在问题表里看到谁的哪条没上去、为什么。两条都不重试、不中断审核；已丢的历史记录仍需本机 records push 补报。",
+  "notes": "模型接入点域名迁移，审核标准、报告格式与额度规则均不变。中转服务换到新域名，本次更新把它写进内置配置，升级后自动生效（升级过程会重启网关，不必手工重启）。旧域名短期内仍可访问，未升级的机器不会立刻断，但建议都升到本版。若你曾在自己的配置里手写过接入点地址，升级后仍需按新域名改一次。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "95b42486fb919041",
-      "token_hash": "1ce026c7370c3dcef99749fc3bc36f2ad033402169836c4fcdc51b826b931202"
+      "salt": "0d9d63fa5186e1b1",
+      "token_hash": "72f15ec4ed018a7fe4e8268fca3f0394b5bc492c0a16603317408304f87dbdfd"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,16 +32,16 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "294d465ecb8a4386b1ef90815580added3ffca77e2fdf1bb5f20ee01095b4fa1",
+    "scripts/review.py": "5d5116620337a06f80ca5a053a83b904478d8ba8e7f0cf30c1333682ed32826c",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "c5978afe578b00c398fe9ed508df66850768ac6777ff7c22e68c811c2f526d47",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
-    "gateway/server.py": "54c50375d5577602f94fd3614ce23e94eb3cf24936aa020da32865c10034d1d4",
-    "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "3cf9a9e718c792ac943cca43b54ebcf5da198ff129625ea15e4b73f62cc7828f"
+    "gateway/server.py": "bcb9e00d496d060d1e029ecbb494c9d8b5beebd878b63fd12dcd7bb782bb30e4",
+    "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
+    "SKILL.md": "965dfee04951df8a1328db74737aeaa6c467afc43ac93c9210adbecd33225a32"
   },
   "rubrics": {
     "set_version": "2026-11-02",

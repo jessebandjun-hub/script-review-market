@@ -87,7 +87,7 @@ PROVIDER_DEFAULTS = {
     },
     "tuantuan": {
         "label": "团团AI 中转",
-        "base_url": "https://hk1.heliumlabz.com/v1",
+        "base_url": "https://tuantuan-ai.app/v1",
         "key_env": "TUANTUAN_API_KEY",
         "proxy": "direct",
     },

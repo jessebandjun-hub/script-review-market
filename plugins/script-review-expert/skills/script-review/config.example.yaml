@@ -20,7 +20,7 @@ provider: openai
 # 想加别家中转：写进去即可，name 随便取，SR_PROVIDER 填这个名字
 providers:
   tuantuan:
-    base_url: https://hk1.heliumlabz.com/v1
+    base_url: https://tuantuan-ai.app/v1
     key_env: TUANTUAN_API_KEY
 
 models:

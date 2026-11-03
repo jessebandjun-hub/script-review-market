@@ -594,7 +594,7 @@ cd "<技能目录>" && python3 build/migrate.py export
 | 供应商 | 接入点 | Key 变量 | 代理 |
 | --- | --- | --- | --- |
 | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | 需要（自动检测系统代理） |
-| `tuantuan` | `https://hk1.heliumlabz.com/v1` | `TUANTUAN_API_KEY` | 强制直连，不用代理 |
+| `tuantuan` | `https://tuantuan-ai.app/v1` | `TUANTUAN_API_KEY` | 强制直连，不用代理 |
 
 代理跟着供应商自动切：每家可以单独写 `proxy`（中转那家内置了 `direct`），没写的沿用全局。换供应商时**不需要手动改代理**，网关启动会实测挑一个真能到接入点的。
 

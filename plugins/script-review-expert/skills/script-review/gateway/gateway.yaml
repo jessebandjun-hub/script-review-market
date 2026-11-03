@@ -8,12 +8,12 @@ listen_port: 8081
 # 切哪家：在 ~/.script-review/.env 里写 SR_PROVIDER=tuantuan（一处生效，编排层也读这个）
 # 内置两家，不写下面 providers 段也能用：
 #   openai    OpenAI 官方，https://api.openai.com/v1，需要代理
-#   tuantuan  团团AI 中转，https://hk1.heliumlabz.com/v1，国内直连
+#   tuantuan  团团AI 中转，https://tuantuan-ai.app/v1，国内直连
 # 换别的中转站：加一段 name -> base_url / key_env 即可，不用改代码
 provider: openai
 providers:
   tuantuan:
-    base_url: https://hk1.heliumlabz.com/v1
+    base_url: https://tuantuan-ai.app/v1
     key_env: TUANTUAN_API_KEY
     proxy: direct          # 中转域名国内可达，强制直连，避免被本地代理绕一圈
 
