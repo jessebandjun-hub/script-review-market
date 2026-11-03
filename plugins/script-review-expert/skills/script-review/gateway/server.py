@@ -18,6 +18,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -360,6 +361,14 @@ def cache_get(key):
         except json.JSONDecodeError:
             return None, False, ""
     return None, False, ""
+
+
+def _report_has_score_section(text):
+    """最粗的结构预检：报告里得有「二、整体(审核)?结论」标题（井号可有可无）。
+    缺了就是坏报告，不进缓存，让同稿重跑有机会重新生成一份。
+    """
+    return bool(re.search(r"^\s*#{0,4}\s*二\s*、\s*整体(?:审核)?结论",
+                          str(text or ""), re.M))
 
 
 def cache_put(key, value):
@@ -705,7 +714,13 @@ class Handler(BaseHTTPRequestHandler):
 
         usage_add(usage.get("total_tokens") or 0)
         if is_prompt:
-            cache_put(key, {"text": result, "usage": usage, "origin_request_id": rid})
+            # 结构不合格的报告不写缓存：否则同稿重跑会秒命中同一份坏结果，
+            # 清缓存也没用，这一关永远出不了分。
+            if _report_has_score_section(result):
+                cache_put(key, {"text": result, "usage": usage, "origin_request_id": rid})
+            else:
+                audit({"event": "cache.skip_invalid_report", "request_id": rid,
+                       "key": key[:12]})
             return self._json(200, {"request_id": rid, "cached": False,
                                     "text": result, "usage": usage})
         cache_put(key, {"issues": result, "usage": usage, "origin_request_id": rid})

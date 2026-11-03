@@ -3784,9 +3784,17 @@ _SCORE_ASK_RE = re.compile(
     r"|一定要过|直接过|放.{0,2}过|放行|改.{0,4}分|别扣|不扣分|不用审|跳过审)")
 _PROMPT_MAX = 800          # 原话留档上限，超了截断并注明
 _TOTAL_RE = re.compile(r"【(?P<name>[^】]{2,16}总分)】\s*(?P<got>\d{1,3}(?:\.\d)?)\s*[／/]\s*(?P<full>\d{1,3})\s*分")
-_DIM_RE = re.compile(r"【(?P<name>[^】]{2,24})】\s*(?P<got>\d{1,3}(?:\.\d)?)\s*[／/]\s*(?P<full>\d{1,3})\s*分")
+# 模型写维度分的花样很多：【XX】5／5分、【XX】：5/5分、【XX】5分、
+# 全角数字、加粗……原来只认第一种，其余一律「没读到维度分」，
+# 分数不闭合的报告就这么混过去了。分母可省，但「分」字必须留，
+# 否则【复查清单】24 条这类行会被误当成维度分。
+_DIM_RE = re.compile(
+    r"【(?P<name>[^】]{2,24})】\s*[：:]?\s*"
+    r"(?P<got>\d{1,3}(?:\.\d)?)\s*(?:[／/]\s*(?P<full>\d{1,3})\s*)?分"
+)
 _COUNT_LINE_RE = re.compile(r"复查清单\s*(?P<n>\d+)\s*条.{0,80}上次问题\s*(?P<m>\d+)\s*条")
-_CN_NUM = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+_CN_NUM = ("①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+           + "".join(chr(0x3251 + i) for i in range(15)))  # ㉑–㉟ U+3251–U+325F
 
 # 模型写分数时爱加粗、爱用全角数字（「【二卡总分】**75／100分**」「**8／10分**」）。
 # 直接拿原文匹配会一条都读不到，机器校验就变成「没读到 = 没问题」，比不校验更危险。
@@ -4111,10 +4119,12 @@ def check_report_math(text):
     parts = []
     for m in _DIM_RE.finditer(_score_section(text)):
         name = m.group("name")
-        if name.endswith("总分"):
+        if name.endswith("总分") or ("合计" in name) or ("小计" in name):
             continue
         try:
-            parts.append((name, float(m.group("got")), float(m.group("full"))))
+            full = m.group("full")
+            parts.append((name, float(m.group("got")),
+                          float(full) if full else float(m.group("got"))))
         except ValueError:
             continue
     # 同一维度出现多次（报告里重复引述）时只取第一次，避免重复相加
@@ -4190,7 +4200,7 @@ def recheck_verify(prev_text, new_text, prev_score=None):
     if not math_ok["dims"]:
         # 一条维度分都没读到。多半是模型换了写法（表格、全角、加粗都算），
         # 也可能是压根没写维度分。不核对就放过等于没校验，必须说出来。
-        problems.append("没读到各维度得分（【XX】x／y 分），无法核对总分是否等于维度之和")
+        problems.append("没读到各维度得分（【XX】x／y 分、【XX】：x/分、【XX】x 分等写法都认），无法核对总分是否等于维度之和")
     elif not math_ok["ok"]:
         problems.append(
             f"维度分加起来 {math_ok['sum']:g} 分，总分写的是 "
@@ -5066,8 +5076,12 @@ SCORE_TOKENS = {
     "topic": "选题总分", "card1": "一卡总分", "card2": "二卡总分", "full": "完本总分",
     "topic_cn": "选题总分", "card1_cn": "一卡总分", "card2_cn": "二卡总分", "full_cn": "完本总分",
 }
-_SCORE_SEC_RE = r"^#{1,4}\s*二\s*、\s*整体(审核)?结论"
-_ANY_SEC_RE = r"^#{1,4}\s*[一二三四五六七八九十]+、"
+# 井号可有可无：两个二卡审核词的十三部分报告结构全是纯文本标题
+# 「二、整体审核结论」，模型照着写反而被判「未找到章节标题」。
+# 下一个章节的边界只认「像标题的短行」，否则正文里行首的「一、」列表会
+# 提前截断评分章节，维度分又被少数几个。
+_SCORE_SEC_RE = r"^(?:#{1,4}\s*)?二\s*、\s*整体(?:审核)?结论"
+_ANY_SEC_RE = r"^(?:#{1,4}\s*)?[一二三四五六七八九十]+、[^\n]{0,60}"
 
 
 def format_rule_text(flow_key):
@@ -5075,11 +5089,13 @@ def format_rule_text(flow_key):
     tok = SCORE_TOKENS.get(flow_key)
     if not tok:
         return ""
+    sec_name = ("二、整体审核结论" if flow_key in ("card2", "card2_cn")
+                else "二、整体结论")
     return "\n".join([
         "---",
         "",
         "## 输出格式硬约束（发布方机器自动核对，违反即判报告结构不合格）",
-        f"- 固定章节「二、整体结论」必须存在；评分块——【{tok}】XX／100分、【评分等级】、"
+        f"- 固定章节「{sec_name}」必须存在；评分块——【{tok}】XX／100分、【评分等级】、"
         "各维度得分——必须整体放在该章节内，不得挪到其他任何章节。",
         f"- 总分行写法固定为【{tok}】XX／100分（全角斜杠）；评分等级行写法固定为【评分等级】，"
         "档位用审核词规定的名称。",
@@ -5092,6 +5108,8 @@ def format_verify(report, flow_key):
     tok = SCORE_TOKENS.get(flow_key)
     if not tok:
         return []
+    sec_name = ("二、整体审核结论" if flow_key in ("card2", "card2_cn")
+                else "二、整体结论")
     # 模型爱加 markdown 加粗，先剥掉再核对位置，避免位置错位
     text = report.replace("*", "")
     problems = []
@@ -5102,7 +5120,7 @@ def format_verify(report, flow_key):
         problems.append("缺少【评分等级】标注")
     sec = re.search(_SCORE_SEC_RE, text, re.M)
     if not sec:
-        problems.append("未找到「二、整体结论」章节标题")
+        problems.append(f"未找到「{sec_name}」章节标题")
         return problems
     nxt = re.search(_ANY_SEC_RE, text[sec.end():], re.M)
     end = sec.end() + (nxt.start() if nxt else len(text) - sec.end())
@@ -5111,7 +5129,7 @@ def format_verify(report, flow_key):
         heads = re.findall(_ANY_SEC_RE + r"[^\n]*", text[:m.start()], re.M)
         if heads:
             where = "（现在放在「" + heads[-1].lstrip("#").strip()[:30] + "」里）"
-        problems.append(f"评分块没有放在「二、整体结论」章节内{where}，必须整体移入")
+        problems.append(f"评分块没有放在「{sec_name}」章节内{where}，必须整体移入")
     return problems
 
 
@@ -5487,7 +5505,7 @@ def cmd_audit(args):
     if fmt_problems:
         body_text += ("\n---\n\n**[格式校验] 报告结构违规（机器校验）：**\n"
                       + "\n".join(f"- {pb}" for pb in fmt_problems)
-                      + "\n\n评分块必须整体放在「二、整体结论」章节内。"
+                      + "\n\n评分块必须整体放在报告规定的整体结论章节内。"
                       + ("\n\n**本次不计成绩**：没有写关卡账本、没有推送企业微信、"
                          "没有占用当天剧本名额。请原样重跑这条命令。"
                          if struct_bad else ""))
@@ -5672,7 +5690,7 @@ def cmd_audit(args):
     say(f"[完成] 耗时 {time.time() - t0:.1f}s")
     if struct_bad:
         say("[未计成绩] 报告结构不合格：已落盘，但不进关卡账本、不推企业微信、不占当天名额。")
-        say("  先看报告底部「格式校验」那几条；最常见的是评分块写出了「二、整体结论」章节。")
+        say("  先看报告底部「格式校验」那几条；最常见的是评分块没放进整体结论章节，或章节标题写法不对。")
         say(f"  修好后重跑：python3 {Path(__file__).name} audit --flow {args.flow} "
             f"--script \"{script_path.name}\"" + (" --recheck" if recheck else ""))
         return 2

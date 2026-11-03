@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.6",
-  "issued_at": "2026-11-03T11:07:55+08:00",
+  "version": "2.1.7",
+  "issued_at": "2026-11-03T13:54:08+08:00",
   "issuer": "sandy",
-  "notes": "名额不再被自己的改稿吃掉。① 每日剧本额度按「同一部剧」算：以前只剥结尾的关卡/版本/日期后缀，《酒吧女郎是王牌特工》编剧：王桂英.docx 与 +（王桂英+11.2终版）.docx 归一后仍不同，同一部剧的 82 分版和 89 分扩写版各吃掉一个日额，当天第三部真新剧本被自己的旧版挡在门外（11-03 英子那台实际发生）。现在以书名号里的剧名为准，换集数、换版本号、改作者备注都算同一部；没有书名号的退回原逻辑并补剥「第01集」这类分集尾缀。② 三处取数同口径：本地 usage、资料库当日记录表、审核入口；关卡账本仍按原标识匹配，不同线路的同名剧本不会串账。③ 拦下时的提示语直接报剧名（今日已审 2 个：《甲》《乙》），不再甩一长串文件名。只改额度口径，审核标准、报告格式、判定规则一律不动。",
+  "notes": "修三处机器校验误判，不改审核标准与报告格式。① 二卡纯文本标题：两个二卡审核词的十三部分结构全是纯文本「二、整体审核结论」，而结构校验的正则强制行首带 markdown 井号，模型照审核词写反而被判「未找到章节标题」→ 不计成绩、不推群、不占名额。现在井号可选，输出格式硬约束的章节名也按流程区分；章节边界只认短标题行，避免正文里的「一、」列表提前截断评分章节。② 复查清单圈号：_CN_NUM 原来只有 ①–⑳，第 21 条起用 ㉑–㉟（U+3251）写就数丢，24 条被报成 20 条；现补齐到 ㉟。③ 维度分写法：原来只认【XX】x／y 分，模型换成冒号、半角斜杠或省略分母就一条读不到，97≠96 这类不闭合报告反而混过去；现兼容常见写法，且排除「合计/小计」行，读不到时提示也写清楚认哪些写法。④ 网关不再缓存缺整体结论章节的坏报告：以前同稿重跑秒命中同一份违规结果，清缓存也自愈不了，现在坏结果不入缓存，重跑有机会重新生成。另把报错文案里的章节名按流程显示，不再对二卡写死「二、整体结论」。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "38c3ff4c56b06f20",
-      "token_hash": "0002bb51ff1239b7da7a075f27b5d3dbe89ae82e1eec9d48fb0eecdb4ab0bdbe"
+      "salt": "8d2f9373efad3443",
+      "token_hash": "790ff60232ee4dc3ae2395b377daeb1ce3efc76d8ea3a32ceb5e56c6b7e0a388"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,14 +32,14 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "e6df9044321fa154da2c349ab776d24fb092a9f0269adc86513c0dd80d4d2ed0",
+    "scripts/review.py": "19a619f408e17f227ac5e64dccb35114e4afcbd4d97386f09a7eec42be6ef5ca",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "c5978afe578b00c398fe9ed508df66850768ac6777ff7c22e68c811c2f526d47",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
-    "gateway/server.py": "5e616825a1268126630bc72c71b1467750809f8f97b931ceb12ec67859837871",
+    "gateway/server.py": "5328c95622dd6dce0f59194b74bacc7988361f66e335d78256407e57c9192a96",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
     "SKILL.md": "3cf9a9e718c792ac943cca43b54ebcf5da198ff129625ea15e4b73f62cc7828f"
   },
