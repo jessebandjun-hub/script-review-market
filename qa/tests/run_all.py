@@ -1,0 +1,104 @@
+# -*- coding: utf-8 -*-
+"""script-review 回归测试总入口 —— 发版卡门用。
+
+用法：
+    python build/tests/run_all.py                     # 跑开发源（本文件所在技能目录）
+    python build/tests/run_all.py --target <dir>      # 跑指定目录（分发包解压 / 本机安装版）
+    python build/tests/run_all.py --target <dir> -v   # 失败脚本也打印全部输出
+    python build/tests/run_all.py --only 217 2110     # 只跑指定版本段的脚本
+
+约定：
+- 测试脚本文件名 `test_<版本号去点>.py`，如 test_2110.py 对应 v2.1.10 的修复点。
+- 每个脚本独立进程跑，互不污染；任何脚本非 0 退出 → 整体失败（退出码 1）。
+- 同一条用例在三处环境各跑一遍：开发源、分发包解压目录、本机安装版。
+"""
+import argparse
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_TARGET = HERE.parents[1]          # build/tests -> build -> 技能根
+
+PASS_RE = re.compile(r"^\s*(?:OK|PASS)\b", re.M)
+FAIL_RE = re.compile(r"^\s*FAIL\b", re.M)
+
+
+def discover(only):
+    scripts = sorted(HERE.glob("test_*.py"))
+    if only:
+        keys = {o.strip() for o in only}
+        scripts = [s for s in scripts if any(k in s.stem for k in keys)]
+    return scripts
+
+
+def run_one(script, target, verbose):
+    env_target = str(target)
+    started = time.time()
+    proc = subprocess.run(
+        [sys.executable, str(script)],
+        cwd=str(HERE),
+        env={**__import__("os").environ, "SR_TARGET": env_target, "PYTHONIOENCODING": "utf-8"},
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    out = (proc.stdout or "") + (proc.stderr or "")
+    elapsed = time.time() - started
+    passed = len(PASS_RE.findall(out))
+    failed = len(FAIL_RE.findall(out))
+    # 脚本自己非 0 退出但一条用例都没数出来（比如 import 就崩了）也要算失败
+    crashed = proc.returncode != 0 and passed == 0 and failed == 0
+    return {
+        "script": script.name, "rc": proc.returncode, "out": out,
+        "pass": passed, "fail": failed, "crashed": crashed, "sec": elapsed,
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--target", default=str(DEFAULT_TARGET),
+                    help="被测的技能目录（默认：本文件所在技能根）")
+    ap.add_argument("--only", nargs="+", help="只跑名字含这些片段的脚本，如 217 2110")
+    ap.add_argument("-v", "--verbose", action="store_true", help="失败脚本打印完整输出")
+    args = ap.parse_args()
+
+    target = Path(args.target).expanduser().resolve()
+    if not (target / "scripts" / "review.py").is_file():
+        print(f"[错误] 目标目录不像技能根：{target}（缺 scripts/review.py）")
+        return 1
+
+    scripts = discover(args.only)
+    if not scripts:
+        print("[错误] 没找到 test_*.py")
+        return 1
+
+    print(f"被测目录：{target}")
+    print(f"用例脚本：{', '.join(s.name for s in scripts)}\n")
+
+    results = []
+    for s in scripts:
+        r = run_one(s, target, args.verbose)
+        results.append(r)
+        status = "OK  " if (r["rc"] == 0 and not r["crashed"]) else "FAIL"
+        print(f"[{status}] {r['script']:<14} {r['pass']:>3} 通过"
+              f"{r['fail']:>4} 失败{r['sec']:>7.1f}s")
+        if status == "FAIL":
+            tail = r["out"].splitlines()
+            shown = tail if args.verbose else tail[-25:]
+            print("  " + "\n  ".join(shown))
+
+    total_pass = sum(r["pass"] for r in results)
+    total_fail = sum(r["fail"] for r in results)
+    bad = [r["script"] for r in results if r["rc"] != 0 or r["crashed"]]
+    print(f"\n合计：{total_pass} 通过，{total_fail} 失败；"
+          f"{len(results) - len(bad)}/{len(results)} 个脚本全绿")
+    if bad:
+        print("未通过：" + "、".join(bad))
+        return 1
+    print("全部通过")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
