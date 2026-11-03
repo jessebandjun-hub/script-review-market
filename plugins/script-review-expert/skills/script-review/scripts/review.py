@@ -3301,32 +3301,6 @@ def build_report(meta, scenes, chunks, issues, rulepack):
     return "\n".join(L)
 
 
-def summary_for_wecom(meta, issues, score, passed, tester=""):
-    counts = {k: 0 for k in SEVERITY_ORDER}
-    for it in issues:
-        counts[it["severity"]] = counts.get(it["severity"], 0) + 1
-    top = sorted(issues, key=lambda x: SEVERITY_ORDER.get(x["severity"], 9))[:3]
-    lines = [
-        f"**剧本审查：{meta['title']}**",
-        f"> 测试人：{tester or current_user()}",
-        f"> 版本：v{agent_version()}",
-        f"> 规则包：{meta['rule_id']} v{meta['rule_ver']}",
-        f"> 得分：<font color=\"{'info' if passed else 'warning'}\">{score}</font> / 100"
-        f"　结论：{'通过' if passed else '未通过'}",
-        f"> blocker {counts.get('blocker', 0)} · major {counts.get('major', 0)} · minor {counts.get('minor', 0)}",
-    ]
-    if top:
-        lines.append("")
-        for it in top:
-            tag = {"blocker": "🔴", "major": "🟠", "minor": "🟡"}.get(it["severity"], "")
-            lines.append(f"{tag} 第 {it['scene']} 场 · {it['dim']}：{it.get('advice', '')[:40]}")
-    lines.append("")
-    lines.append(f"完整报告：{meta.get('report_path', '(未落盘)')}")
-    if meta.get("report_html"):
-        lines.append(f"本机 HTML（可外发）：{meta['report_html']}")
-    return "\n".join(lines)
-
-
 def wecom_hook(cfg):
     """推送地址与来源。策略包下发优先（使用者零配置），其次 config.yaml，最后 .env。"""
     p = cfg["_workspace"] / "wecom.json"
@@ -4320,13 +4294,12 @@ def run_one(cfg, path, rulepack, rule_path, args):
         say(f"[报告] 本机 HTML：{_html.name}（双击即看，不受资料库权限限制）")
     say(f"[结论] {'通过' if passed else '未通过'} · 得分 {score} · 问题 {len(uniq)} 条")
 
+    # v2.1.2：run 只给发布方复现旧问题用，不再推企业微信。旧八行模板（规则包 /
+    # 得分 / blocker 计数 / 绝对路径）与八流程口径对不上，推到群里会被当成一次
+    # 正式审核结果，别人照着它放行就等于用旧标准放水。
     pushed = False
     if not args.no_push:
-        content = summary_for_wecom(meta, uniq, score, passed,
-                                    tester=tester_name(cfg, getattr(args, "tester", None)))
-        ok, msg = push_wecom(cfg, content, at_all=(not passed))
-        say(f"[企业微信] {'已推送' if ok else '未推送：' + msg}")
-        pushed = ok
+        say("[企业微信] run 为遗留通路，本次不推送（正式审核请用 audit）")
 
     save_run(cfg, {
         "content_hash": chash, "file": path.name, "rulepack": rule_id, "rulever": rule_ver,
@@ -6394,8 +6367,64 @@ def cmd_doctor(args):
     return 0
 
 
+def _guess_flow_for(stem):
+    """从文件名猜最可能的流程，只用于提示文案——真正选哪个流程由人定。"""
+    if not stem:
+        return None
+    region = "国内" if ("国内" in stem or "内地" in stem) else "国外"
+    if "选题" in stem:
+        stage = "选题"
+    elif "一卡" in stem:
+        stage = "一卡"
+    elif "二卡" in stem:
+        stage = "二卡"
+    elif any(k in stem for k in ("三卡", "全本", "完本", "全文")):
+        stage = "三卡"
+    else:
+        return None
+    want = region + stage
+    for _k, _f in flows_mod.list_all():
+        if _f.get("name") == want:
+            return want
+    return None
+
+
+def _legacy_run_block(args, cfg):
+    """run 停用提示：直接把能复制的 audit 命令摆出来，不让使用者去猜。"""
+    stem = ""
+    one = getattr(args, "file", None)
+    if one:
+        stem = Path(str(one)).stem
+    else:
+        try:
+            got = collect_files(cfg["_workspace"] / "inbox")
+        except OSError:
+            got = []
+        if got:
+            stem = got[0].stem
+    flow = _guess_flow_for(stem) or "国外选题"
+    sample = f'"{stem}.docx"' if stem else '"你的稿子.docx"'
+    return (
+        "run 不是正式审核通路，v2.1.2 起已停用。\n"
+        "\n"
+        "  run 是 1.x 时代按单个规则包切的旧流程，2.x 不再对外提供：\n"
+        "    不读八流程审核词、不进关卡账本、不占也不还当天的关卡机会；\n"
+        "    报告里只有「规则包」，没有「流程」和「通过线」，\n"
+        "    推送到群里的样子（剧本审查/规则包/blocker 计数/绝对路径）就是它，\n"
+        "    那不是一次正式审核的结果。\n"
+        "\n"
+        "  正式审核用 audit：\n"
+        f"      python3 review.py audit --flow {flow} --script {sample}\n"
+        "\n"
+        "  流程不确定：python3 review.py menu   （八个流程的清单、所需材料、通过线）\n"
+        "  发布方复现旧问题：原命令后加 --legacy（只出报告，不推企业微信）"
+    )
+
+
 def cmd_run(args):
     cfg = load_config(args.config, args.workspace)
+    if not getattr(args, "legacy", False):
+        die(_legacy_run_block(args, cfg))
     _n, _b = flush_wecom_outbox(cfg)
     if _n:
         say(f"[企业微信] 补发上次没推出去的消息 {_n} 条" + (f"（{_b} 条仍失败，留着下次）" if _b else ""))
@@ -6570,7 +6599,9 @@ def main():
     p.add_argument("--config")
     p.add_argument("--workspace")
 
-    p = sub.add_parser("run", help="执行审核")
+    p = sub.add_parser("run", help="（已停用）旧版单规则包审核，仅发布方 --legacy 复现用")
+    p.add_argument("--legacy", action="store_true",
+                   help="发布方复现旧问题用：按旧规则包跑一份，不推企业微信、不进关卡账本")
     p.add_argument("--config")
     p.add_argument("--workspace")
     p.add_argument("--rule", help="规则包 id 或路径")

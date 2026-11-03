@@ -6,3 +6,6 @@ gateway/gateway-cache.db
 gateway/gateway.log
 gateway/gateway-audit.jsonl
 gateway/gateway-usage.json
+
+# 审核词同步时的自动备份，不进仓库
+*.bak
