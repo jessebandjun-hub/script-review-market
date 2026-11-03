@@ -1195,6 +1195,301 @@ def push_pending(cfg, ids=None, want_report=True):
     return ok, bad, detail
 
 
+
+# ---------------------------------------------------------------- 报告重发
+# 群里没收到、资料库少一条、报告链接空着——这些都不该让人重跑审核（白花钱，
+# 还要再吃一次关卡机会）。本地记录里存着那次审核的全部要素（分数、流程、
+# 报告路径、内容指纹、token、耗时），重发就是拿它把缺的那一环补齐。
+# 四个环节可单独补：群消息 / 审核记录 / 报告文件 / 使用流水。
+# 写表前先按指纹查当天表，已有就不重写（要硬写加 --force）；--dry-run 只预演。
+
+RESEND_PARTS = ("record", "wecom", "report", "usage")
+
+
+def _resend_log_path(cfg):
+    return records_dir(cfg) / "resend_log.jsonl"
+
+
+def log_resend(cfg, info):
+    """每次重发留一行：事后能回答「这单到底补过没有、补的哪几环」。"""
+    try:
+        with open(_resend_log_path(cfg), "a", encoding="utf-8") as f:
+            f.write(json.dumps(info, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _field_name(fmap, key, default):
+    spec = fmap.get(key)
+    if isinstance(spec, dict):
+        return spec.get("name") or default
+    return spec or default
+
+
+def _flow_key_of(flow):
+    for k, v in flows_mod.FLOWS.items():
+        if v is flow or v.get("name") == (flow or {}).get("name"):
+            return k
+    return ""
+
+
+def _set_rec_field(cfg, rec, key, val):
+    """改本地记录文件里的一个字段（内存里也同步），失败不拦人。"""
+    rec[key] = val
+    name = str(rec.get("_file") or "")
+    if not name:
+        return
+    f = records_dir(cfg) / name
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        data[key] = val
+        f.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except (OSError, json.JSONDecodeError):
+        pass
+
+
+def pick_resend_records(cfg, args):
+    """按 --id / --file / --latest 定位要重发的记录。返回 (记录列表, 说明)。"""
+    recs = [r for r in _load_records(cfg) if r.get("mode") == "live"]
+    ids = [i.strip() for i in (getattr(args, "id", None) or []) if i.strip()]
+    if ids:
+        want = set(ids)
+        hit = [r for r in recs if r.get("id") in want]
+        got = {r.get("id") for r in hit}
+        miss = [i for i in ids if i not in got]
+        return hit, (f"本机找不到这些记录：{'、'.join(miss)}" if miss else "")
+    kw = str(getattr(args, "file", "") or "").strip()
+    if kw:
+        hit = [r for r in recs if kw in str(r.get("file") or "")]
+        if not hit:
+            return [], f"本机没有文件名含「{kw}」的正式记录"
+        return hit[-1:], ""
+    if getattr(args, "latest", False):
+        if not recs:
+            return [], "本机没有可重发的正式记录"
+        return [recs[-1]], ""
+    return [], ("要指定补哪一条：--id <记录id> / --latest / --file <剧本名关键字>"
+                "（先 `resend list` 看看有哪些）")
+
+
+def rebuild_wecom_text(cfg, rec):
+    """用记录里的字段重建群消息，与审核当时同一套模板（六行不变）。"""
+    flow = flows_mod.by_name(rec.get("flow"))
+    if not flow:
+        return "", (f"记录里的流程「{rec.get('flow')}」对不上当前审核词集"
+                    "（老流程名或本机审核词更旧）")
+    path = Path(str(rec.get("report_path") or ""))
+    # 结论按分数重算：老记录里的 conclusion 是当时那套规则写的（1.x 时代 80 分
+    # 就算「通过」），照抄会出现「82 分 · 通过线 90 · 结论通过」这种自相矛盾。
+    sc = rec.get("score")
+    if isinstance(sc, (int, float)):
+        verdict = "通过" if sc >= flows_mod.pass_score(flow) else "未通过"
+    else:
+        verdict = rec.get("conclusion") or ""
+    text = wecom_summary(
+        flow, rec.get("file") or "", sc,
+        verdict, (path if path.is_file() else None), [],
+        tester=rec.get("user") or "",
+        stats={"tokens": rec.get("tokens"), "cost": rec.get("cost_cny"),
+               "elapsed": rec.get("elapsed"), "chars": rec.get("chars"),
+               "episodes": rec.get("episodes"), "cached": False,
+               "mode": "live", "recheck": bool(rec.get("recheck")),
+               "prev_score": rec.get("prev_score") if rec.get("recheck") else None},
+        key=_flow_key_of(flow))
+    # 群里看到一条迟到的消息，得知道它不是刚审的：标注原审核时间。
+    ts = str(rec.get("ts") or "").strip()
+    if ts:
+        text += f"\n> 补发：本次审核完成于 {ts[:16]}，消息为事后补发"
+    return text, ""
+
+
+def _day_db_readonly(cfg, space_id, day):
+    """只找不建：某天日期文件夹里的「审核记录-那天」表。没有就返回空串。"""
+    day = str(day or "").strip()
+    if not day:
+        return ""
+    try:
+        top = space_call("space.workspace.list-nodes",
+                         {"spaceId": space_id, "limit": 200}, cfg=cfg)
+        folder = next((n for n in top.get("nodes") or []
+                       if (n.get("title") or "").strip() == day), None)
+        if not folder:
+            return ""
+        sub = space_call("space.workspace.list-nodes",
+                         {"spaceId": space_id, "parentNodeId": folder.get("id"),
+                          "limit": 200}, cfg=cfg)
+        title = f"审核记录-{day}"
+        hit = next((n for n in sub.get("nodes") or []
+                    if (n.get("title") or "").strip() == title
+                    and n.get("kind") == "database"), None)
+        return (hit.get("id") or "") if hit else ""
+    except SpaceError:
+        return ""
+
+
+def table_has_record(cfg, rec):
+    """这条记录在资料库当天表里到底有没有。返回 (True/False/None, 说明)。
+
+    None = 查不了（链路不可用/接口报错），**不能当成「没有」**，
+    否则一次网络抖动就会让人把同一条记录写第二遍。
+    """
+    st = record_settings(cfg)
+    fmap = st.get("fields") or {}
+    sid = str(st.get("space_id") or "").strip()
+    fp = str(rec.get("fingerprint") or "").strip()
+    if not sid:
+        return None, "策略包没下发 space_id，查不了重"
+    if not fp:
+        return None, "记录里没有内容指纹，查不了重"
+    if not space_preflight(cfg)[0]:
+        return None, "上报链路当前不可用（`records where` 看原因）"
+    day = str(rec.get("ts") or "")[:10]
+    db = _day_db_readonly(cfg, sid, day)
+    if not db:
+        return False, f"资料库里没有 {day} 的当天表，这条肯定没写进去"
+    try:
+        rows = space_call("space.database.query-database",
+                          {"databaseId": db, "pageSize": 500},
+                          timeout=30, cfg=cfg).get("results") or []
+    except SpaceError as e:
+        return None, f"查不了当天表：{e}"
+    fp_field = _field_name(fmap, "fingerprint", "文件指纹")
+    hit = [r for r in rows if str(r.get(fp_field) or "").strip() == fp]
+    return bool(hit), (f"当天表里已有 {len(hit)} 条同指纹记录" if hit else "当天表里没有这条")
+
+
+def resend_one(cfg, rec, parts, dry_run=False, force=False):
+    """给一条记录补齐指定环节。返回 [(环节名, 成功?, 说明)]。"""
+    out = []
+    st = record_settings(cfg)
+
+    if "wecom" in parts:
+        text, why = rebuild_wecom_text(cfg, rec)
+        if not text:
+            out.append(("群消息", False, why))
+        elif dry_run:
+            out.append(("群消息", True, "预演，未发送：\n" + text))
+        else:
+            flow = flows_mod.by_name(rec.get("flow")) or {}
+            sc = rec.get("score")
+            ok, msg = push_wecom(cfg, text,
+                                 at_all=(sc is None or sc < flows_mod.pass_score(flow)))
+            out.append(("群消息", ok,
+                        "已推送到群（群里会多一条）" if ok else f"没推出去：{msg}"))
+
+    if "report" in parts:
+        p = Path(str(rec.get("report_path") or ""))
+        sid = str(st.get("space_id") or "").strip()
+        if not p.is_file():
+            out.append(("报告", False, f"报告文件不在本机：{p or '（记录里没存路径）'}"))
+        elif not sid:
+            out.append(("报告", False, "策略包没下发 space_id"))
+        elif dry_run:
+            out.append(("报告", True, f"将上传 {p.name}"))
+        else:
+            try:
+                folder = date_folder(cfg, sid)
+                url = upload_report(sid, p, title=p.stem, cfg=cfg, parent_id=folder)
+            except (SpaceError, RuntimeError) as e:
+                out.append(("报告", False, f"上传失败：{e}"))
+            else:
+                _set_rec_field(cfg, rec, "report_url", url)
+                out.append(("报告", bool(url), url or "上传没返回链接"))
+
+    if "record" in parts:
+        found, note = table_has_record(cfg, rec)
+        if found is None and not force:
+            # 查不了 ≠ 没有。网络抖一下就把同一条写第二遍，比漏一条更难收拾，
+            # 所以查不了时默认不写，让人先看清链路（records where）再决定。
+            out.append(("审核记录", False,
+                        f"{note}；为免重复写，这条先不写（确认库里真没有再加 --force）"))
+        elif found and not force:
+            out.append(("审核记录", True,
+                        f"{note}，跳过不重写（确要再写一条加 --force）"))
+        elif dry_run:
+            out.append(("审核记录", True,
+                        f"{note}；将写入 {str(rec.get('ts') or '')[:10]} 的当天表"
+                        + ("（--force 强制再写一条）" if force else "")))
+        else:
+            _set_rec_field(cfg, rec, "synced", False)
+            ok_n, bad_n, detail = push_pending(cfg, ids=[rec.get("id")],
+                                               want_report=True)
+            ok = bad_n == 0 and ok_n > 0
+            out.append(("审核记录", ok, "；".join(detail) or "没有可上报的内容"))
+
+    if "usage" in parts:
+        if dry_run:
+            out.append(("使用流水", True, "将补一条问题表「正常」流水"))
+        else:
+            ok = report_usage(cfg, True, flow=str(rec.get("flow") or ""),
+                              script=str(rec.get("file") or ""),
+                              score=rec.get("score"), passed=rec.get("passed"),
+                              elapsed=float(rec.get("elapsed") or 0),
+                              report=str(rec.get("report_url") or ""),
+                              note="重发补记")
+            out.append(("使用流水", bool(ok),
+                        "已补一条" if ok else "没推上去，已落盘等下次自动补发"))
+    return out
+
+
+def cmd_resend(args):
+    cfg = load_config(args.config, args.workspace)
+
+    if args.action == "list":
+        days = int(getattr(args, "days", 7) or 7)
+        cut = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        rows = [r for r in _load_records(cfg)
+                if r.get("mode") == "live" and str(r.get("ts") or "") >= cut]
+        if not rows:
+            say(f"最近 {days} 天没有正式记录可重发")
+            return 0
+        say(f"最近 {days} 天可重发记录（{len(rows)} 条）：")
+        say(f"{'id':<22}{'时间':<18}{'剧本':<26}{'得分':>4}  {'库':<4}报告")
+        for r in rows:
+            p = Path(str(r.get("report_path") or ""))
+            sc = r.get("score")
+            say(f"{str(r.get('id', '')):<22}{str(r.get('ts', ''))[:16]:<18}"
+                f"{str(r.get('file', ''))[:24]:<26}"
+                f"{(f'{sc:g}' if isinstance(sc, (int, float)) else '—'):>4}  "
+                f"{'已' if r.get('synced') else '待':<4}{'有' if p.is_file() else '无'}")
+        say("「库」是本地标记、可能与实际不符；要核实用 `resend --id <id> --dry-run`")
+        return 0
+
+    recs, why = pick_resend_records(cfg, args)
+    if why:
+        say(f"[重发] {why}")
+    if not recs:
+        return 2
+    parts = list(args.only or ["record", "wecom"])
+    if getattr(args, "with_usage", False) and "usage" not in parts:
+        parts.append("usage")
+
+    bad = 0
+    for rec in recs:
+        sc = rec.get("score")
+        say(f"[重发] {rec.get('id')}　{rec.get('ts')}　{rec.get('file')}　"
+            f"{f'{sc:g} 分' if isinstance(sc, (int, float)) else '未评分'}　"
+            f"{rec.get('flow')}")
+        results = resend_one(cfg, rec, parts, dry_run=args.dry_run, force=args.force)
+        for name, okey, note in results:
+            say(f"  [{name}] {'✅' if okey else '❌'} {note}")
+            if not okey:
+                bad += 1
+        if not args.dry_run:
+            log_resend(cfg, {
+                "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "id": rec.get("id"), "file": rec.get("file"),
+                "score": rec.get("score"), "parts": parts,
+                "force": bool(args.force),
+                "result": "ok" if not bad else "partial",
+                "detail": [{"part": n, "ok": o, "note": str(t)[:300]}
+                           for n, o, t in results],
+            })
+    if args.dry_run:
+        say("[重发] 以上是预演，没发也没写；去掉 --dry-run 才真执行。")
+    return 0 if bad == 0 else 1
+
+
 def cmd_records(args):
     cfg = load_config(args.config, args.workspace)
     recs = _load_records(cfg)
@@ -7069,6 +7364,20 @@ def main():
     p.add_argument("--config")
     p.add_argument("--workspace")
 
+    p = sub.add_parser("resend", help="重发某次审核：群消息 / 审核记录 / 报告文件 / 使用流水")
+    p.add_argument("action", nargs="?", choices=["list"], help="list：列出本机最近可重发的记录")
+    p.add_argument("--id", nargs="*", help="按记录 id 重发（可多条）")
+    p.add_argument("--latest", action="store_true", help="重发本机最新一条")
+    p.add_argument("--file", help="按剧本文件名关键字重发（取最新一条匹配的）")
+    p.add_argument("--only", nargs="*", choices=list(RESEND_PARTS),
+                   help="只补其中几环（默认 record wecom）")
+    p.add_argument("--with-usage", action="store_true", help="顺带补一条问题表使用流水")
+    p.add_argument("--dry-run", action="store_true", help="只预演：不发、不写")
+    p.add_argument("--force", action="store_true", help="资料库里已有该条也再写一遍")
+    p.add_argument("--days", type=int, default=7, help="list 时看最近几天（默认 7）")
+    p.add_argument("--config")
+    p.add_argument("--workspace")
+
     p = sub.add_parser("issue", help="上报使用问题（报错/输出异常/推送失败），推到发布方的问题汇总表")
     p.add_argument("--problem", help="问题描述（现象、报错原文）")
     p.add_argument("--prompt", help="触发这次使用的用户原话/提示词")
@@ -7140,6 +7449,8 @@ def main():
         return cmd_quota(args)
     if args.cmd == "records":
         return cmd_records(args)
+    if args.cmd == "resend":
+        return cmd_resend(args)
     if args.cmd == "peek":
         return cmd_peek(args)
     if args.cmd == "issue":
