@@ -15,6 +15,7 @@
 """
 
 import hashlib
+import http.client
 import json
 import os
 import sqlite3
@@ -533,13 +534,20 @@ def call_openai(payload):
                 time.sleep(2 ** attempt)
                 continue
             raise RuntimeError(f"OpenAI 返回 {e.code}: {detail}") from e
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError) as e:
+        except (urllib.error.URLError, TimeoutError, ConnectionError,
+                http.client.HTTPException, json.JSONDecodeError, KeyError) as e:
+            # 上游中途掐断是**可重试**的：中转在长回答上经常直接关连接，
+            # 表现为 http.client.RemoteDisconnected / IncompleteRead /
+            # ConnectionResetError。v2.1.3 及以前这几个都不在捕获列表里，
+            # 异常一路冒到客户端，一次 300 秒的审核三次重试全废，还打出一整屏
+            # traceback 让使用者以为是自己配置错了。它们和超时是一类问题。
             last = e
-            audit({"event": "openai.error", "error": str(e), "attempt": attempt + 1})
+            audit({"event": "openai.error", "error": f"{type(e).__name__}: {e}",
+                   "attempt": attempt + 1})
             if attempt < retries - 1:
                 time.sleep(2 ** attempt)
                 continue
-            raise RuntimeError(f"OpenAI 调用失败: {e}") from e
+            raise RuntimeError(f"OpenAI 调用失败（{type(e).__name__}）：{e}") from e
     raise RuntimeError(f"OpenAI 调用失败: {last}")
 
 

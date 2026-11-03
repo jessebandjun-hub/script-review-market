@@ -11,6 +11,7 @@
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -1634,15 +1635,32 @@ def quota_state(cfg, user=None):
     with db_conn(cfg) as conn:
         row = conn.execute("SELECT granted FROM entitlement WHERE user=?", (user,)).fetchone()
         granted = int(row[0]) if row else 0
-        if mode == "run":
-            used = conn.execute("SELECT COUNT(*) FROM usage WHERE user=?", (user,)).fetchone()[0]
-        else:
-            used = conn.execute(
-                "SELECT COUNT(DISTINCT COALESCE(NULLIF(stem,''), file))"
-                " FROM usage WHERE user=?", (user,)).fetchone()[0]
-        scripts_today = [r[0] for r in conn.execute(
+        # 只有 status='done' 的那次审核才算占用名额：没出分（模型拒答/断流）、
+        # 结构不合格的失败记录照样留在库里供核对 token，但不能替使用者吃掉
+        # 一个当天剧本名额（HUAWEI 那本从头到尾没产出过一份有效报告，
+        # 却实打实占掉了一个）。老库没有 status 列的行按 done 处理。
+        # 读出来的标识统一过一遍 script_stem：2.0.2 时代写的是原始文件名，
+        # 不归一会和后来的记录对不上，同一剧本复查被判成新剧本又多扣一个。
+        def _norm_key(v):
+            v = str(v or "").strip()
+            return (script_stem(v) or v) if v else ""
+
+        keys = conn.execute(
             "SELECT DISTINCT COALESCE(NULLIF(stem,''), file) FROM usage"
-            " WHERE user=? AND day=?", (user, today)).fetchall()]
+            " WHERE user=? AND COALESCE(NULLIF(status,''),'done')='done'",
+            (user,)).fetchall()
+        if mode == "run":
+            used = conn.execute(
+                "SELECT COUNT(*) FROM usage WHERE user=?"
+                " AND COALESCE(NULLIF(status,''),'done')='done'",
+                (user,)).fetchone()[0]
+        else:
+            used = len({_norm_key(r[0]) for r in keys if _norm_key(r[0])})
+        today_keys = conn.execute(
+            "SELECT DISTINCT COALESCE(NULLIF(stem,''), file) FROM usage"
+            " WHERE user=? AND day=? AND COALESCE(NULLIF(status,''),'done')='done'",
+            (user, today)).fetchall()
+        scripts_today = sorted({_norm_key(r[0]) for r in today_keys if _norm_key(r[0])})
     # 跨机对账：同一账号在别的电脑上今天已经审过的剧本，也要占今天的名额。
     # 这一句就是「换台电脑还有额度」的补丁：本地没有、远端有，合起来才完整。
     remote_today = remote_day_scripts(cfg)
@@ -3237,12 +3255,20 @@ def call_gateway(cfg, payload):
                 time.sleep(2 ** attempt)
                 continue
             die(f"网关返回 {e.code}：{detail}")
-        except (urllib.error.URLError, TimeoutError) as e:
+        except (urllib.error.URLError, TimeoutError, ConnectionError,
+                http.client.HTTPException) as e:
+            # 连接被中途掐断（RemoteDisconnected / IncompleteRead / RST）跟超时
+            # 是一类问题：都不是使用者配错了，重试就可能好。以前只捕 URLError
+            # 和 TimeoutError，这几类直接冒出去打一整屏 traceback。
             last = e
             if attempt < retries - 1:
+                say(f"[网关] 连接中断（{type(e).__name__}），第 {attempt + 2} 次重试…")
                 time.sleep(2 ** attempt)
                 continue
-            die(f"网关不可达（{endpoint}）：{e}")
+            die(f"网关连接中断（{endpoint}）：{type(e).__name__}: {e}\n"
+                "  模型服务在生成长回答时把连接关掉了，通常重跑一次就能过。\n"
+                "  连续失败请查网关日志："
+                f"{SKILL_DIR / 'gateway' / 'gateway.log'}")
     die(f"网关调用失败：{last}")
 
 
@@ -4023,6 +4049,23 @@ def _report_total(text):
         return None
 
 
+def _score_section(text):
+    """取「二、整体结论」章节正文；找不到就退回全文。
+
+    维度分必须在这个章节里数。报告的第十节「正式付费卡点专项审核」会把卡点
+    得分再复述一次（【卡点得分】20／20），而全文扫描按名字去重——【正式付费
+    卡点】和【卡点得分】是两个名字，同一个 20 分就被加了两遍：一份 98 分、
+    完全自洽的报告被报成 118 分「不一致」，复查校验天天误报，人就不看了。
+    """
+    norm = _norm_scores(text)
+    sec = re.search(_SCORE_SEC_RE, norm, re.M)
+    if not sec:
+        return norm
+    rest = norm[sec.end():]
+    nxt = re.search(_ANY_SEC_RE, rest, re.M)
+    return rest[:nxt.start()] if nxt else rest
+
+
 def check_report_math(text):
     """分数自洽检查：各维度得分之和 vs 总分。
 
@@ -4031,7 +4074,7 @@ def check_report_math(text):
     """
     total = _report_total(text)
     parts = []
-    for m in _DIM_RE.finditer(_norm_scores(text)):
+    for m in _DIM_RE.finditer(_score_section(text)):
         name = m.group("name")
         if name.endswith("总分"):
             continue
@@ -4117,7 +4160,9 @@ def recheck_verify(prev_text, new_text, prev_score=None):
         problems.append(
             f"维度分加起来 {math_ok['sum']:g} 分，总分写的是 "
             f"{math_ok['total'] if math_ok['total'] is not None else '（没读到）'} 分")
-    if "【复查对照】" not in new_text:
+    # 章节名模型有时写成「【复查对照】」，有时写成「## 三、复查对照」。
+    # 只认带方括号的那种会把规范分节的报告误判成缺章节，复查校验天天报红。
+    if "复查对照" not in new_text:
         problems.append("缺【复查对照】章节")
     if not cnt:
         problems.append("缺结尾核对行（复查清单 N 条｜… ｜上次问题 M 条）")
@@ -5339,11 +5384,17 @@ def cmd_audit(args):
                 "  确实要看当时那份原文：加 --force 重跑（照旧出稿，仍不计机会、不放行）。")
 
     # 报告结构机器校验：评分块必须在「二、整体结论」章节内（审核词固定格式）。
-    # 违规不当掉结果——钱已经花了；标注违规、自动上报，让 agent 决定是否重审。
+    # v2.1.3 及以前只是 say 一句然后照常记账、照常推群——等于「明知这份报告
+    # 结构不合格，照样当成一次正式成绩发出去」。现在就按不合格处理：
+    # 不写关卡账本、不推企业微信、不占当天剧本名额，只落盘并标注要重跑。
+    # 钱已经花了是事实，但花掉的应该是 token，不该顺带放行一个项目。
     fmt_problems = format_verify(report, key)
+    struct_bad = bool(fmt_problems) and not args.mock
     if fmt_problems:
         for pb in fmt_problems:
             say(f"[格式校验] ⚠ {pb}")
+        if struct_bad:
+            say("[格式校验] 本次不计成绩：不写关卡账本、不推企业微信、不占当天剧本名额")
 
     # 复查的两道机器校验：分数自洽（维度之和 = 总分）+ 清单闭环（条数对得上）
     ver = recheck_verify(prev["text"], report, prev_score=prev["score"]) if recheck else None
@@ -5401,7 +5452,10 @@ def cmd_audit(args):
     if fmt_problems:
         body_text += ("\n---\n\n**[格式校验] 报告结构违规（机器校验）：**\n"
                       + "\n".join(f"- {pb}" for pb in fmt_problems)
-                      + "\n\n评分块必须整体放在「二、整体结论」章节内，本报告由 agent 决定是否重新审核。")
+                      + "\n\n评分块必须整体放在「二、整体结论」章节内。"
+                      + ("\n\n**本次不计成绩**：没有写关卡账本、没有推送企业微信、"
+                         "没有占用当天剧本名额。请原样重跑这条命令。"
+                         if struct_bad else ""))
     if ver:
         body_text += "\n---\n\n" + _machine_block(ver, prev)
     # 送审提示词留档：报告最底部，位置在报告本体与所有机器块之后。
@@ -5430,12 +5484,16 @@ def cmd_audit(args):
         # mock 不写账本：试跑留下的 0 分记录会被当成「这一关已经测过且没过」，
         # 转头把使用者的真实审核拦在门外（本机今天就撞上了：一次 --mock 试跑
         # 让《天使》的选题变成「测过未过」，后面真正送一卡直接被拦）。
-        if not args.mock:
+        # 结构不合格同样不写：账本只收有效成绩，收了就等于替这次审核放行。
+        if not args.mock and not struct_bad:
             gate_record(key, gate_project, score, recheck, gate_attempt_no, report_path.name)
         # 审完立刻告知关卡剩余次数（对外唯一展示的额度信息）
         _gst2 = gate_state(ledger_load(), gate_project, gate_line, gate_name,
                            datetime.now().strftime("%Y-%m-%d"))
-        if _gst2["passed"]:
+        if struct_bad:
+            say(f"[关卡] 本次不计入 {GATE_NAMES[gate_name]}（报告结构不合格），"
+                "这一关的次数与通过状态都没有变化")
+        elif _gst2["passed"]:
             _idx = GATE_ORDER.index(gate_name)
             _nxt = GATE_ORDER[_idx + 1] if _idx + 1 < len(GATE_ORDER) else None
             _sc = f"{score:g} 分" if score is not None else "见报告"
@@ -5447,12 +5505,14 @@ def cmd_audit(args):
             _left = gate_cap() - _gst2["attempts"]
             say(f"[关卡] {GATE_NAMES[gate_name]} 今日剩余 {_left} 次"
                 + ("（第 2 次必须是复查 --recheck）" if _left == 1 else ""))
-    if score is not None:
+    if score is not None and not struct_bad:
         if recheck and prev["score"] is not None:
             say(f"[结论] 总分 {score:g}/100（上次 {prev['score']:g}，{score - prev['score']:+g}）"
                 f" · {verdict or '见报告'}")
         else:
             say(f"[结论] 总分 {score:g}/100 · {verdict or '见报告'}")
+    elif struct_bad:
+        say("[结论] 报告结构不合格，本次不计成绩 · 见报告底部「格式校验」")
     if fmt_problems and not args.mock:
         # 结构违规自动上报：发布方在「使用问题汇总」里直接看到违规原因。
         # mock 报告本身没有真实评分块，必然缺结构 —— 不加这个判断，
@@ -5468,7 +5528,11 @@ def cmd_audit(args):
     tester = tester_name(cfg, getattr(args, "tester", None))
 
     pushed = False
-    if not args.no_push:
+    if struct_bad:
+        # 群里只发正式成绩。结构不合格的报告推出去，别人看到「78 分 · 通过」会
+        # 当成这一关过了，实际账本里什么都没有——宁可群里少一条，也不能发错一条。
+        say("[企业微信] 报告结构不合格，本次不推送（群里只发正式成绩）")
+    elif not args.no_push:
         summary = wecom_summary(
             flow, script_path.name, score, verdict, report_path, missing,
             tester=tester,
@@ -5500,7 +5564,18 @@ def cmd_audit(args):
     })
     if not args.mock:
         # 只记账不播报：额度与 token 消耗不再对外展示（关卡剩余次数见上方 [关卡] 行）
-        record_usage(cfg, script_path.name, key, model, tokens, "done", user=tester)
+        #
+        # 只有「出分且结构合格」才按 done 记：其余两种写不同的状态留档（token
+        # 照实折旧查得到），但不进当天剧本名额。原来无条件写 done，于是模型
+        # 拒答、断流、报告缺评分块这些情况全都白吃一个名额——HUAWEI 那本从
+        # 头到尾没产出过一份有效报告，当天额度却被扣掉了。
+        if struct_bad:
+            _ustatus = "format-bad"
+        elif score is None:
+            _ustatus = "no-score"
+        else:
+            _ustatus = "done"
+        record_usage(cfg, script_path.name, key, model, tokens, _ustatus, user=tester)
 
     rec = write_record(cfg, {
         "ts": ts, "file": script_path.name, "user": tester,
@@ -5508,8 +5583,9 @@ def cmd_audit(args):
         "flow": flow["name"], "rule": flow["rubric"], "rule_ver": flow["rubric_ver"],
         "model": model,
         "scenes": 0, "episodes": count_episodes(body), "chars": len(body),
-        "score": score,
-        "passed": bool(score is not None and score >= flows_mod.pass_score(flow)),
+        "score": None if struct_bad else score,
+        "passed": bool(not struct_bad and score is not None
+                       and score >= flows_mod.pass_score(flow)),
         "issues": 0, "blockers": 0,
         "tokens": tokens,
         "prompt_tokens": prompt_n, "cached_tokens": cached_n, "completion_tokens": out_n,
@@ -5525,15 +5601,21 @@ def cmd_audit(args):
     })
 
     if not args.mock:
-        # 每次审核一行使用记录：出分算正常，没出分/被拦算异常（发布方据此看整体）
-        _ok = score is not None
+        # 每次审核一行使用记录：出分且结构合格算正常，没出分/结构不合格算异常
+        # （发布方据此看整体）。结构不合格也算异常——它同样不是一次有效审核。
+        _ok = score is not None and not struct_bad
+        _note = ""
+        if struct_bad:
+            _note = "报告结构不合格，本次不计成绩：" + "；".join(fmt_problems)
+        elif not _ok:
+            _note = ("复用到一份没出分的旧结果，已拦下（未记机会）"
+                     if cache_reused else "报告没有出分")
         report_usage(
             cfg, _ok, flow=str(flow.get("name") or key), script=script_path.name,
-            score=score,
+            score=score if (score is not None and not struct_bad) else None,
             passed=(score >= flows_mod.pass_score(flow)) if _ok else None,
             elapsed=elapsed,
-            note="" if _ok else ("复用到一份没出分的旧结果，已拦下（未记机会）"
-                                 if cache_reused else "报告没有出分"))
+            note=_note)
     if rec.get("cost_cny"):
         hit = f"，缓存命中 {cached_n / prompt_n * 100:.0f}%" if prompt_n else ""
         say(f"[费用] 本次约 ¥{rec['cost_cny']:.2f}"
@@ -5553,6 +5635,12 @@ def cmd_audit(args):
         except Exception as e:  # 上报失败不影响审核结果，记录留本地等下次重推
             say(f"[资料库] 自动上报未完成（记录已留本地，可稍后 records push 重推）：{e}")
     say(f"[完成] 耗时 {time.time() - t0:.1f}s")
+    if struct_bad:
+        say("[未计成绩] 报告结构不合格：已落盘，但不进关卡账本、不推企业微信、不占当天名额。")
+        say("  先看报告底部「格式校验」那几条；最常见的是评分块写出了「二、整体结论」章节。")
+        say(f"  修好后重跑：python3 {Path(__file__).name} audit --flow {args.flow} "
+            f"--script \"{script_path.name}\"" + (" --recheck" if recheck else ""))
+        return 2
     return 0
 
 
@@ -5562,28 +5650,69 @@ def ensure_gateway_or_die(cfg):
         die(msg)
 
 
+# 引述往次成绩的行不能当本次分数。模型写复查报告时常见的句式是
+# 「上次正式结果 78／100分」「基线 78 分」「若按上轮标准…」，这些都不是本次成绩。
+_PREV_HINTS = ("上次", "上轮", "上回", "上一次", "上一版", "先前", "此前",
+               "基线", "往次", "前次", "同上次", "较上次")
+
+
+_SCORE_PATS = (
+    r"【[^】\n]*总分】\s*[：:]?\s*(\d{1,3}(?:\.\d)?)\s*(?:分)?\s*[／/]\s*100",
+    r"【[^】\n]*总分】\s*[：:]?\s*(\d{1,3}(?:\.\d)?)\s*分",
+    r"^[\s\-—•·>#|]*总分\s*[：:]\s*(\d{1,3}(?:\.\d)?)",
+    r"^[\s\-—•·>#|]*评分\s*[：:]\s*(\d{1,3}(?:\.\d)?)",
+)
+
+
+def _score_scope(report):
+    """取「本次成绩」可用的文本：只留带本次总分标签的行。
+
+    v2.1.3 及以前有一条兜底正则 `(\\d{1,3})[／/]100分`，正文里任何
+    「x／100分」都认。代价是：一份拒答报告写「本次暂缓审核……上次正式结果
+    78／100分」，就被读成本次 78 分——写进审核记录、按 78 分推群、还触发
+    未达标 @。报告明写「尚未评分」，系统却记了一个成绩。这是最坏的一种错：
+    它伪造的是一份看起来正常的记录，事后没人会怀疑。
+
+    所以只留两种行：带【XX总分】括号标签的，和以「总分：」「评分：」开头的。
+    「上次总分：78」以「上次」开头，自然被排除；而「【选题总分】85／100分
+    （较上次 +7）」带括号标签，仍然照收。
+    """
+    keep = []
+    for ln in _norm_scores(report).splitlines():
+        if "总分" not in ln and "评分" not in ln:
+            continue
+        body = ln.strip().lstrip("-—•·>#| \t")
+        bracket = "总分】" in ln
+        labelled = bool(re.match(r"^(总分|评分)\s*[：:]", body))
+        if not (bracket or labelled):
+            continue
+        # 引述往次的行整行弃用；带【XX总分】括号标签的行保留——
+        # 「【选题总分】85／100分（较上次 +7）」是本次成绩，不能因为
+        # 括号里提了一句上次就丢掉。
+        if not bracket and any(h in ln for h in _PREV_HINTS):
+            continue
+        keep.append(ln)
+    return "\n".join(keep)
+
+
 def extract_score(report):
     """从报告里抓总分，只做取值，不做规则判断。
 
-    模型不总是给数字（例如「暂不形成正式总分／100分」、「总分待补」），
+    只认**带标签**的写法（【XX总分】/「总分：」/「评分：」），不再拿裸的
+    「x／100分」兜底——裸文本分不清是本次成绩还是引述往次，宁可记成未评分，
+    也不能记一个假分。模型不总是给数字（「暂不形成正式总分」「总分待补」），
     这种情况返回 None，记录里显示为未评分，不要伪造 0 分。
     """
-    pats = (
-        r"【[^】\n]*总分】\s*(\d{1,3})\s*(?:分)?\s*[／/]\s*100",
-        r"【[^】\n]*总分】\s*(\d{1,3})\s*分",
-        r"总分[：:]\s*(\d{1,3})\s*(?:分)?\s*[／/]\s*100",
-        r"评分[：:]\s*(\d{1,3})\s*(?:分)?\s*[／/]\s*100",
-        r"(\d{1,3})\s*[／/]\s*100\s*分",
-    )
-    for pat in pats:
-        m = re.search(pat, report)
-        if m:
-            try:
-                v = int(m.group(1))
-            except ValueError:
-                continue
-            if 0 <= v <= 100:
-                return v
+    for scope in (_score_scope(report),):
+        for pat in _SCORE_PATS:
+            m = re.search(pat, scope, re.M)
+            if m:
+                try:
+                    v = float(m.group(1))
+                except ValueError:
+                    continue
+                if 0 <= v <= 100:
+                    return int(v) if v == int(v) else v
     return None
 
 

@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.3",
-  "issued_at": "2026-11-03T09:34:37+08:00",
+  "version": "2.1.4",
+  "issued_at": "2026-11-03T10:31:55+08:00",
   "issuer": "sandy",
-  "notes": "修 update 的两处硬伤。① 资产名前缀：v2.1.0 起 Release 资产从 script-review-expert-vX.zip 改成了 script-review-vX.zip，而 updater 只认旧前缀，结果停在 2.0.x 的机器看到「发现 v2.1.0，但没有可安装的分发 zip」就永远卡死，自己爬不出来（HUAWEI 那台实测卡在 v2.0.2）。现在两套前缀都认，并按 tag 同号优先；发版侧改成同一个包上传两个名字，新老 updater 都能装。② Windows 安装：原来「先删后拷」，cwd 停在 scripts/ 里或文件被占用时 WinError 32 会半途中断，留下 policy/ 已删、scripts/ 还残留的半坏目录，策略包一丢就退化成开发模式。现在先把 cwd 移出安装目录，再整体 rename 换位（同盘原子），拷新内容，自检不过就 rename 换回；退路模式下删不掉任何旧文件就立即中止，绝不进入拷一半的状态。",
+  "notes": "六处「机器校验形同虚设」的修补，全部围绕一件事——不合格的报告不能算成绩。① 分数提取只认带标签的写法（【XX总分】/「总分：」/「评分：」），删掉原来的裸 x／100分 兜底：一份写明「本次暂缓审核」的拒答报告里有「上次正式结果 78／100分」，被读成本次 78 分写进记录、按 78 分推群、还触发未达标 @。② 维度求和只在「二、整体结论」章节内数：第十节复述一次卡点得分，同一个 20 分被加两遍，98 分的自洽报告被报成 118 分不一致。③ 结构不合格不再照常放行：不写关卡账本、不推企业微信、不占当天名额，退出码 2 并给出重跑命令。④ 只有「出分且结构合格」才占当天剧本名额，拒答、断流、结构不合格只留 token 记录。⑤ 网关与客户端都把上游中途掐断（RemoteDisconnected / IncompleteRead / RST）当可重试错误，不再打一屏 traceback。⑥ 额度统计读库时统一归一剧本标识，2.0.2 时代写入的原始文件名不再被当成新剧本多扣一次。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "3b04d89b204d74c2",
-      "token_hash": "d59b5d21eede3f95f6bd53ea9ea00e7b521df77dccb011fd100c1f846882d263"
+      "salt": "d2bb53fd94fe3551",
+      "token_hash": "7a52bb6493fc41f638ca572559050afc7ad92ed12cf7a8e0860283caf4ad244b"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,16 +32,16 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "a10dc09d05a422418c9cc39f7c865cac7a5841f631425fe0eaa3ca7fffd0e544",
+    "scripts/review.py": "c1975207ee88fdd5afb2595ad21154b0439e9f1fdde418be3211e91bbd2a0189",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "d177fb30d4dab7df91ba98b091764925255ecfab48dada7db96a6db06a8c28e4",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
-    "gateway/server.py": "577b352b14c1478b0dbcca9cf2702db1a1aa1ebe2bfdae7f44d2bc0252ba819a",
+    "gateway/server.py": "5e616825a1268126630bc72c71b1467750809f8f97b931ceb12ec67859837871",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "059adbddf731d7ae13a2d3f770f758f73c1dd00868d6683df12e3d2c2798745c"
+    "SKILL.md": "f994d45997f86350236db4e7b87a0b57aa055dc318ba80451463b2678d3797fd"
   },
   "rubrics": {
     "set_version": "2026-11-02",
