@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.2",
-  "issued_at": "2026-11-03T09:29:30+08:00",
+  "version": "2.1.3",
+  "issued_at": "2026-11-03T09:34:37+08:00",
   "issuer": "sandy",
-  "notes": "停用 run 这条 v1 遗留通路。run 是 1.x 按单个规则包切块的旧审核，2.x 起八流程都走 audit；两条路并存的结果是有人（和人带的 agent）敲了 run，产出「剧本审查/规则包 content-compliance/blocker 计数/绝对路径」那种八行报告——没有流程、没有审核词、没有通过线，还不进关卡账本、不占不还当天机会，群里却看着像一次正式审核。现在 run 默认直接拒绝，并给出可复制的 audit --flow 命令（按文件名猜流程，只作提示）；发布方复现旧问题加 --legacy 仍可跑，但不再推企业微信，旧的八行模板已整体删除，避免任何路径再往群里发旧口径结论。jh157 等停在 2.0.5 的机器需先 update 才会拿到本拦截。",
+  "notes": "修 update 的两处硬伤。① 资产名前缀：v2.1.0 起 Release 资产从 script-review-expert-vX.zip 改成了 script-review-vX.zip，而 updater 只认旧前缀，结果停在 2.0.x 的机器看到「发现 v2.1.0，但没有可安装的分发 zip」就永远卡死，自己爬不出来（HUAWEI 那台实测卡在 v2.0.2）。现在两套前缀都认，并按 tag 同号优先；发版侧改成同一个包上传两个名字，新老 updater 都能装。② Windows 安装：原来「先删后拷」，cwd 停在 scripts/ 里或文件被占用时 WinError 32 会半途中断，留下 policy/ 已删、scripts/ 还残留的半坏目录，策略包一丢就退化成开发模式。现在先把 cwd 移出安装目录，再整体 rename 换位（同盘原子），拷新内容，自检不过就 rename 换回；退路模式下删不掉任何旧文件就立即中止，绝不进入拷一半的状态。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "520541130b51fb98",
-      "token_hash": "448a8419a6a545b613caa75f2460d117e850dd960c8080fc1a5d62389a73c433"
+      "salt": "3b04d89b204d74c2",
+      "token_hash": "d59b5d21eede3f95f6bd53ea9ea00e7b521df77dccb011fd100c1f846882d263"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "c954e933875f50fcaea5120710143b0706157c279366114f1fe305d8ac06681b",
+    "scripts/review.py": "a10dc09d05a422418c9cc39f7c865cac7a5841f631425fe0eaa3ca7fffd0e544",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",

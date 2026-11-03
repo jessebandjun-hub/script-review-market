@@ -2120,7 +2120,27 @@ def cmd_quota(args):
 
 
 UPDATE_REPO = "jessebandjun-hub/script-review-market"
+# v2.0.17 及以前的资产名是 script-review-expert-vX.zip；v2.1.0 起改用
+# script-review-vX.zip。只认旧前缀会让「停在 2.0.x 的机器」永远看不到新包——
+# 它会报「发现 vX，但没有可安装的分发 zip」然后卡死，自己爬不出来。
 _UPDATE_ASSET_PREFIX = "script-review-expert-v"
+_UPDATE_ASSET_PREFIX_ALT = "script-review-v"
+
+
+def _pick_update_asset(rel, tag):
+    """从 release 里挑可安装的 zip：两套命名都认，优先与 tag 同号的那份。"""
+    assets = [a for a in (rel.get("assets") or [])
+              if str(a.get("name", "")).endswith(".zip")
+              and str(a.get("name", "")).startswith(
+                  (_UPDATE_ASSET_PREFIX, _UPDATE_ASSET_PREFIX_ALT))]
+    if not assets:
+        return None
+    ver = str(tag or "").lstrip("vV").strip()
+    if ver:
+        for a in assets:
+            if ver in str(a.get("name", "")):
+                return a
+    return assets[0]
 
 
 def _ver_tuple(v):
@@ -2271,9 +2291,7 @@ def cmd_update(args):
             say(f"[更新] 已是最新版本 v{local_ver}（远端 {tag}）。"
                 f"想验证安装包可加 --force 重装一遍")
         return 0
-    asset = next((a for a in (rel.get("assets") or [])
-                  if str(a.get("name", "")).startswith(_UPDATE_ASSET_PREFIX)
-                  and str(a.get("name", "")).endswith(".zip")), None)
+    asset = _pick_update_asset(rel, tag)
     if not asset:
         say(f"[更新] 发现 {tag}，但没有可安装的分发 zip（请发布方确认资产已上传）")
         return 1
@@ -2345,24 +2363,58 @@ def cmd_update(args):
             say(f"[更新] 新包版本 {new_ver or '?'} 与 release {tag} 不一致，放弃安装（当前版本未动）")
             return 1
 
-        # ---- 备份 ----
-        # 备份绝不能放在 skills/ 目录里：客户端会把任何含 SKILL.md 的子目录都当技能，
+        # ---- 备份与换位 ----
+        # 备份不能放在 skills/ 目录里：客户端会把任何含 SKILL.md 的子目录都当技能，
         # 几个 .bak-* 并列就是同名技能出现多次，扫描顺序一变就可能跑回旧代码。
+        #
+        # 也不能「先删后拷」：Windows 上 cwd 停在安装目录里、或某个文件被占用时，
+        # 删除会半途失败，留下「policy/ 已删、scripts/ 还在」的半坏目录（2.0.x 实测踩过，
+        # 策略包一丢就退化成开发模式）。改成整体换位：同盘 rename 是原子的，
+        # 任何时刻磁盘上都只有一份完整安装。
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         bdir = Path.home() / ".script-review" / "backups"
         backup = bdir / f"{SKILL_DIR.name}-{stamp}"
-        bak_ok = False
         try:
             bdir.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(SKILL_DIR, backup,
-                            ignore=shutil.ignore_patterns("__pycache__", "._*"))
-            bak_ok = True
+        except OSError:
+            pass
+
+        # cwd 绝不能留在安装目录里：Windows 不允许重命名/删除当前工作目录（WinError 32）
+        try:
+            os.chdir(tempfile.gettempdir())
+        except OSError:
+            pass
+
+        swopped = False          # True = 旧目录已整体移到 backups，磁盘上没有半成品
+        bak_ok = False
+        try:
+            os.rename(SKILL_DIR, backup)
+            swopped = bak_ok = True
             say(f"[更新] 旧版本已备份：{backup}")
-        except OSError as e:  # noqa: BLE001  备份失败不该挡住升级，但要让人知道
-            say(f"[更新] 备份失败（继续安装，但装坏就回不去了）：{e}")
+        except OSError as e:
+            # 跨盘、被占用、权限不足都会走到这里：退回「复制一份备份 + 逐条替换」
+            say(f"[更新] 无法整体移走旧目录（{type(e).__name__}: {e}），改用逐条替换")
+            try:
+                shutil.copytree(SKILL_DIR, backup,
+                                ignore=shutil.ignore_patterns("__pycache__", "._*"))
+                bak_ok = True
+                say(f"[更新] 旧版本已备份：{backup}")
+            except OSError as e2:  # noqa: BLE001  备份失败不该挡住升级，但要让人知道
+                say(f"[更新] 备份失败（继续安装，但装坏就回不去了）：{e2}")
 
         def _rollback(reason):
-            """把技能目录还原成刚备份的样子。返回是否还原成功。"""
+            """还原成安装前的样子：换位过的用 rename 换回，否则从备份拷回。"""
+            if swopped:
+                say(f"[更新] {reason}，正在换回旧版本…")
+                try:
+                    _safe_rmtree(SKILL_DIR)
+                    os.rename(backup, SKILL_DIR)
+                    say(f"[更新] 已换回 v{local_ver}（旧目录 {backup}）")
+                    return True
+                except Exception as e2:  # noqa: BLE001
+                    say(f"[更新] 换回失败：{e2}\n"
+                        f"  完整旧版本在 {backup}，把它重命名回 {SKILL_DIR} 即可")
+                    return False
             if not bak_ok:
                 say(f"[更新] {reason}。没有可用备份，无法自动还原——"
                     f"请把分发包解压后手工覆盖 {SKILL_DIR}")
@@ -2393,28 +2445,36 @@ def cmd_update(args):
         except Exception as e:  # noqa: BLE001
             say(f"[网关] 停止失败（继续尝试安装）：{e}")
 
-        # ---- 替换：只清分发包管理的条目，本机多出来的文件不动 ----
-        managed = {p.name for p in new_root.iterdir() if p.name != "__pycache__"}
+        # ---- 落地：换位过的直接拷成正式目录；否则逐条替换（每步失败都要抛）----
         try:
-            for item in SKILL_DIR.iterdir():
-                if item.name in managed:
+            if swopped:
+                shutil.copytree(new_root, SKILL_DIR,
+                                ignore=shutil.ignore_patterns("__pycache__"))
+            else:
+                managed = {p.name for p in new_root.iterdir() if p.name != "__pycache__"}
+                stuck = []
+                for item in SKILL_DIR.iterdir():
+                    if item.name in managed:
+                        if item.is_dir():
+                            if not _safe_rmtree(item):
+                                stuck.append(item.name)
+                        else:
+                            try:
+                                item.unlink()
+                            except OSError:
+                                stuck.append(item.name)
+                if stuck:
+                    # 删不掉就绝不能继续拷：那正是「先删后拷」变成半坏目录的入口
+                    raise OSError(f"旧文件被占用删不掉：{'、'.join(sorted(set(stuck)))}"
+                                  f"（多半是有终端/编辑器停在该目录里）")
+                for item in new_root.iterdir():
+                    if item.name == "__pycache__":
+                        continue
+                    dest = SKILL_DIR / item.name
                     if item.is_dir():
-                        _safe_rmtree(item)
+                        shutil.copytree(item, dest, dirs_exist_ok=True)
                     else:
-                        try:
-                            item.unlink()
-                        except OSError:
-                            pass
-            for item in new_root.iterdir():
-                if item.name == "__pycache__":
-                    continue
-                dest = SKILL_DIR / item.name
-                if item.is_dir():
-                    # 删不掉就覆盖：否则旧目录残留会让 copytree 抛 FileExistsError，
-                    # 更新停在「已备份、未替换」，整个技能目录处于半坏状态。
-                    shutil.copytree(item, dest, dirs_exist_ok=True)
-                else:
-                    shutil.copy2(item, dest)
+                        shutil.copy2(item, dest)
             for cache in SKILL_DIR.rglob("__pycache__"):
                 shutil.rmtree(cache, ignore_errors=True)
         except Exception as e:  # noqa: BLE001
