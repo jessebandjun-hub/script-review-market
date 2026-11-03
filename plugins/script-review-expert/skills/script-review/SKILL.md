@@ -385,7 +385,7 @@ python3 $CLI records where                 # 卡在哪：组件 / 目标 / 可�
 |---|---|---|
 | 没找到 space_api.py | 本机没有客户端组件，或装在非常规位置 | 重开/重装 WorkBuddy 客户端（组件自带）；仍找不到就 `SCRIPT_REVIEW_SPACE_API=<绝对路径>`，或写进 `config.yaml` 的 `records.space_api` |
 | 客户端模式，脚本不能直连 | 新版组件要求会话内换票，Python 进程自取不到 token | 由 agent 用 library 技能写表，见下面四步 |
-| 上报目标未配置 | 策略包 `records/settings.json` 丢了 | `python3 $CLI policy verify` 看是否被改坏，不一致就找发布方重发 |
+| 上报目标未配置 | 策略包 `records/settings.json` 丢了 | `python3 $CLI policy info` 看是否被改坏，不一致就找发布方重发 |
 
 **第四类：报错含 `perm` 或 `12607`（空间权限被拒）**——使用人的 WorkBuddy 账号没有「剧本审核记录」空间的权限。必须把策略包下发的申请链接原样告诉用户（输出里会带「点这个链接申请」）：用户点开申请 → 管理员批准 → 用户在客户端里打开一次该空间 → `records push` 补报。没有权限时自动上报也推不上去（同一个空间），诊断记录会留在本机 `records/issues/`，批准后随下次推送一起上去。
 

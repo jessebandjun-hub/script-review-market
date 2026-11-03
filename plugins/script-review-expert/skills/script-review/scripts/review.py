@@ -2,10 +2,10 @@
 """私有剧本审核 CLI —— 扫描剧本 -> 按规则包调用 GPT 网关 -> 出报告 -> 推企业微信
 
 用法：
-    python3 review.py init   --workspace ./demo
-    python3 review.py run    --workspace ./demo --rule content-compliance --mock
-    python3 review.py run    --rule 内容合规-v3            # 正式调用网关
-    python3 review.py check                                 # 探测网关存活
+    python3 review.py init                                   # 初始化工作区
+    python3 review.py menu                                   # 八个流程的清单与所需材料
+    python3 review.py audit  --flow 国外选题 --script 选题.docx   # 正式审核
+    python3 review.py check                                  # 探测网关存活
 """
 
 import argparse
@@ -6260,7 +6260,7 @@ def cmd_doctor(args):
     rst = record_settings(cfg)
     line("上报目标", bool(rst.get("space_id") and rst.get("database_id")),
          rst.get("database_url") or "未配置",
-         "策略包没下发上报目标，先跑 python3 review.py policy verify 看是不是被改坏了")
+         "策略包没下发上报目标，先跑 python3 review.py policy info 看是不是被改坏了")
     ok_s, why_s, fix_s = space_preflight(cfg)
     if ok_s:
         try:
@@ -6363,7 +6363,10 @@ def cmd_doctor(args):
         say("")
         say("改完 .env 后跑 python3 review.py doctor 复查。")
         return 1
-    say("全部就绪。把剧本丢进 inbox 后执行：python3 review.py run")
+    # 这句话每个新装机器、每次体检都会看到，是使用者学命令的第一来源。
+    # 2.x 只有 audit 一条正式通路，写 run 会把人（和他带的 agent）带去旧规则包。
+    say('全部就绪。审核：python3 review.py audit --flow 国外选题 --script "稿子.docx"')
+    say("  八个流程与所需材料：python3 review.py menu")
     return 0
 
 

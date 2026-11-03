@@ -1,7 +1,7 @@
 {
   "format": "script-review-policy/1",
   "version": "2.1.2",
-  "issued_at": "2026-11-03T09:25:52+08:00",
+  "issued_at": "2026-11-03T09:29:30+08:00",
   "issuer": "sandy",
   "notes": "停用 run 这条 v1 遗留通路。run 是 1.x 按单个规则包切块的旧审核，2.x 起八流程都走 audit；两条路并存的结果是有人（和人带的 agent）敲了 run，产出「剧本审查/规则包 content-compliance/blocker 计数/绝对路径」那种八行报告——没有流程、没有审核词、没有通过线，还不进关卡账本、不占不还当天机会，群里却看着像一次正式审核。现在 run 默认直接拒绝，并给出可复制的 audit --flow 命令（按文件名猜流程，只作提示）；发布方复现旧问题加 --legacy 仍可跑，但不再推企业微信，旧的八行模板已整体删除，避免任何路径再往群里发旧口径结论。jh157 等停在 2.0.5 的机器需先 update 才会拿到本拦截。",
   "policy": {
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "e93e3292f23146ad",
-      "token_hash": "ca9f0ae6112cb0e3966fa76453aaf50031befe8a019f96107d9e24a641ac8cb0"
+      "salt": "520541130b51fb98",
+      "token_hash": "448a8419a6a545b613caa75f2460d117e850dd960c8080fc1a5d62389a73c433"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "19b6e9b3071270df086ad5971e23232c73ad8bf62d94d4c381b38d1cebf4aaa2",
+    "scripts/review.py": "c954e933875f50fcaea5120710143b0706157c279366114f1fe305d8ac06681b",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,7 +41,7 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "577b352b14c1478b0dbcca9cf2702db1a1aa1ebe2bfdae7f44d2bc0252ba819a",
     "gateway/gateway.yaml": "6b53705798b13100c61c77dfd774f7df60035938a09e8b485e519a81ae54a209",
-    "SKILL.md": "d4d2e66eb0c492b90e10d044e63330e7efaf3b0a7c95ca354115cad1130f96a4"
+    "SKILL.md": "059adbddf731d7ae13a2d3f770f758f73c1dd00868d6683df12e3d2c2798745c"
   },
   "rubrics": {
     "set_version": "2026-11-02",
