@@ -16,7 +16,7 @@ tmp = Path(tempfile.mkdtemp(prefix="sr-219-"))
 (tmp / "records").mkdir(); (tmp / "logs").mkdir()
 cfg = {"_workspace": tmp, "records": {}}
 
-# ---- 1) report_usage：push_issue 抛错 -> 落盘文件存在，flush_issues 能补发 ----
+# ---- 1) 正常流水：v2.1.14 起不再写问题表（审核记录表里已经有了）----
 orig_push_issue = R.push_issue
 calls = {"n": 0}
 def fake_fail(cfg2, rec):
@@ -26,11 +26,18 @@ R.push_issue = fake_fail
 
 r1 = R.report_usage(cfg, True, flow="国外二卡", script="《断亲后》.docx",
                     score=93, passed=True, elapsed=545.0)
-ok(r1 is False, "推送失败时 report_usage 返回 False（不中断审核语义不变）")
+ok(r1 is True, "正常流水返回 True（不中断审核语义不变）")
+ok(calls["n"] == 0, f"正常流水不推问题表 -> push_issue 调用 {calls['n']} 次")
+ok(not list(R.issues_dir(cfg).glob("*.json")), "正常流水不落盘")
+
+# ---- 1b) 异常 + 推送失败 -> 照旧落盘一条，等 flush_issues 补发 ----
+r1b = R.report_usage(cfg, False, flow="国外二卡", script="《断亲后》.docx",
+                     score=93, note="模型未出分")
+ok(r1b is False, "异常且推送失败时返回 False（不中断审核语义不变）")
 files = list(R.issues_dir(cfg).glob("*.json"))
 ok(len(files) == 1 and "-u-" in files[0].name, f"落盘一条 -u- 文件 -> {[f.name for f in files]}")
 rec = json.loads(files[0].read_text(encoding="utf-8"))
-ok(rec.get("result") == "正常" and "93" in rec.get("problem", "")
+ok(rec.get("result") == "异常" and "模型未出分" in rec.get("problem", "")
    and rec.get("synced") is False, f"落盘内容完整 -> {rec.get('problem','')[:40]}")
 
 # ---- 2) flush_issues 补发：换 push_issue 为成功版 -> 标 synced 并回写 ----

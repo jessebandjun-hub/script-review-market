@@ -3316,6 +3316,8 @@ def cmd_gate(args):
     action = getattr(args, "action", None) or "status"
     if action == "void":
         return _gate_void_cmd(args)
+    if action == "reopen":
+        return _gate_reopen_cmd(args)
     return _gate_status(args)
 
 
@@ -3379,6 +3381,43 @@ def _gate_void_cmd(args):
         left = max(0, cap - st["attempts"])
         say(f"[关卡] {GATE_NAMES[gate]} 今日已用 {st['attempts']}/{cap}，剩余 {left} 次"
             + ("（第 2 次必须是复查：加 --recheck）" if st["attempts"] == 1 else ""))
+    return 0 if ok else 1
+
+
+def _gate_reopen_cmd(args):
+    """发布方纠错通道：把「分数够但结论不放行」的已通过记录改判为不作数。"""
+    cfg = _CFG_REF
+    adm, why = is_admin(cfg, getattr(args, "admin_token", None))
+    if not adm:
+        die("gate reopen 是发布方通道，" + why)
+    reason = (getattr(args, "reason", "") or "").strip()
+    if not reason:
+        die("gate reopen 必须写 --reason：改判别人的成绩，理由要留痕。\n"
+            "  例：--reason v2.1.13 把 ≥90 分当通过，报告实际写「修改后复审」")
+    line = gate = None
+    project = None
+    flow_name = ""
+    if getattr(args, "flow", None):
+        key, flow = flows_mod.resolve(args.flow)
+        if not key:
+            die(f"未知流程：{args.flow}")
+        line, gate = gate_of(key)
+        if gate not in GATE_ORDER:
+            die(f"{flow['name']} 不是关卡流程，没有通过记录可改判。")
+        flow_name = flow["name"]
+    if getattr(args, "script", None):
+        project = Path(args.script).stem
+    if not project and not gate and not getattr(args, "all", False):
+        die("要么用 --flow + --script 指定一关，要么加 --all 全量扫描所有项目。\n"
+            "  全量扫描会逐条打开报告重读结论，慢但一次纠完。")
+    if getattr(args, "all", False):
+        line = gate = None      # 全量：不限关卡
+    ok, msg = gate_reopen(project, line, gate, day=getattr(args, "day", None),
+                          reason=reason, apply=not getattr(args, "dry_run", False),
+                          force=getattr(args, "force", False), cfg=cfg)
+    say(("[改判] " if ok else "[未改判] ") + msg)
+    if ok and not getattr(args, "dry_run", False):
+        say("[提示] 改判后重跑 gate status 核对；使用者下次审核会按新的未通过状态算机会。")
     return 0 if ok else 1
 
 
@@ -4055,38 +4094,28 @@ def report_issue(cfg, kind, problem, prompt="", output="", report_url="", result
 
 def report_usage(cfg, ok, flow="", script="", score=None, passed=None,
                  elapsed=0.0, report="", note=""):
-    """每次审核留一条使用记录：正常的标「正常」，异常的标「异常」。
+    """审核没走完时记一条「异常」；走完的正常流水一律不写问题表。
 
     与 report_issue 的分工：那边记「哪里坏了」（可能多条、带调用栈和原文），
-    这里记「这一次到底成没成」（一次审核一条）。发布方看这张表就知道谁在
-    哪天跑了哪个流程、出了几分、卡在哪一步，不必再让人复现一遍。
+    这里记「这一次没成」（一次审核一条）。发布方看这张表就知道谁卡在哪一步，
+    不必再让人复现一遍。
 
-    落盘：推不上去就留文件，flush_issues 下次补发。以前推不上直接丢，
-    「群里推了、问题表正常流水却永远缺一条」查无可查——正是这条静默丢弃
-    让使用人的审核看起来「没发生过」。
+    v2.1.14 起正常不再收录：这张表是「问题记录」，而一次审核成没成、出了几分、
+    耗时多少，审核记录表里已经有一整行。两边都写的结果是每天二十几条「正常」
+    把真问题淹掉——实测 34 条里 21 条是正常，翻十条才见一个异常，等于没这张表。
+    要回看某次正常审核，去审核记录表；这里只留异常。
     """
     if _REPORTS_MUTED:
         return False
-    user = account_label(cfg)
     if ok:
-        bits = [f"{flow} 完成" if flow else "审核完成"]
-        if score is not None:
-            try:
-                bits.append(f"{float(score):g} 分")
-            except (TypeError, ValueError):
-                bits.append(f"{score} 分")
-        if passed is not None:
-            bits.append("已过线" if passed else "未过线")
-        if elapsed:
-            bits.append(f"耗时 {elapsed:.0f} 秒")
-        problem = " · ".join(bits)
-    else:
-        problem = note or "本次审核没有走完"
-        if score is not None:
-            try:
-                problem += f"（得分 {float(score):g}）"
-            except (TypeError, ValueError):
-                problem += f"（得分 {score}）"
+        return True
+    user = account_label(cfg)
+    problem = note or "本次审核没有走完"
+    if score is not None:
+        try:
+            problem += f"（得分 {float(score):g}）"
+        except (TypeError, ValueError):
+            problem += f"（得分 {score}）"
     rec = {
         "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         # 「日期」是给表里筛/分组用的纯文本 YYYY-MM-DD：
@@ -4407,6 +4436,15 @@ def find_prev_report(cfg, key, stem, explicit=None):
         # 但逐条核对的对象是残缺报告，越修越偏（v2.1.8：实测 68 分坏报告被当基线提示）。
         if format_verify(text, key):
             continue
+        # v2.1.14：算术不闭合的坏报告同样不能当基线。实测 91≠89 那份被下一轮
+        # 复查当成基线，复查对照直接变成「已修复 0／未修改 8」，与上一轮的
+        # 「已修复 9」自相矛盾，越修越偏；另一份更狠——基线是假 100 分，
+        # 1902 个输出 token 就生成了「0 条待改」的通过报告，还进了账本。
+        _math = check_report_math(text)
+        if _math["dims"] and not _math["ok"]:
+            continue
+        if "本次不计成绩" in text:
+            continue
         if _report_total(text) is None \
                 or len(_strip_machine_block(text)) < _MIN_BASELINE_CHARS:
             continue
@@ -4577,9 +4615,98 @@ def check_report_math(text):
         uniq.append(p)
     got_sum = round(sum(p[1] for p in uniq), 1)
     full_sum = round(sum(p[2] for p in uniq), 1)
-    ok = bool(uniq) and total is not None and abs(got_sum - total) <= 0.5
+    # 满分不一定是 100：实测二卡出过「10 项 × 20 分」的维度块，每项写「20／20分」，
+    # 加和 200，被判「维度分与总分不一致」直接不计成绩——钱花了、报告废了，
+    # 而报告本身一处没算错。满分明显不是百分制时先按比例折算，折算后仍对不上
+    # 才算真错。容差给 3 分：折算会引入四舍五入误差，卡 0.5 会误伤。
+    cmp_sum, tol, scale = got_sum, 0.5, ""
+    if full_sum and abs(full_sum - 100) > 10:
+        cmp_sum = round(got_sum * 100.0 / full_sum, 1)
+        tol = 3.0
+        scale = f"维度块满分为 {full_sum:g}，已折算为百分制 {cmp_sum:g} 分"
+    ok = bool(uniq) and total is not None and abs(cmp_sum - total) <= tol
     return {"total": total, "sum": got_sum, "full_sum": full_sum,
-            "dims": len(uniq), "ok": ok}
+            "cmp_sum": cmp_sum, "scale": scale, "dims": len(uniq), "ok": ok}
+
+
+# 报告结论的固定取值（各关审核词都要求输出【最终审核结论】/【最终结论】）。
+# 放行判据必须读这一行：审核词写的是「达到 90 分仍须满足全部硬性过稿条件，
+# 才能直接通过」——90 分是必要条件，不是充分条件。脚本以前只看分数，
+# 于是 91/94/95/98 分却写着「修改后复审」的报告被记成「已通过、可进下一关」，
+# 账本随之锁死，用户既不能重审也不能改判（实测 4 个项目撞上）。
+_VERDICT_WORDS = (
+    ("pass", "直接通过"),
+    ("recheck", "修改后复审"),
+    ("rebuild", "重大问题需重修"),
+    ("risk", "严重合规风险"),
+    ("risk", "严重风险"),
+    ("hold", "材料待补"),
+)
+_VERDICT_NAMES = {
+    "pass": "直接通过", "recheck": "修改后复审", "rebuild": "重大问题需重修",
+    "risk": "严重合规风险需先处理", "hold": "材料待补", "unknown": "未写明最终结论",
+}
+# 「不能直接通过」「无法直接通过」里含「直接通过」，先判否定再判正面词
+_VERDICT_NEG = ("不能直接通过", "无法直接通过", "不予通过", "不通过", "不放行")
+_ALLOW_RE = re.compile(r"是否允许进入下一关[^\n]{0,24}?(?P<v>不允许|否|允许|是)")
+
+
+def _verdict_of_tail(tail):
+    """从结论标签后面那一小段话里判出放行档位。"""
+    if any(neg in tail for neg in _VERDICT_NEG):
+        for code, word in _VERDICT_WORDS[1:]:
+            if word in tail:
+                return code
+        return "hold"
+    for code, word in _VERDICT_WORDS:
+        if word in tail:
+            return code
+    return "unknown"
+
+
+def report_verdict(text):
+    """读报告正文自己给出的放行结论，返回 {verdict, allow, allow_blocked, text}。
+
+    只在「整体结论」章节里找（引述上一轮报告的地方也带【最终审核结论】，
+    全文扫会把上次的结论当成这次的）；章节里找不到才退回全文取最后一处。
+    """
+    norm = _norm_scores(text)
+
+    def _scan(blob, last=False):
+        hits = []
+        for label in ("最终审核结论", "最终结论"):
+            for m in re.finditer(r"【" + label + r"】", blob):
+                tail = blob[m.end():m.end() + 80].replace("\n", " ").strip()
+                hits.append((m.start(), _verdict_of_tail(tail), tail[:40]))
+        if not hits:
+            return None
+        hits.sort()
+        pick = hits[-1] if last else hits[0]
+        return pick[1], pick[2]
+
+    hit = _scan(_score_section(norm)) or _scan(norm, last=True)
+    allow = None
+    m = _ALLOW_RE.search(_score_section(norm)) or _ALLOW_RE.search(norm)
+    if m:
+        allow = m.group("v") in ("是", "允许")
+    verdict = hit[0] if hit else "unknown"
+    return {
+        "verdict": verdict,
+        "allow": allow,
+        # 报告自己说「不允许进入下一关」时，哪怕分数够、结论写「直接通过」，
+        # 也按不放行处理：两份自相矛盾的结论里取严的那个。
+        "allow_blocked": allow is False,
+        "text": hit[1] if hit else "",
+    }
+
+
+def verdict_passes(v):
+    """这份报告能不能放行。verdict 缺失（老报告）时才退回按分数判。"""
+    if not v:
+        return True
+    if v.get("verdict") == "unknown":
+        return not v.get("allow_blocked")
+    return v.get("verdict") == "pass" and not v.get("allow_blocked")
 
 
 def count_prev_issues(text):
@@ -4646,7 +4773,9 @@ def recheck_verify(prev_text, new_text, prev_score=None):
         # 也可能是压根没写维度分。不核对就放过等于没校验，必须说出来。
         problems.append("没读到各维度得分（【XX】x／y 分、【XX】：x/分、【XX】x 分等写法都认），无法核对总分是否等于维度之和")
     elif not math_ok["ok"]:
-        _p = (f"维度分加起来 {math_ok['sum']:g} 分，总分写的是 "
+        _p = (f"维度分加起来 {math_ok['sum']:g} 分"
+              + (f"（{math_ok['scale']}）" if math_ok.get("scale") else "")
+              + f"，总分写的是 "
               f"{math_ok['total'] if math_ok['total'] is not None else '（没读到）'} 分")
         problems.append(_p)
         hard.append(_p)
@@ -4698,7 +4827,8 @@ def _machine_block(ver, prev):
            f"未修改 {cnt['unfixed']}／无法核实 {cnt['unknown']}）"
            if all(k in cnt for k in ("fixed", "partial", "unfixed", "unknown")) else ""),
         f"- 维度分合计：{math['sum']:g} 分／总分 {total} 分"
-        + ("（一致）" if math["ok"] else "（不一致，说明报告里的分数加减有误）"),
+        + ("（一致）" if math["ok"] else "（不一致，说明报告里的分数加减有误）")
+        + (f"\n- 折算：{math['scale']}" if math.get("scale") else ""),
     ]
     if ver["problems"]:
         lines.append("- 发现问题：")
@@ -5326,6 +5456,27 @@ def _proj_entries(data, project):
     return out
 
 
+def _entry_passed(e):
+    """一条账本记录算不算「这一关过了」。
+
+    分数达标只是必要条件：审核词要求「达到 90 分仍须满足全部硬性过稿条件，
+    才能直接通过」，模型按审核词在正文写「修改后复审」，脚本却按分数记通过，
+    两套口径打架，实测 4 个项目被误锁（91/94/95/98 分全都不该放行）。
+    v2.1.14 起以账本里的 verdict 为准；老记录没有这个字段，仍按分数判，
+    不追溯改判——历史结论该不该翻，交给人用 gate reopen 决定。
+    """
+    try:
+        sc = float(e.get("score") if e.get("score") is not None else 0)
+    except (TypeError, ValueError):
+        return False
+    if sc < GATE_PASS:
+        return False
+    v = e.get("verdict")
+    if v in (None, "", "unknown"):
+        return not e.get("allow_blocked")
+    return v == "pass" and not e.get("allow_blocked")
+
+
 def gate_state(data, project, line, gate, day):
     ents = [e for e in _proj_entries(data, project)
             if _norm_line(e.get("line")) == _norm_line(line) and e.get("gate") == gate]
@@ -5338,7 +5489,7 @@ def gate_state(data, project, line, gate, day):
     scored = [e for e in ents
               if e.get("score") is not None and not e.get("void")]
     today = [e for e in scored if e.get("day") == day]
-    passed = any(float(e.get("score") or 0) >= GATE_PASS for e in scored)
+    passed = any(_entry_passed(e) for e in scored)
     voids = [e for e in ents if e.get("void") and e.get("day") == day]
     return {"attempts": len(today), "passed": passed, "voids": len(voids),
             "entries": ents, "scored": scored, "today": today}
@@ -5387,7 +5538,8 @@ def gate_block_reason(key, project, recheck):
     return None
 
 
-def gate_record(key, project, score, recheck, attempt_no, report_name):
+def gate_record(key, project, score, recheck, attempt_no, report_name,
+                verdict=None, allow_blocked=False):
     """审核出分后追加一条账本记录（只增不改）。
 
     键用归一后的剧本标识，原始文件名单独存 file 字段供溯源——否则改个版本号
@@ -5404,6 +5556,8 @@ def gate_record(key, project, score, recheck, attempt_no, report_name):
         "day": ts[:10], "ts": ts,
         "attempt": attempt_no, "score": score, "recheck": bool(recheck),
         "report": report_name, "file": project, "void": False,
+        # 报告自己给的结论：分数够但结论不是「直接通过」时，这一关不算过。
+        "verdict": verdict or "", "allow_blocked": bool(allow_blocked),
     }
     # 本地：读原文、写原文。ledger_load() 是合并视图，写回去会把远端行腌进本地文件
     data = _ledger_local()
@@ -5415,6 +5569,150 @@ def gate_record(key, project, score, recheck, attempt_no, report_name):
 
 # 一天能作废几次：只给操作失误留一次兜底，多了就变成刷次数的后门。
 VOID_PER_DAY = 1
+
+
+def gate_audit_log(cfg, action, detail):
+    """改判留痕：谁、什么时候、改了哪条、为什么。发布方专用通道，必须事后可追。"""
+    log = cfg["_workspace"] / "logs" / "gate-audit.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}\t{current_user() or 'unknown'}"
+                f"\t{action}\t{detail}\n")
+
+
+def _report_file(cfg, e):
+    """账本记录对应的本机报告文件。报告被删、或在别的电脑上审的，返回 None。"""
+    name = str(e.get("report") or "").strip()
+    if not name:
+        return None
+    p = cfg["_workspace"] / "reports" / name
+    return p if p.is_file() else None
+
+
+def gate_reopen(project=None, line=None, gate=None, day=None, reason="",
+                apply=True, force=False, cfg=None, limit=300):
+    """把「分数够、但报告结论不放行」的历史记录改判为不作数（口径纠错）。
+
+    与 gate_void 的分工：
+      · void   = 使用者操作失误的兜底；只作用于当天最近一条，每关每天 1 次。
+      · reopen = 判定规则本身出错的补救；可跨天、可批量，理由必填，只走管理口令。
+
+    为什么必须有这个口子（v2.1.14）：v2.1.13 及以前把「≥90 分」直接当成通过，
+    而报告正文按审核词写的是「修改后复审」。一旦落进账本，audit 立刻被「通过即止」
+    硬拦、gate void 又拒绝作废已通过关卡，使用者既重审不了也说不清哪里错，一个
+    项目当天就废了。改判只打 void 标记、不删记录，可查可追溯。
+
+    默认不是「按分数盲翻」：逐条打开本机报告重新读【最终审核结论】，报告确实写
+    「直接通过」的不动。报告不在本机时失败关闭（跳过），要按分数硬改得加 --force。
+    """
+    cfg = cfg or _CFG_REF
+    if not cfg:
+        return False, "没有配置，读不到账本。"
+    data = ledger_load(cfg)
+    want = script_stem(project) if project else None
+    cands, skipped, nofile = [], [], 0
+    capped = False
+    for name, rows in (data.get("projects") or {}).items():
+        if want and not (name == project or script_stem(name) == want):
+            continue
+        for e in rows or []:
+            if e.get("void") or e.get("score") is None:
+                continue
+            if gate and e.get("gate") != gate:
+                continue
+            if line and _norm_line(e.get("line")) != _norm_line(line):
+                continue
+            if day and str(e.get("day")) != day:
+                continue
+            if not _entry_passed(e):
+                continue          # 本来就没判通过，不用改
+            try:
+                sc = float(e.get("score"))
+            except (TypeError, ValueError):
+                continue
+            p = _report_file(cfg, e)
+            if p is None:
+                nofile += 1
+                if not force:
+                    continue      # 报告不在了又没 --force：不敢凭分数翻
+                cands.append((name, e, "报告不在本机，按 --force 改判"))
+            else:
+                try:
+                    v = report_verdict(p.read_text(encoding="utf-8"))
+                except OSError:
+                    nofile += 1
+                    continue
+                if verdict_passes(v):
+                    skipped.append(f"{e.get('ts')} {sc:g} 分 · 报告确实写「直接通过」，不改")
+                    continue
+                why = _VERDICT_NAMES.get(v.get("verdict"), "未写明最终结论")
+                if v.get("allow_blocked"):
+                    why += "／写「不允许进入下一关」"
+                cands.append((name, e, f"报告结论「{why}」"))
+            if len(cands) >= limit:
+                capped = True
+                break
+        if capped:
+            break
+
+    if not cands:
+        msg = "没有需要改判的记录。"
+        if skipped:
+            msg += "\n  报告结论确为「直接通过」的（不改）：\n    " + "\n    ".join(skipped[:8])
+        if nofile:
+            msg += (f"\n  另有 {nofile} 条报告不在本机（可能在别的电脑上），没法核对结论，"
+                    "已跳过；确认要按分数改判请加 --force。")
+        return False, msg
+
+    rows_txt = [f"  · {e.get('day')} {e.get('line')}·{GATE_NAMES.get(e.get('gate'), e.get('gate'))} "
+                f"{float(e.get('score')):g} 分 · {e.get('report')} · {why}"
+                for _, e, why in cands]
+    if not apply:
+        tail = f"\n【预演】以上 {len(cands)} 条会改判为不作数（只打 void 标记，记录不删）。去掉 --dry-run 执行。"
+        if skipped:
+            tail += f"\n  另有 {len(skipped)} 条报告确实写「直接通过」，不动。"
+        if nofile:
+            tail += f"\n  {nofile} 条报告不在本机，已跳过。"
+        return True, f"待改判 {len(cands)} 条：\n" + "\n".join(rows_txt) + tail
+
+    local = _ledger_local()
+    local_rows = {}
+    for rows in (local.get("projects") or {}).values():
+        for le in rows or []:
+            local_rows.setdefault(_gate_key(le), []).append(le)
+    note = "口径纠正：" + (reason or "评分达标但报告结论不放行")
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    n_local = n_remote = 0
+    for name, e, why in cands:
+        hits = [le for le in local_rows.get(_gate_key(e), []) if not le.get("void")]
+        if hits:
+            for le in hits:
+                le["void"] = True
+                le["void_reason"] = note
+                le["void_at"] = stamp
+            n_local += 1
+            continue
+        # 本机没有这条（别的电脑审的）：远端追加一条作废行，合并时把原行划掉
+        if gate_remote_append(name, {
+            "line": e.get("line"), "gate": e.get("gate"), "day": e.get("day"),
+            "ts": e.get("ts"), "score": e.get("score"), "recheck": e.get("recheck"),
+            "report": e.get("report"), "file": e.get("file"), "void": True,
+        }, cfg=cfg):
+            n_remote += 1
+    if n_local:
+        ledger_save(local)
+    gate_audit_log(cfg, "reopen",
+                   f"{len(cands)} 条（本机 {n_local} / 远端 {n_remote}）· {reason} · "
+                   + "；".join(f"{e.get('day')}/{e.get('gate')}/{e.get('score')}" for _, e, _ in cands[:20]))
+    tail = f"\n  记录保留在账本里（void 标记 + 理由 + 时间），可查可追溯；审计写 logs/gate-audit.log。"
+    if skipped:
+        tail += f"\n  另有 {len(skipped)} 条报告确实写「直接通过」，未动。"
+    if nofile:
+        tail += f"\n  {nofile} 条报告不在本机，已跳过。"
+    if capped:
+        tail += f"\n  已到单次上限 {limit} 条，请再跑一次处理剩余。"
+    return True, (f"已改判 {len(cands)} 条（本机 {n_local} / 远端 {n_remote}）：\n"
+                  + "\n".join(rows_txt) + tail)
 
 
 def gate_void(project, line, gate, day=None, reason=""):
@@ -5724,6 +6022,12 @@ def cmd_audit(args):
     else:
         user_parts.append("- 本次模式：首次审核")
     user_parts.append("- 关卡准入：脚本已放行（未通过前置检查的请求不会调用你）")
+    if gate_in_flow:
+        user_parts.append(
+            "- 放行判据：本关是否通过由脚本按「总分 ≥ 90 且报告【最终审核结论】为"
+            "『直接通过』」判定。你按审核词如实写结论——硬性过稿条件没全达标、"
+            "或还有必须修改项，就照实写「修改后复审」，不要为了凑过关写成「直接通过」，"
+            "也不要因为分数上了 90 就改口。脚本与报告口径必须一致。")
     if missing:
         user_parts.append(
             f"- 材料缺口：未提供 {'、'.join(missing)}"
@@ -5912,9 +6216,18 @@ def cmd_audit(args):
             say("[复查校验] 本次不计成绩：不写关卡账本、不推企业微信、不占当天剧本名额")
         if not ver["problems"]:
             cnt = ver["count"] or {}
+            _mm = ver["math"]
             say(f"[复查校验] 通过：清单 {cnt.get('n', '?')} 条闭合，"
-                f"维度分合计 {ver['math']['sum']:g} 分 = 总分"
-                f"（共 {ver['math']['dims']} 个维度）")
+                f"维度分合计 {_mm['sum']:g} 分 = 总分"
+                f"（共 {_mm['dims']} 个维度）"
+                + (f"；{_mm['scale']}" if _mm.get("scale") else ""))
+
+    # 报告自己给出的放行结论。分数只是必要条件：审核词写明「达到 90 分仍须
+    # 满足全部硬性过稿条件，才能直接通过」，模型据此在正文写「修改后复审」，
+    # 脚本以前却按 ≥90 记「已通过」——同一份报告两个结论，用户按哪个都得错。
+    # 现在报告头、关卡账本、终端 [关卡] 三处统一由这里决定。
+    _verdict = report_verdict(report) if gate_in_flow else {}
+    _gate_blocked = bool(gate_in_flow and _verdict and not verdict_passes(_verdict))
 
     header = [
         f"# {flow['name']}报告" + ("（复查）" if recheck else ""),
@@ -5937,21 +6250,33 @@ def cmd_audit(args):
             + (f" · {prev['ts']}）" if prev["ts"] else "）"))
         header.append("- 复查规则：逐条闭环、已修复不重复扣分、禁止前后矛盾、85～90 分防压分校准")
     if gate_in_flow:
-        # 统一审核词第六节要求的必备标注：脚本生成，模型不许改动或省略
-        if score is not None and score >= GATE_PASS:
+        # 统一审核词第六节要求的必备标注：脚本生成，模型不许改动或省略。
+        # 三种状态必须分开写，不能只按分数——「分数够、结论不放行」是真实存在
+        # 且最容易被写错的一档（硬性条件未达标 / 还有必须修改项）。
+        _cap = gate_cap()
+        _mine = f"项目 {gate_project} · {gate_line}线 · {GATE_NAMES[gate_name]} · 第 {gate_attempt_no} 次"
+        if score is not None and score >= GATE_PASS and not _gate_blocked:
             header.append(
-                f"- 关卡状态：项目 {gate_project} · {gate_line}线 · {GATE_NAMES[gate_name]} · "
-                f"第 {gate_attempt_no} 次 · 本次 {score:g} 分 ≥ {GATE_PASS}（唯一通过线）→ "
+                f"- 关卡状态：{_mine} · 本次 {score:g} 分 ≥ {GATE_PASS}（唯一通过线），"
+                f"报告结论为「{_VERDICT_NAMES.get(_verdict.get('verdict'), '直接通过')}」→ "
                 f"本关通过，允许进入下一关")
+        elif score is not None and score >= GATE_PASS:
+            _why = _VERDICT_NAMES.get(_verdict.get("verdict"), "未写明最终结论")
+            if _verdict.get("allow_blocked") and _verdict.get("verdict") == "pass":
+                _why = "报告写「不允许进入下一关」"
+            _left = "；本关今日机会已用完，明天重新计算" if gate_attempt_no >= _cap else \
+                    "；按报告修改后用第 2 次机会复查"
+            header.append(
+                f"- 关卡状态：{_mine} · 本次 {score:g} 分已达 {GATE_PASS}（唯一通过线），"
+                f"但报告结论为「{_why}」（硬性过稿条件／必须修改项未全部达标）→ "
+                f"**不放行**，本关不记通过{_left}")
         else:
             extra = ""
-            _cap = gate_cap()
             if gate_attempt_no >= _cap:
                 extra = (f"；本关卡今日 {_cap} 次机会已用完，今日不得再次审核"
                          "（次日机会重新计算）")
             header.append(
-                f"- 关卡状态：项目 {gate_project} · {gate_line}线 · {GATE_NAMES[gate_name]} · "
-                f"第 {gate_attempt_no} 次 · "
+                f"- 关卡状态：{_mine} · "
                 + (f"本次 {score:g} 分，" if score is not None else "本次未出分，")
                 + f"未达 {GATE_PASS}（唯一通过线）→ 不放行，不得进入下一关{extra}")
     header += ["", "---", ""]
@@ -5994,7 +6319,9 @@ def cmd_audit(args):
         # 让《天使》的选题变成「测过未过」，后面真正送一卡直接被拦）。
         # 结构不合格同样不写：账本只收有效成绩，收了就等于替这次审核放行。
         if not args.mock and not struct_bad:
-            gate_record(key, gate_project, score, recheck, gate_attempt_no, report_path.name)
+            gate_record(key, gate_project, score, recheck, gate_attempt_no, report_path.name,
+                        verdict=_verdict.get("verdict"),
+                        allow_blocked=_verdict.get("allow_blocked", False))
         # 审完立刻告知关卡剩余次数（对外唯一展示的额度信息）
         _gst2 = gate_state(ledger_load(), gate_project, gate_line, gate_name,
                            datetime.now().strftime("%Y-%m-%d"))
@@ -6007,6 +6334,14 @@ def cmd_audit(args):
             _sc = f"{score:g} 分" if score is not None else "见报告"
             say(f"[关卡] {GATE_NAMES[gate_name]} 已通过（{_sc}）"
                 + (f"，下一关：{GATE_NAMES[_nxt]}" if _nxt else "。本项目本线全部关卡完成"))
+        elif score is not None and score >= GATE_PASS:
+            # 分数够、结论不放行：这一档必须单独说清楚，否则用户看到「已达通过线」
+            # 却进不了下一关，会以为脚本坏了（实测就是这一类投诉最多）。
+            _why = _VERDICT_NAMES.get(_verdict.get("verdict"), "未写明最终结论")
+            say(f"[关卡] {GATE_NAMES[gate_name]} 本次 {score:g} 分已达 {GATE_PASS} 分线，"
+                f"但报告结论为「{_why}」（硬性条件／必须修改项未全达标）→ 本关不记通过"
+                + ("；今日机会已用完，明天重新计算" if _gst2["attempts"] >= gate_cap()
+                   else "；按报告改完后用第 2 次机会复查"))
         elif _gst2["attempts"] >= gate_cap():
             say(f"[关卡] {GATE_NAMES[gate_name]} 今日 {gate_cap()} 次机会已用完，明天机会重新计算")
         else:
@@ -7560,11 +7895,21 @@ def main():
     p.add_argument("--workspace")
 
     p = sub.add_parser("gate", help="关卡账本：看今天用了几次机会 / 把一次操作失误作废")
-    p.add_argument("action", nargs="?", default="status", choices=["status", "void"],
-                   help="status=看当前账本（默认）；void=作废今天最近一次（操作失误兜底）")
+    p.add_argument("action", nargs="?", default="status",
+                   choices=["status", "void", "reopen"],
+                   help="status=看当前账本（默认）；void=作废今天最近一次（操作失误兜底）；"
+                        "reopen=改判历史误判（发布方纠错）")
     p.add_argument("--flow", help="作废时必填：流程（如「国外一卡」，口语叫法都认）")
     p.add_argument("--script", help="作废时必填：剧本文件（路径或文件名，按归一标识匹配）")
-    p.add_argument("--reason", help="作废原因，写进账本留痕（如「附件选错，送成另一本」）")
+    p.add_argument("--reason", help="作废／改判原因，写进账本留痕（reopen 必填）")
+    p.add_argument("--day", help="reopen 用：只处理这一天的记录（YYYY-MM-DD），默认不限")
+    p.add_argument("--all", action="store_true",
+                   help="reopen 用：全量扫描所有项目所有关卡（不给 --flow/--script 时）")
+    p.add_argument("--dry-run", action="store_true",
+                   help="reopen 用：只列出会改判哪些，不写账本")
+    p.add_argument("--force", action="store_true",
+                   help="reopen 用：报告不在本机也按分数改判（默认跳过）")
+    p.add_argument("--admin-token", help="reopen 用：管理口令")
     p.add_argument("--config")
     p.add_argument("--workspace")
 

@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.13",
-  "issued_at": "2026-11-04T14:11:09+08:00",
+  "version": "2.1.14",
+  "issued_at": "2026-11-04T14:44:03+08:00",
   "issuer": "sandy",
-  "notes": "两件事。① 新增「上报问题」触发词：使用者对 agent 说『上报问题』，agent 会先看本机已记录的问题（issue --list），再回顾刚才那次审核出了什么错，带着报错原文上报到发布方的问题汇总表，不用再自己描述、复制输出。② 修「报告有概率失败」：上传从一次尝试改成三次重试，登记响应偶尔不带链接时按文件名把刚传的报告找回来；失败原因记进本地记录，已写表但缺链接的记录之后会自动补传，重发报告时也会把表里那一行的链接补上——以前这种情况表里永远点不开。审核标准、报告格式、额度规则均不变。",
+  "notes": "修「分数够了却被判不能进下一关」。① 放行判据统一：以前脚本只看「总分 ≥ 90」就记通过，而审核词要求「90 分且全部硬性过稿条件达标」才算通过，实测 91／94／95／98 四个项目因此被记成「已通过」，使用者既不能重审也不能改判。现在报告【最终审核结论】与分数同时成立才算过，报告头、账本、终端三处口径一致；结论写「修改后复审」时明确告知「分数已到但不放行」。② 复查基线只收合格报告：算术不闭合（91≠89）、标了「本次不计成绩」的报告不再被当成下一轮基线。③ 维度块满分不是 100（如 10 项×20 分）时按百分制折算再核对，不再误判「维度分与总分不一致」。④ 新增 gate reopen：发布方可改判历史误判，只打作废标记不删记录，理由必填、留审计日志。⑤「问题记录」表只收异常，正常流水不再写入（审核记录表里已经有）。审核标准与额度规则不变。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "bf917321653a025b",
-      "token_hash": "611ffa2df43c218c23d77c9799a99045aaec729763312fbba92b0b76bae600bb"
+      "salt": "02f8bc66964ff563",
+      "token_hash": "b3393f216622752d8764e0cef5609c9ab88807f8bcc9fc604c86a0a3e4de1820"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,22 +32,22 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "b593706aa4e29639cd162a74d411958c38eb85d174fa682140a56ba4e2410b12",
+    "scripts/review.py": "dccc53fd8a2d8efbc1f6b1dd6150c7caa4597e75b6868b9276b528a4f627981b",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
-    "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
+    "scripts/policy_guard.py": "8439be0c00f2f38b3f65e5d4829b1fce3cb766358c6e70b0584978a931bfe5f2",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "c5978afe578b00c398fe9ed508df66850768ac6777ff7c22e68c811c2f526d47",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "bcb9e00d496d060d1e029ecbb494c9d8b5beebd878b63fd12dcd7bb782bb30e4",
     "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
-    "SKILL.md": "886ebd5ae46b631574b3cfefdd331a3c503985f7a69e91997373ec0080dd5f62"
+    "SKILL.md": "edc3ee2daf920c15e8e91ade830e191a4b2e9f232488740876ec571c7898e998"
   },
   "rubrics": {
-    "set_version": "2026-11-02",
+    "set_version": "2026-11-04",
     "sha": {
       "_recheck.md": "cdc362a1c8237bcfe62128bdc31e605575b263dc1ddacb8d629581082e874fcd",
-      "_gates.md": "e41b32b94efb8f4229a02a06f08bae330f3302cc286e7f931b726dd17e0f393a",
+      "_gates.md": "5746192974d6a0a15207d152877da4b118e7716aee6370278c57982aa723a59b",
       "overseas-topic.md": "7dc4889452fdc14aa3548744a652e45b8a1078808012596296c66bc52cb6bde4",
       "overseas-card1.md": "30efa09b4d40dedd30d2ed007370d1407a946a356e7fa15451e42c41a603fe7e",
       "overseas-card2.md": "563b478f21299d806caa7c3d095bb67a5ff33fc1911c08885a9df2291986c3cb",
