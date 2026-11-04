@@ -6,3 +6,6 @@
 **/gateway.log
 **/__pycache__/
 **/*.pyc
+
+# 策略源文件只在发布方本机（含配额/口令等签发配置），不进分发仓库
+**/policy/policy.yaml
