@@ -743,7 +743,7 @@ def find_space_api(cfg=None):
 def perm_hint(cfg, msg=""):
     """资料库权限被拒（perm / 12607）时给使用人的申请指引；非权限问题返回空串。"""
     m = str(msg)
-    if "perm" not in m.lower() and "12607" not in m:
+    if "perm" not in m.lower() and "12607" not in m and "56057" not in m:
         return ""
     url = (record_settings(cfg).get("apply_url") or "").strip()
     if not url:
@@ -1013,42 +1013,97 @@ def day_database(cfg, space_id, folder_id):
     return db_id
 
 
-def upload_report(space_id, path, title="", cfg=None, parent_id=""):
-    """把报告文件传进空间（parent_id 指定落点文件夹），返回可点开的网址。失败抛 SpaceError。"""
+def _find_node_url(cfg, space_id, parent_id, title):
+    """按标题在落点文件夹里把刚传上去的节点找回来，返回 url（找不到给空串）。
+
+    空间里的文档名会带导入时间戳等后缀，所以按「前缀相同 + 最近 15 分钟内创建」
+    认；不设时间窗会把几小时前别人传的同名旧报告错认成这次的。
+    """
+    try:
+        data = space_call("space.workspace.list-nodes",
+                          {"spaceId": space_id, "parentNodeId": parent_id or space_id,
+                           "limit": 200}, timeout=30, cfg=cfg)
+    except SpaceError:
+        return ""
+    want = (title or "").strip()
+    if not want:
+        return ""
+    now_ms = time.time() * 1000
+    best, best_ts = "", -1
+    for n in data.get("nodes") or []:
+        t = (n.get("title") or "").strip()
+        if not t.startswith(want):
+            continue
+        ts = n.get("createdAt") or 0
+        if now_ms - ts > 15 * 60 * 1000:
+            continue
+        if ts > best_ts:
+            best, best_ts = (n.get("url") or "").strip(), ts
+    return best
+
+
+def upload_report(space_id, path, title="", cfg=None, parent_id="", tries=3):
+    """把报告文件传进空间（parent_id 指定落点文件夹），返回可点开的网址。失败抛 SpaceError。
+
+    上传不是一步动作：取凭证 -> PUT 到对象存储 -> 登记进空间，三步任何一步抖一下
+    整条就断。11-03 出过实例：登记那步慢过 90s，这边报超时、表里链接留空，可文件
+    最后还是进了文件夹——「记录有、报告点不开」，而写表成功后 synced=True，再也不会
+    自动重试。所以这里自己扛重试（3 次、间隔递增），登记响应没带 url 时再按标题
+    把节点找回来兜底。
+    """
     p = Path(path)
     if not p.is_file():
         return ""
     parent = (parent_id or space_id).strip()
     data = p.read_bytes()
-    cred = space_call("space.importer.get-upload-credential",
-                      {"fileName": p.name, "fileSize": len(data),
-                       "parentId": parent}, cfg=cfg)
-    url = (cred.get("uploadUrl") or "").strip()
-    cos_key = (cred.get("cosKey") or "").strip()
-    if not url or not cos_key:
-        raise SpaceError("no_credential", "上传凭证缺少 uploadUrl / cosKey")
-    req = urllib.request.Request(url, data=data, method="PUT")
-    try:
-        # 显式直连：腾讯云 COS 国内可直达，套一层代理只会更慢，
-        # 而且代理软件对云存储域名的分流规则经常是错的（走代理反而 403）。
-        with netutil.open_url(req, timeout=120, proxy="") as resp:
-            if getattr(resp, "status", 200) not in (200, 201):
-                raise RuntimeError(f"上传失败 HTTP {resp.status}")
-    except urllib.error.URLError as e:
-        raise RuntimeError(f"上传报告失败：{e}")
-    info = space_call("space.importer.import-local-file",
-                      {"spaceId": space_id, "cosKey": cos_key,
-                       "fileName": p.name, "title": title or p.stem,
-                       "parentId": parent})
-    return (info.get("url") or "").strip()
+    last = None
+    for attempt in range(max(1, tries)):
+        try:
+            cred = space_call("space.importer.get-upload-credential",
+                              {"fileName": p.name, "fileSize": len(data),
+                               "parentId": parent}, timeout=60, cfg=cfg)
+            up = (cred.get("uploadUrl") or "").strip()
+            cos_key = (cred.get("cosKey") or "").strip()
+            if not up or not cos_key:
+                raise SpaceError("no_credential", "上传凭证缺少 uploadUrl / cosKey")
+            req = urllib.request.Request(up, data=data, method="PUT")
+            try:
+                # 显式直连：腾讯云 COS 国内可直达，套一层代理只会更慢，
+                # 而且代理软件对云存储域名的分流规则经常是错的（走代理反而 403）。
+                with netutil.open_url(req, timeout=180, proxy="") as resp:
+                    if getattr(resp, "status", 200) not in (200, 201):
+                        raise SpaceError("cos_put", f"COS 返回 HTTP {resp.status}")
+            except urllib.error.URLError as e:
+                raise SpaceError("cos_put", f"COS 上传失败：{e}")
+            info = space_call("space.importer.import-local-file",
+                              {"spaceId": space_id, "cosKey": cos_key,
+                               "fileName": p.name, "title": title or p.stem,
+                               "parentId": parent}, timeout=180, cfg=cfg)
+            got = (info.get("url") or "").strip()
+            if got:
+                return got
+            # 登记成功但响应里没带 url（偶发）：文件多半已经在空间里了，按标题找回来
+            back = _find_node_url(cfg, space_id, parent, title or p.stem)
+            if back:
+                return back
+            last = SpaceError("no_url", "登记完成但响应与目录里都拿不到链接")
+        except SpaceError as e:
+            last = e
+        if attempt < max(1, tries) - 1:
+            time.sleep(2 * (attempt + 1))
+    raise last or SpaceError("upload", "上传失败（未知原因）")
 
 
 def _blank_row(row, fields):
     return {k: v for k, v in row.items() if v}
 
 
-def push_record(cfg, rec, fmap, st, want_report=True):
-    """上报一条记录：传报告 -> 写表。成功返回 (True, 说明)，失败返回 (False, 原因)。"""
+def push_record(cfg, rec, fmap, st, want_report=True, skip_row=False):
+    """上报一条记录：传报告 -> 写表。成功返回 (True, 说明)，失败返回 (False, 原因)。
+
+    skip_row=True 用于「表里已写过、只缺报告链接」的补传：只传文件回填链接，
+    不再写一行（重复的成绩行比缺链接更难收拾）。
+    """
     space_id = st.get("space_id", "")
     db_id = st.get("database_id", "")
     if not space_id or not db_id:
@@ -1073,9 +1128,18 @@ def push_record(cfg, rec, fmap, st, want_report=True):
             if url:
                 rec["report_url"] = url
                 rec["report_folder"] = folder or space_id
+                rec.pop("report_err", None)   # 补传成功，清掉失败标记
                 say("[资料库] 报告页仅本空间成员可看；要外发给别人，用本机同名 .html")
         except SpaceError as e:
-            say(f"[资料库] 报告没传上去，先继续写表：{e}")
+            # 失败原因落进本地记录：否则表里链接空着、本地也看不出哪条缺，
+            # 使用者只说「报告没了」时查无可查。带这个标记的记录 push_pending
+            # 会自动补传，resend list 也会标出来。
+            rec["report_err"] = f"{datetime.now().strftime('%m-%d %H:%M')} {e}"
+            say(f"[资料库] 报告没传上去（{e}），先继续写表；之后会自动补传")
+
+    if skip_row:
+        # 这条已经写进表里了，本次只为补报告链接，别再写一行
+        return True, rec.get("report_url") or ""
 
     row = _row_of(rec, fmap)
     row = _blank_row(row, fmap)
@@ -1133,7 +1197,13 @@ def push_pending(cfg, ids=None, want_report=True):
     st = record_settings(cfg)
     fmap = st.get("fields") or {}
     recs = _load_records(cfg)
-    todo = [r for r in recs if not r.get("synced") and r.get("mode") == "live"]
+    # 两类要处理：没写进表的（全流程），和写进了但报告链接空着、失败原因还在的
+    #（只补链接）。后者以前永远轮不到——synced=True 之后 push_pending 就不再看它。
+    todo = [r for r in recs if r.get("mode") == "live"
+            and (not r.get("synced")
+                 or (r.get("report_err") and not r.get("report_url")
+                     and r.get("report_path")
+                     and Path(str(r["report_path"])).is_file()))]
     if ids:
         keep = set(ids)
         todo = [r for r in todo if r.get("id") in keep]
@@ -1156,7 +1226,9 @@ def push_pending(cfg, ids=None, want_report=True):
     ok = bad = 0
     detail = []
     for r in todo:
-        good, note = push_record(cfg, r, fmap, st, want_report=want_report)
+        only_report = bool(r.get("synced"))   # 已写表的只补报告链接
+        good, note = push_record(cfg, r, fmap, st, want_report=want_report,
+                                 skip_row=only_report)
         if good:
             ok += 1
             f = cfg["_workspace"] / "records" / r.get("_file", "")
@@ -1358,6 +1430,49 @@ def table_has_record(cfg, rec):
     return bool(hit), (f"当天表里已有 {len(hit)} 条同指纹记录" if hit else "当天表里没有这条")
 
 
+def _patch_report_link(cfg, rec, url):
+    """把补传拿到的报告链接回写进云端表那一行。
+
+    不回写的话，表里那格永远空着——文件明明在文件夹里，别人点表里的链接却打不开，
+    这正是 11-03「报告有概率失败」的最后一环。回写失败只提示，不报错。
+    """
+    st = record_settings(cfg)
+    fmap = st.get("fields") or {}
+    sid = str(st.get("space_id") or "").strip()
+    fp = str(rec.get("fingerprint") or "").strip()
+    if not sid or not fp or not space_preflight(cfg)[0]:
+        return "；表行定位不了，链接只在本地"
+    day = str(rec.get("ts") or "")[:10]
+    db = _day_db_readonly(cfg, sid, day)
+    if not db:
+        return "；找不到当天的表，链接只在本地"
+    try:
+        rows = space_call("space.database.query-database",
+                          {"databaseId": db, "pageSize": 500},
+                          timeout=30, cfg=cfg).get("results") or []
+    except SpaceError:
+        return "；当天表查不了，链接只在本地"
+    fp_field = _field_name(fmap, "fingerprint", "文件指纹")
+    rep_field = _field_name(fmap, "report_url", "报告链接")
+    hit = [r for r in rows if str(r.get(fp_field) or "").strip() == fp]
+    if not hit:
+        return "；表里没有这条的行，链接只在本地"
+    rid = str(hit[0].get("_id") or "")
+    if not rid:
+        return "；表行没有 _id，链接只在本地"
+    try:
+        space_call("space.database.batch-update-records",
+                   {"databaseId": db,
+                    "records": [{"id": rid,
+                                 "fields": {rep_field: {"url": {
+                                     "text": str(rec.get("file") or "报告")[:30],
+                                     "link": str(url)}}}}]},
+                   timeout=30, cfg=cfg)
+    except SpaceError as e:
+        return f"；表里链接没回写上（{e}）"
+    return "；表里那行的报告链接已回写"
+
+
 def resend_one(cfg, rec, parts, dry_run=False, force=False):
     """给一条记录补齐指定环节。返回 [(环节名, 成功?, 说明)]。"""
     out = []
@@ -1394,7 +1509,10 @@ def resend_one(cfg, rec, parts, dry_run=False, force=False):
                 out.append(("报告", False, f"上传失败：{e}"))
             else:
                 _set_rec_field(cfg, rec, "report_url", url)
-                out.append(("报告", bool(url), url or "上传没返回链接"))
+                rec.pop("report_err", None)
+                patched = _patch_report_link(cfg, rec, url) if url else ""
+                out.append(("报告", bool(url),
+                            (url or "上传没返回链接") + patched))
 
     if "record" in parts:
         found, note = table_has_record(cfg, rec)
@@ -1444,15 +1562,17 @@ def cmd_resend(args):
             say(f"最近 {days} 天没有正式记录可重发")
             return 0
         say(f"最近 {days} 天可重发记录（{len(rows)} 条）：")
-        say(f"{'id':<22}{'时间':<18}{'剧本':<26}{'得分':>4}  {'库':<4}报告")
+        say(f"{'id':<22}{'时间':<18}{'剧本':<26}{'得分':>4}  {'库':<4}{'报告':<4}")
         for r in rows:
             p = Path(str(r.get("report_path") or ""))
             sc = r.get("score")
             say(f"{str(r.get('id', '')):<22}{str(r.get('ts', ''))[:16]:<18}"
                 f"{str(r.get('file', ''))[:24]:<26}"
                 f"{(f'{sc:g}' if isinstance(sc, (int, float)) else '—'):>4}  "
-                f"{'已' if r.get('synced') else '待':<4}{'有' if p.is_file() else '无'}")
-        say("「库」是本地标记、可能与实际不符；要核实用 `resend --id <id> --dry-run`")
+                f"{'已' if r.get('synced') else '待':<4}"
+                f"{'✓' if r.get('report_url') else ('缺' if p.is_file() else '无')}")
+        say("「报告」列：✓=云端有链接，缺=文件在但链接没上去（会自动补传），无=文件不在；"
+            "「库」是本地标记、可能与实际不符；要核实用 `resend --id <id> --dry-run`")
         return 0
 
     recs, why = pick_resend_records(cfg, args)
@@ -7237,6 +7357,20 @@ def cmd_issue(args):
     环境、WorkBuddy 版本、专家版本、本次运行输出尾巴都会自动带上。
     """
     cfg = load_config(args.config, args.workspace)
+    if getattr(args, "list", False):
+        files = sorted(issues_dir(cfg).glob("*.json"))
+        if not files:
+            say("[问题上报] 本机没有记录过任何问题")
+            return 0
+        say(f"本机记录过 {len(files)} 条问题：")
+        for f in files:
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                continue
+            say(f"  {str(d.get('ts', ''))[:16]} [{d.get('kind', '?')}] "
+                f"{'已发' if d.get('synced') else '待发'}  {str(d.get('problem', ''))[:60]}")
+        return 0
     rec = report_issue(cfg, args.kind, args.problem or "",
                        prompt=args.prompt or "", output=args.output or "")
     try:
@@ -7414,6 +7548,8 @@ def main():
     p.add_argument("--output", help="最后的输出（不给就自动带本次运行的输出尾巴）")
     p.add_argument("--kind", default="其他",
                    help="问题类型：报错 / 推送失败 / 输出问题 / 其他")
+    p.add_argument("--list", action="store_true",
+                   help="列出本机记录过的问题（含还没推上云端的）")
     p.add_argument("--config")
     p.add_argument("--workspace")
 
