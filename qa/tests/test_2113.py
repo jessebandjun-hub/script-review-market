@@ -47,6 +47,11 @@ CALLS = []
 def stub_space(handler):
     def fake(api, body, timeout=90, cfg=None):
         CALLS.append((api, body))
+        # v2.1.15 起上传成功要回读正文：本脚本关心的是重试/兜底，正文一律给「有内容」
+        if api == "space.workspace.get-doc-review":
+            txt = "这是报告正文。" * 40
+            return {"content": '<Heading id="h" level="1"> 报告 </Heading>'
+                               f'<Paragraph id="p"> {txt} </Paragraph>'}
         return handler(api, body)
     R.space_call = fake
 
@@ -116,7 +121,7 @@ def h_cred_fail(api, body):
     raise R.SpaceError("api_error", "超时")
 stub_space(h_cred_fail)
 report = tmp / "r.md"
-report.write_text("# 报告\n内容", encoding="utf-8")
+report.write_text("# 报告\n" + ("正文占位。" * 60), encoding="utf-8")
 R.time.sleep = lambda s: None
 try:
     R.upload_report("space-x", report, title="r", cfg=cfg, parent_id="folder-x", tries=3)

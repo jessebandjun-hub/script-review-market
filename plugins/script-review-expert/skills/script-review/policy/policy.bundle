@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.14",
-  "issued_at": "2026-11-04T14:44:03+08:00",
+  "version": "2.1.15",
+  "issued_at": "2026-11-04T19:07:16+08:00",
   "issuer": "sandy",
-  "notes": "修「分数够了却被判不能进下一关」。① 放行判据统一：以前脚本只看「总分 ≥ 90」就记通过，而审核词要求「90 分且全部硬性过稿条件达标」才算通过，实测 91／94／95／98 四个项目因此被记成「已通过」，使用者既不能重审也不能改判。现在报告【最终审核结论】与分数同时成立才算过，报告头、账本、终端三处口径一致；结论写「修改后复审」时明确告知「分数已到但不放行」。② 复查基线只收合格报告：算术不闭合（91≠89）、标了「本次不计成绩」的报告不再被当成下一轮基线。③ 维度块满分不是 100（如 10 项×20 分）时按百分制折算再核对，不再误判「维度分与总分不一致」。④ 新增 gate reopen：发布方可改判历史误判，只打作废标记不删记录，理由必填、留审计日志。⑤「问题记录」表只收异常，正常流水不再写入（审核记录表里已经有）。审核标准与额度规则不变。",
+  "notes": "修「报告链接打得开、点开是空的」。上传只走到「空间里建出文档」就返回成功，正文有没有写进去没人核对，实测两份报告只剩一个标题（13:53 六十八分、14:14 复查，内容分别只有 80 和 138 字），而表里链接照写、使用者以为报告丢了。① 上传后回读正文再算成功：字数低于阈值判为只传上标题，自动重传（标题带「·重传N」），连传三遍都空才报错并留痕等补传；读到空会多等再读，避免服务端异步写块被误判。② 上传前拦空文件（小于 200 字节直接不上传）。③ 按标题找回节点时跳过空壳，不再把空文档当成这次的成功结果。审核标准、报告格式、额度规则均不变。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "02f8bc66964ff563",
-      "token_hash": "b3393f216622752d8764e0cef5609c9ab88807f8bcc9fc604c86a0a3e4de1820"
+      "salt": "0ad7e9d76939fad9",
+      "token_hash": "361d3d45142b4bafd53cf3031a875d9f5680689458c29e4bc9469a2ed27aedff"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "dccc53fd8a2d8efbc1f6b1dd6150c7caa4597e75b6868b9276b528a4f627981b",
+    "scripts/review.py": "782a1fcbbb89aa92856cb72a959491a94c2140b8ef6aa24c04b3bc2313a9f26d",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "8439be0c00f2f38b3f65e5d4829b1fce3cb766358c6e70b0584978a931bfe5f2",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,7 +41,7 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "bcb9e00d496d060d1e029ecbb494c9d8b5beebd878b63fd12dcd7bb782bb30e4",
     "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
-    "SKILL.md": "edc3ee2daf920c15e8e91ade830e191a4b2e9f232488740876ec571c7898e998"
+    "SKILL.md": "06f0778684ed9442300f95b2d181bbd4f949e34c5f86d8321301ad6973c8ca55"
   },
   "rubrics": {
     "set_version": "2026-11-04",

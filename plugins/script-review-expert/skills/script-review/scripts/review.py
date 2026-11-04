@@ -1013,11 +1013,53 @@ def day_database(cfg, space_id, folder_id):
     return db_id
 
 
+# 上传后回读时，正文（去掉标题与空白）至少要有这么多字符才算真的传上去了。
+# 正常报告上万字，空壳只有标题十几字，200 这个线两头都碰不到。
+_MIN_REPORT_BODY = 200
+
+
+def _node_id_of_url(url):
+    """从 https://www.workbuddy.cn/space/d/<id> 里取节点 id（取不到给空串）。"""
+    m = re.search(r"/space/d/([A-Za-z0-9]+)", str(url or ""))
+    return m.group(1) if m else ""
+
+
+def report_body_chars(space_id, url, cfg=None, tries=3, wait=2.0):
+    """回读刚传上去的文档，返回去掉标题与空白后的正文字符数；读不到给 -1。
+
+    为什么要回读：登记那一步只要建出节点就返回 url，正文有没有落地它一个字不说。
+    11-04 实测两例——节点建出来了，内容只有标题，报告点开一片空白，而表里链接照
+    写、使用者以为报告丢了。字数是最省事的判据：正常报告一两万字，空壳个位数。
+
+    读到空要**多等再读**，不能一读空就判死：正文是服务端异步写块的，刚建完那一
+    两秒里读到空很正常，据此重传只会多留一个空壳。读不到（网络/权限）返回 -1，
+    按「查不了 ≠ 没有」处理，不当成空壳。
+    """
+    nid = _node_id_of_url(url)
+    if not nid:
+        return -1
+    last = -1
+    for i in range(max(1, tries)):
+        try:
+            d = space_call("space.workspace.get-doc-review",
+                           {"spaceId": space_id, "pageId": nid},
+                           timeout=60, cfg=cfg)
+            last = len(re.sub(r"\s+", "", _docxml_to_md(str(d.get("content") or ""))))
+            if last >= _MIN_REPORT_BODY:
+                return last
+        except SpaceError:
+            pass
+        if i + 1 < max(1, tries):
+            time.sleep(wait)
+    return last
+
+
 def _find_node_url(cfg, space_id, parent_id, title):
     """按标题在落点文件夹里把刚传上去的节点找回来，返回 url（找不到给空串）。
 
     空间里的文档名会带导入时间戳等后缀，所以按「前缀相同 + 最近 15 分钟内创建」
-    认；不设时间窗会把几小时前别人传的同名旧报告错认成这次的。
+    认；不设时间窗会把几小时前别人传的同名旧报告错认成这次的。候选还要过一道
+    正文校验——同一时段留下的空壳（只有标题）不能被当成这次的成功结果。
     """
     try:
         data = space_call("space.workspace.list-nodes",
@@ -1029,7 +1071,7 @@ def _find_node_url(cfg, space_id, parent_id, title):
     if not want:
         return ""
     now_ms = time.time() * 1000
-    best, best_ts = "", -1
+    cands = []
     for n in data.get("nodes") or []:
         t = (n.get("title") or "").strip()
         if not t.startswith(want):
@@ -1037,9 +1079,15 @@ def _find_node_url(cfg, space_id, parent_id, title):
         ts = n.get("createdAt") or 0
         if now_ms - ts > 15 * 60 * 1000:
             continue
-        if ts > best_ts:
-            best, best_ts = (n.get("url") or "").strip(), ts
-    return best
+        u = (n.get("url") or "").strip()
+        if u:
+            cands.append((ts, u))
+    cands.sort(reverse=True)
+    for _ts, u in cands:
+        chars = report_body_chars(space_id, u, cfg=cfg, tries=2)
+        if chars < 0 or chars >= _MIN_REPORT_BODY:
+            return u
+    return ""
 
 
 def upload_report(space_id, path, title="", cfg=None, parent_id="", tries=3):
@@ -1056,6 +1104,10 @@ def upload_report(space_id, path, title="", cfg=None, parent_id="", tries=3):
         return ""
     parent = (parent_id or space_id).strip()
     data = p.read_bytes()
+    # 传个空文件上去只会变成「只有标题的空文档」，白白在文件夹里留个壳。
+    if len(data) < _MIN_REPORT_BODY:
+        raise SpaceError("file_too_small",
+                         f"报告文件只有 {len(data)} 字节，不像一份完整报告，未上传")
     last = None
     for attempt in range(max(1, tries)):
         try:
@@ -1075,18 +1127,27 @@ def upload_report(space_id, path, title="", cfg=None, parent_id="", tries=3):
                         raise SpaceError("cos_put", f"COS 返回 HTTP {resp.status}")
             except urllib.error.URLError as e:
                 raise SpaceError("cos_put", f"COS 上传失败：{e}")
+            # 重传时标题带个后缀：上一次留下的空壳删不掉（资料库没有删节点接口），
+            # 至少别让两份文档同名，使用者一眼能看出哪份是废的。
+            base_title = title or p.stem
+            ttl = base_title + (f"·重传{attempt + 1}" if attempt else "")
             info = space_call("space.importer.import-local-file",
                               {"spaceId": space_id, "cosKey": cos_key,
-                               "fileName": p.name, "title": title or p.stem,
+                               "fileName": p.name, "title": ttl,
                                "parentId": parent}, timeout=180, cfg=cfg)
             got = (info.get("url") or "").strip()
-            if got:
-                return got
-            # 登记成功但响应里没带 url（偶发）：文件多半已经在空间里了，按标题找回来
-            back = _find_node_url(cfg, space_id, parent, title or p.stem)
-            if back:
-                return back
-            last = SpaceError("no_url", "登记完成但响应与目录里都拿不到链接")
+            if not got:
+                # 登记成功但响应里没带 url（偶发）：文件多半已经在空间里了，按标题找回来
+                got = _find_node_url(cfg, space_id, parent, base_title)
+            if not got:
+                raise SpaceError("no_url", "登记完成但响应与目录里都拿不到链接")
+            # 最后一道：回读正文。登记接口只要建出节点就返回 url，正文空着它也不报错，
+            # 于是「报告有链接、点开一片空白」能一路写进表里，谁都不知道。
+            chars = report_body_chars(space_id, got, cfg=cfg)
+            if 0 <= chars < _MIN_REPORT_BODY:
+                say(f"[资料库] 这一遍只传上了标题（正文 {chars} 字），重传一次")
+                raise SpaceError("blank_doc", f"文档建出来了但正文是空的（{chars} 字）")
+            return got
         except SpaceError as e:
             last = e
         if attempt < max(1, tries) - 1:
