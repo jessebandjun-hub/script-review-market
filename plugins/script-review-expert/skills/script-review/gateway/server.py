@@ -606,6 +606,28 @@ class Handler(BaseHTTPRequestHandler):
         got = self.headers.get("Authorization", "")
         return got == f"Bearer {expected}"
 
+    def _drop_cache(self):
+        """删掉一条缓存。审核脚本判出「这份报告结构不合格」后调它。
+
+        网关自己只做最粗的结构预检（有没有整体结论章节），分数是否闭合只有
+        脚本那边数得准。判坏了就必须把这条缓存清掉：不清的话，同一份材料
+        原样重跑会秒命中同一份坏结果，使用者看到的是「重跑还是错的、没救了」。
+        """
+        if not self._authed():
+            return self._json(401, {"error": "unauthorized"})
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+        except (ValueError, json.JSONDecodeError) as e:
+            return self._json(400, {"error": f"bad request: {e}"})
+        key = str(payload.get("key") or "").strip()
+        if not key:
+            return self._json(400, {"error": "key required"})
+        cache_delete(key)
+        audit({"event": "cache.drop_by_client", "key": key[:12],
+               "reason": str(payload.get("reason") or "")[:120]})
+        return self._json(200, {"dropped": True, "key": key})
+
     def do_GET(self):
         if self.path == "/healthz":
             body = {
@@ -618,7 +640,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 网关改完代码不会自动重启，使用者只跑 run 时进程还是老的，
                 # 拿不到 cache_ts 就只能写「时间未知」，所以这里显式报能力。
                 # temperature = 2.1.1 起温度由配置决定（默认 1），旧进程仍写死 0.2
-                "caps": ["cache_ts", "temperature"],
+                "caps": ["cache_ts", "temperature", "cache_drop"],
                 "guard": current_guard_limits(),
                 "usage": usage_snapshot(),
             }
@@ -633,6 +655,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(404, {"error": "not found"})
 
     def do_POST(self):
+        if self.path == "/cache/drop":
+            return self._drop_cache()
         if self.path != "/v1/review":
             return self._json(404, {"error": "not found"})
         if not self._authed():
@@ -674,7 +698,7 @@ class Handler(BaseHTTPRequestHandler):
             origin = (cached or {}).get("origin_request_id")
             audit({"event": "cache.hit", "request_id": rid, "key": key[:12], "origin": origin})
             return self._json(200, {"request_id": rid, "cached": True, "cache_origin": origin,
-                                    "cache_ts": cache_ts,
+                                    "cache_ts": cache_ts, "cache_key": key,
                                     "text": cached.get("text"), "issues": cached.get("issues"),
                                     "usage": cached.get("usage", {})})
 
@@ -702,6 +726,7 @@ class Handler(BaseHTTPRequestHandler):
                        "origin": origin, "after_wait": True})
                 return self._json(200, {"request_id": rid, "cached": True,
                                         "cache_origin": origin, "cache_ts": cache_ts,
+                                        "cache_key": key,
                                         "text": cached.get("text"),
                                         "issues": cached.get("issues"),
                                         "usage": cached.get("usage", {})})
@@ -738,10 +763,12 @@ class Handler(BaseHTTPRequestHandler):
                 audit({"event": "cache.skip_invalid_report", "request_id": rid,
                        "key": key[:12]})
             return self._json(200, {"request_id": rid, "cached": False,
+                                    "cache_key": key,
                                     "text": result, "usage": usage})
         cache_put(key, {"issues": result, "usage": usage, "origin_request_id": rid})
         return self._json(200, {"request_id": rid,
-                                "cached": False, "issues": result, "usage": usage})
+                                "cached": False, "cache_key": key,
+                                "issues": result, "usage": usage})
 
 
 def main():

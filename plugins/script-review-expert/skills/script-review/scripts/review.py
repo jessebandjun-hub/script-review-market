@@ -1551,7 +1551,7 @@ def resend_one(cfg, rec, parts, dry_run=False, force=False):
             ok, msg = push_wecom(cfg, text,
                                  at_all=(sc is None or sc < flows_mod.pass_score(flow)))
             out.append(("群消息", ok,
-                        "已推送到群（群里会多一条）" if ok else f"没推出去：{msg}"))
+                        f"已推送到群（{msg}，群里会多一条）" if ok else f"没推出去：{msg}"))
 
     if "report" in parts:
         p = Path(str(rec.get("report_path") or ""))
@@ -3831,6 +3831,35 @@ def call_gateway(cfg, payload):
     die(f"网关调用失败：{last}")
 
 
+def drop_gateway_cache(cfg, key, reason=""):
+    """让网关删掉这条缓存，返回是否删掉。
+
+    机器校验判出「这份报告结构不合格」后必须删：不删的话同一份材料原样重跑
+    会秒命中同一份坏结果，使用者看到的是「重跑还是错的」，只能手工清缓存
+    （风度 11-05 国内三卡复查 88≠84 分实测就是这么卡住的）。
+
+    失败不抛：网关可能是还没重启的旧进程（没有 /cache/drop）。
+    """
+    gw = cfg["gateway"]
+    url = str(gw.get("url", "")).rstrip("/")
+    if not url or not key:
+        return False
+    token = os.environ.get("SCRIPT_REVIEW_TOKEN") or gw.get("token") or ""
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    body = json.dumps({"key": key, "reason": str(reason or "")[:120]},
+                      ensure_ascii=False).encode("utf-8")
+    try:
+        req = urllib.request.Request(url + "/cache/drop", data=body,
+                                     headers=headers, method="POST")
+        with _open(req, 15) as resp:
+            return bool(json.loads(resp.read().decode("utf-8")).get("dropped"))
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError,
+            ConnectionError, http.client.HTTPException, ValueError, OSError):
+        return False
+
+
 def health(cfg):
     gw = cfg["gateway"]
     url = str(gw.get("url", "")).rstrip("/")
@@ -4036,8 +4065,18 @@ def push_wecom(cfg, content, at_all=False):
         try:
             body = _wecom_post(hook, payload)
             if body.get("errcode", 0) == 0:
-                return True, "ok"
+                # 把来源一起回出去：同一台机器上「策略包下发 / config.yaml / .env」
+                # 三处都可能有地址，策略包优先。实测有人改 config.yaml 没生效，
+                # 因为他机器上早就有一份策略包下发的 wecom.json——推送去了别处，
+                # 群里显示成功，他主编那边一条都没收到（12641 就是这么投诉的）。
+                return True, f"webhook 来源：{src}"
             last = f"企业微信返回 {body}"
+            if body.get("errcode") == 93000:
+                last = ("企业微信拒绝了这个 webhook（errcode 93000 invalid webhook url）："
+                        f"地址是「{src}」给的。群机器人多半已被移出群或被停用，"
+                        "需要在该群重新添加机器人，把新地址填到对应位置"
+                        "（策略包下发的优先于 config.yaml 与 .env）")
+                break
             if body.get("errcode") != 45009:
                 break
         except Exception as e:  # noqa: BLE001
@@ -4795,21 +4834,98 @@ def count_prev_issues(text):
     return keep
 
 
-def parse_recheck_line(text):
-    """解析结尾核对行：复查清单 N 条｜已修复 a｜……｜上次问题 M 条。"""
+def parse_recheck_lines(text):
+    """所有结尾核对行（复查清单 N 条｜已修复 a｜……｜上次问题 M 条），按出现顺序。
+
+    实测复查报告会写两处：正文先按旧统计写一版，自己发现不对再补一条更正
+    （西泽尔 11-04 那份先写 10/6/4，随后更正为 13/7/0）。以前只认第一处，
+    等于永远用被自己否掉的旧数，附录里的机器统计也跟着错。
+    """
     flat = _norm_scores(text).replace("｜", "|")
-    m = _COUNT_LINE_RE.search(flat)
-    if not m:
-        return None
-    out = {"n": int(m.group("n")), "m": int(m.group("m"))}
-    # 必须用洗过的文本取片段：去掉加粗会改变长度，拿原文本的偏移会错位
-    seg = flat[m.start():m.start() + 160]
-    for label, field in (("已修复", "fixed"), ("部分修复", "partial"),
-                         ("未修改", "unfixed"), ("无法核实", "unknown")):
-        mm = re.search(label + r"\s*[：:丨|｜]?\s*(\d+)", seg)
-        if mm:
-            out[field] = int(mm.group(1))
+    out = []
+    for m in _COUNT_LINE_RE.finditer(flat):
+        rec = {"n": int(m.group("n")), "m": int(m.group("m"))}
+        # 必须用洗过的文本取片段：去掉加粗会改变长度，拿原文本的偏移会错位
+        seg = flat[m.start():m.start() + 160]
+        for label, field in (("已修复", "fixed"), ("部分修复", "partial"),
+                             ("未修改", "unfixed"), ("无法核实", "unknown")):
+            mm = re.search(label + r"\s*[：:丨|｜]?\s*(\d+)", seg)
+            if mm:
+                rec[field] = int(mm.group(1))
+        out.append(rec)
     return out
+
+
+def parse_recheck_line(text):
+    """结尾核对行，取最后一处（正文更正后的那一版）。"""
+    lines = parse_recheck_lines(text)
+    return lines[-1] if lines else None
+
+
+# 逐条条目的两种写法：「复查①：小标题」（条目另起一行，常见）与「**复查①**」。
+# 行首限定很重要：正文会说「复查①—⑱ 共 18 条」，那是概述不是条目。
+_ITEM_HEAD_RE = re.compile(
+    r"(?m)^[ \t>|]*(?:[-*•]\s*)?(?:<Mark[^>]*>)?\**\s*复查\s*[①-⑳㉑-㉟]")
+# 「补充核验①」不是复查编号里的条目，但它同样挂着「本次结论：无法核实」。
+# 清单统计口径有两种（只数复查条目 / 把补充核验并进去），两种都得认。
+_EXTRA_HEAD_RE = re.compile(
+    r"(?m)^[ \t>|]*(?:[-*•]\s*)?(?:<Mark[^>]*>)?\**\s*补充核验\s*[①-⑳㉑-㉟]")
+_ITEM_RESULT_RE = re.compile(
+    r"本次结论\s*[：:]\s*(部分修复|已修复|未修改|无法核实)")
+_ITEM_LABEL_WORDS = (("partial", "部分修复"), ("fixed", "已修复"),
+                     ("unfixed", "未修改"), ("unknown", "无法核实"))
+
+
+def _label_counts(norm, head_re):
+    """按 head_re 切条目，数每条自己标了什么。返回 (计数, 已认条数)。"""
+    heads = [m.start() for m in head_re.finditer(norm)]
+    counts = {"fixed": 0, "partial": 0, "unfixed": 0, "unknown": 0}
+    labeled = 0
+    for i, pos in enumerate(heads):
+        end = heads[i + 1] if i + 1 < len(heads) else min(len(norm), pos + 3000)
+        seg = norm[pos:end]
+        # 最后一条会一直延伸到文件末尾，把结尾核对行也吞进来——核对行里写着
+        # 「已修复 3｜部分修复 0」，按长词优先会把这条判成「部分修复」。
+        # 切到核对行之前，段内只留这一条自己的文字。
+        _stop = _COUNT_LINE_RE.search(seg)
+        if _stop:
+            seg = seg[:_stop.start()]
+        hit = _ITEM_RESULT_RE.search(seg)
+        if hit:
+            word = hit.group(1)
+        else:
+            # 没写「本次结论：」时退回段内第一个标签词；长词优先，
+            # 否则「部分修复」会被「已修复」先吃掉。
+            word = next((w for _, w in _ITEM_LABEL_WORDS if w in seg), "")
+        for field, w in _ITEM_LABEL_WORDS:
+            if w == word:
+                counts[field] += 1
+                labeled += 1
+                break
+    counts["n"] = len(heads)
+    counts["labeled"] = labeled
+    return counts
+
+
+def count_item_labels(text):
+    """数每一条「复查①…」自己标了什么，返回 {n, fixed, partial, unfixed, unknown, extra}。
+
+    核对行是模型自己写的总结，逐条条目才是它实际逐项判的结果。两者不一致时
+    汇总行会把 22 条已修复写成 19 条（赵小花《诱他自毁》三卡复查 94 分实测），
+    复核人照汇总判断就会漏掉 3 条其实已经修好的问题。
+
+    只在认得出六成以上条目的前提下给结果：条目少于 3 条、或标签没认全就返回
+    None —— 宁可不判，也不拿半份数据去判一份报告不合格。
+    """
+    norm = _norm_scores(text)
+    main = _label_counts(norm, _ITEM_HEAD_RE)
+    if main["n"] < 3:
+        return None
+    if main["labeled"] < max(3, int(main["n"] * 0.6)):
+        return None
+    extra = _label_counts(norm, _EXTRA_HEAD_RE)
+    main["extra"] = extra if extra["n"] else None
+    return main
 
 
 def recheck_verify(prev_text, new_text, prev_score=None):
@@ -4819,7 +4935,8 @@ def recheck_verify(prev_text, new_text, prev_score=None):
     防压分校准（上次 85～90 且问题全修好却仍压在 90 以下 → 必须说明依据）。
     """
     math_ok = check_report_math(new_text)
-    cnt = parse_recheck_line(new_text)
+    cnt_lines = parse_recheck_lines(new_text)
+    cnt = cnt_lines[-1] if cnt_lines else None
     marks = sum(1 for ch in _CN_NUM if ("复查" + ch) in new_text)
     prev_n = count_prev_issues(prev_text)
     if prev_score is None:
@@ -4829,6 +4946,23 @@ def recheck_verify(prev_text, new_text, prev_score=None):
     # hard = 客观算术/计数错误，与结构不合格同级处理（不计成绩）；
     # problems 里其余条目（缺章节、防压分等主观提醒）保持警告。
     hard = []
+    items = None
+    _LBL = (("fixed", "已修复"), ("partial", "部分修复"),
+            ("unfixed", "未修改"), ("unknown", "无法核实"))
+
+    def _sig(d):
+        return tuple(d.get(k) for k in ("n", "m", "fixed", "partial", "unfixed", "unknown"))
+
+    if len(cnt_lines) > 1 and len({_sig(d) for d in cnt_lines}) > 1:
+        # 报告里写了两版统计，且数值不同：读者不知道该信哪一版，必有一版是错的。
+        _desc = "；".join(
+            f"第 {i + 1} 处 {d.get('n', '?')} 条（已修复{d.get('fixed', '?')}／"
+            f"部分修复{d.get('partial', '?')}／未修改{d.get('unfixed', '?')}／"
+            f"无法核实{d.get('unknown', '?')}）"
+            for i, d in enumerate(cnt_lines))
+        _p = f"报告里有 {len(cnt_lines)} 处核对行且互相矛盾：{_desc}"
+        problems.append(_p)
+        hard.append(_p)
     if not math_ok["dims"]:
         # 一条维度分都没读到。多半是模型换了写法（表格、全角、加粗都算），
         # 也可能是压根没写维度分。不核对就放过等于没校验，必须说出来。
@@ -4858,6 +4992,28 @@ def recheck_verify(prev_text, new_text, prev_score=None):
             problems.append(_p)
             if marks < cnt["n"]:
                 hard.append(_p)
+        # 逐条标签 vs 核对行：条目上写「已修复」的有多少条，汇总结论就得写多少条。
+        # 只比认得出标签的部分，认不全（模型换写法）就当没这条校验。
+        items = count_item_labels(new_text)
+        if items and all(cnt.get(k) is not None for k, _ in _LBL):
+            # 两种统计口径都算对：只数「复查①…」，或把「补充核验①」也并进清单。
+            _cands = [("逐条条目", items)]
+            _ex = items.get("extra")
+            if _ex:
+                _cands.append(("逐条条目＋补充核验", {
+                    k: items.get(k) + _ex.get(k) for k, _ in _LBL}))
+            _best = min(_cands, key=lambda c: sum(
+                1 for k, _ in _LBL if cnt.get(k) != c[1].get(k)))
+            _diff = [(name, cnt.get(k), _best[1].get(k))
+                     for k, name in _LBL if cnt.get(k) != _best[1].get(k)]
+            if _diff:
+                _p = ("核对行与正文逐条条目统计不一致："
+                      + "、".join(f"{name} 汇总写 {a} 条、{_best[0]}只有 {b} 条"
+                                  for name, a, b in _diff)
+                      + f"（正文共 {items['n']} 条复查条目"
+                      + (f"、另 {_ex['n']} 条补充核验" if _ex else "") + "）")
+                problems.append(_p)
+                hard.append(_p)
         if prev_n and cnt["m"] < prev_n:
             problems.append(f"上次报告里有 {prev_n} 处必须修改，本次只认了 {cnt['m']} 条")
         # 防压分校准（仅上次 85～90 分时生效）：全部修复却仍低于 90，
@@ -4870,6 +5026,7 @@ def recheck_verify(prev_text, new_text, prev_score=None):
                 f"本次总分仍为 {math_ok['total']:g}（低于 90）——"
                 "必须在一致性声明里写明质量仍未达标的逐条依据，写不出就是惯性压分，评分不成立")
     return {"problems": problems, "hard": hard, "count": cnt, "marks": marks,
+            "items": items, "lines": cnt_lines,
             "prev_items": prev_n, "math": math_ok, "prev_score": prev_score}
 
 
@@ -4891,6 +5048,14 @@ def _machine_block(ver, prev):
         + ("（一致）" if math["ok"] else "（不一致，说明报告里的分数加减有误）")
         + (f"\n- 折算：{math['scale']}" if math.get("scale") else ""),
     ]
+    if ver.get("lines") and len(ver["lines"]) > 1:
+        lines.append(f"- 核对行出现 {len(ver['lines'])} 处（以最后一处为准）")
+    _items = ver.get("items")
+    if _items:
+        lines.append(
+            f"- 逐条条目统计：{_items['n']} 条中已认 {_items['labeled']} 条"
+            f"（已修复 {_items['fixed']}／部分修复 {_items['partial']}／"
+            f"未修改 {_items['unfixed']}／无法核实 {_items['unknown']}）")
     if ver["problems"]:
         lines.append("- 发现问题：")
         lines += [f"  · {pb}" for pb in ver["problems"]]
@@ -6199,70 +6364,101 @@ def cmd_audit(args):
     cache_reused = False          # 这次是复用旧结果，没真的调模型
     cache_ts = ""                 # 被复用的那份结果是什么时候生成的
 
-    if args.mock:
-        report = mock_report(flow, script_path.name, len(body), len(bases), missing, key)
-        tokens = 0
-    else:
-        say("[调用] 等待审核返回完整报告（8k 输入约 3-5 分钟，全本可能 10 分钟以上）…")
-        resp = call_gateway(cfg, {
-            "request_id": request_id, "model": model, "mode": "prompt", "flow": key,
-            "system": system_prompt, "user": user,
-        })
-        report = (resp.get("text") or "").strip()
-        usage = resp.get("usage") or {}
-        tokens = int(usage.get("total_tokens") or 0)
-        prompt_n = int(usage.get("prompt_tokens") or 0)
-        cached_n = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
-        out_n = int(usage.get("completion_tokens") or 0)
-        if not tokens:
-            tokens = prompt_n + out_n
-        if not report:
-            die("审核返回空内容，请检查网关日志")
-        if resp.get("cached"):
-            if resp.get("cache_origin") and resp.get("cache_origin") == request_id:
-                # 同一次审核：模型确实跑了（客户端等超时后重试命中），钱已经花了，照实计入
-                say("[缓存] 本次审核已真实调用（客户端重试后命中结果），费用照实计入")
-            else:
-                # 复用此前同内容的结果：没有真的调模型，不该记成消耗
-                tokens = prompt_n = cached_n = out_n = 0
-                cache_reused = True
-                cache_ts = str(resp.get("cache_ts") or "").replace("T", " ").strip()
-                say("[缓存] 命中此前同内容同标准的结果，本次未重复计费"
-                    + (f"（原结果生成于 {cache_ts}）" if cache_ts else ""))
-
-    score = extract_score(report)
-    verdict = extract_verdict(report)
-
-    # ---- 复用到「没出分」的旧结果：拦下，别当成一次新审核 ----
-    # 背景（v2.0.7）：v2.0.4 起未出分不记机会，于是同一份材料改都没改就重送时，
-    # 账本里仍是「今日第 1 次」，user 消息逐字相同 → 缓存 key 相同 → 直接命中
-    # 上一次那份未出分的报告。使用者看到的是「跑完了、还是没分、机会还少了」，
-    # 以为系统在空转。真实原因是内容一个字没改，模型不可能给出不同答案。
-    if cache_reused and score is None:
-        _when = f"{cache_ts} " if cache_ts else ""
-        if getattr(args, "force", False):
-            say("[缓存] 复用到的是上次未出分的报告，--force 已放行：照旧出稿，"
-                "但这份内容不可能出分，不计机会也不放行。")
+    # 首次输出没过机器校验就自动重生成一次（v2.1.16）。起因：模型偶发把维度分
+    # 加成 88、总分写成 84，脚本判不计成绩；使用者原样重跑，网关又用同一份
+    # 坏结果命中缓存，重跑多少次都是错的，只能手工删 gateway-cache.db。
+    # 现在两步一起做：把这条缓存删掉（让重跑真的重新生成）+ 当场重试一次。
+    # 重试仍不合格才报错——只重试一次，避免在模型持续算错时无限花钱。
+    _max_attempts = 1 if (args.mock or getattr(args, "no_retry", False)) else 2
+    _attempt = 0
+    _retry_notes = []
+    tokens = 0
+    while True:
+        _attempt += 1
+        cache_reused, cache_ts = False, ""
+        _tk = _pn = _cn = _on = 0
+        if args.mock:
+            report = mock_report(flow, script_path.name, len(body), len(bases), missing, key)
+            resp = {}
         else:
-            die(f"[缓存] 这份材料 {_when}已经审过，内容与本次逐字相同，当时没有出分。\n"
-                "  复用它对你没有用，所以停在这里：没有写账本，也没有扣今天的机会。\n"
-                "  没出分通常是因为材料本身缺东西（缺基稿、只有片段、关键信息没写）、\n"
-                "  而不是运气问题——按上次报告里指出的问题改完再送。\n"
-                "  改一个标点也算新内容，会重新审核。\n"
-                "  确实要看当时那份原文：加 --force 重跑（照旧出稿，仍不计机会、不放行）。")
+            if _attempt == 1:
+                say("[调用] 等待审核返回完整报告（8k 输入约 3-5 分钟，全本可能 10 分钟以上）…")
+            else:
+                say(f"[重试] 第 {_attempt} 次生成，等待返回…")
+            resp = call_gateway(cfg, {
+                "request_id": request_id, "model": model, "mode": "prompt", "flow": key,
+                "system": system_prompt, "user": user,
+            })
+            report = (resp.get("text") or "").strip()
+            usage = resp.get("usage") or {}
+            _tk = int(usage.get("total_tokens") or 0)
+            _pn = int(usage.get("prompt_tokens") or 0)
+            _cn = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+            _on = int(usage.get("completion_tokens") or 0)
+            if not _tk:
+                _tk = _pn + _on
+            if not report:
+                die("审核返回空内容，请检查网关日志")
+            if resp.get("cached"):
+                if resp.get("cache_origin") and resp.get("cache_origin") == request_id:
+                    # 同一次审核：模型确实跑了（客户端等超时后重试命中），钱已经花了，照实计入
+                    say("[缓存] 本次审核已真实调用（客户端重试后命中结果），费用照实计入")
+                else:
+                    # 复用此前同内容的结果：没有真的调模型，不该记成消耗
+                    _tk = _pn = _cn = _on = 0
+                    cache_reused = True
+                    cache_ts = str(resp.get("cache_ts") or "").replace("T", " ").strip()
+                    say("[缓存] 命中此前同内容同标准的结果，本次未重复计费"
+                        + (f"（原结果生成于 {cache_ts}）" if cache_ts else ""))
+        tokens += _tk
+        prompt_n += _pn
+        cached_n += _cn
+        out_n += _on
 
-    # 报告结构机器校验：评分块必须在「二、整体结论」章节内（审核词固定格式）。
-    # v2.1.3 及以前只是 say 一句然后照常记账、照常推群——等于「明知这份报告
-    # 结构不合格，照样当成一次正式成绩发出去」。现在就按不合格处理：
-    # 不写关卡账本、不推企业微信、不占当天剧本名额，只落盘并标注要重跑。
-    # 钱已经花了是事实，但花掉的应该是 token，不该顺带放行一个项目。
-    fmt_problems = format_verify(report, key)
-    # 复查的两道机器校验：分数自洽（维度之和 = 总分）+ 清单闭环（条数对得上）。
-    # 放在 struct_bad 计算之前：复查报告里的客观算术/计数错误（97≠96、24≠20、12≠11）
-    # 与结构不合格同级——成绩照发等于把算错的分数当正式结果推给群里（v2.1.8 前只警告）。
-    ver = recheck_verify(prev["text"], report, prev_score=prev["score"]) if recheck else None
-    recheck_hard = list((ver or {}).get("hard") or [])
-    struct_bad = bool(fmt_problems or recheck_hard) and not args.mock
+        score = extract_score(report)
+        verdict = extract_verdict(report)
+
+        # ---- 复用到「没出分」的旧结果：拦下，别当成一次新审核 ----
+        # 背景（v2.0.7）：v2.0.4 起未出分不记机会，于是同一份材料改都没改就重送时，
+        # 账本里仍是「今日第 1 次」，user 消息逐字相同 → 缓存 key 相同 → 直接命中
+        # 上一次那份未出分的报告。使用者看到的是「跑完了、还是没分、机会还少了」，
+        # 以为系统在空转。真实原因是内容一个字没改，模型不可能给出不同答案。
+        if cache_reused and score is None:
+            _when = f"{cache_ts} " if cache_ts else ""
+            if getattr(args, "force", False):
+                say("[缓存] 复用到的是上次未出分的报告，--force 已放行：照旧出稿，"
+                    "但这份内容不可能出分，不计机会也不放行。")
+            else:
+                die(f"[缓存] 这份材料 {_when}已经审过，内容与本次逐字相同，当时没有出分。\n"
+                    "  复用它对你没有用，所以停在这里：没有写账本，也没有扣今天的机会。\n"
+                    "  没出分通常是因为材料本身缺东西（缺基稿、只有片段、关键信息没写）、\n"
+                    "  而不是运气问题——按上次报告里指出的问题改完再送。\n"
+                    "  改一个标点也算新内容，会重新审核。\n"
+                    "  确实要看当时那份原文：加 --force 重跑（照旧出稿，仍不计机会、不放行）。")
+
+        # 报告结构机器校验：评分块必须在「二、整体结论」章节内（审核词固定格式）。
+        # v2.1.3 及以前只是 say 一句然后照常记账、照常推群——等于「明知这份报告
+        # 结构不合格，照样当成一次正式成绩发出去」。现在就按不合格处理：
+        # 不写关卡账本、不推企业微信、不占当天剧本名额，只落盘并标注要重跑。
+        # 钱已经花了是事实，但花掉的应该是 token，不该顺带放行一个项目。
+        fmt_problems = format_verify(report, key)
+        # 复查的两道机器校验：分数自洽（维度之和 = 总分）+ 清单闭环（条数对得上）。
+        # 放在 struct_bad 计算之前：复查报告里的客观算术/计数错误（97≠96、24≠20、12≠11）
+        # 与结构不合格同级——成绩照发等于把算错的分数当正式结果推给群里（v2.1.8 前只警告）。
+        ver = recheck_verify(prev["text"], report, prev_score=prev["score"]) if recheck else None
+        recheck_hard = list((ver or {}).get("hard") or [])
+        struct_bad = bool(fmt_problems or recheck_hard) and not args.mock
+
+        if struct_bad and _attempt < _max_attempts:
+            _why = "；".join(list(fmt_problems) + list(recheck_hard))
+            _dropped = drop_gateway_cache(cfg, resp.get("cache_key"), _why)
+            say(f"[重试] 首次输出未通过机器校验：{_why}")
+            say("[重试] 这次结果作废"
+                + ("，已同时清掉网关缓存" if _dropped else "")
+                + f"，自动重新生成（第 {_attempt + 1} 次，最多 {_max_attempts} 次）")
+            _retry_notes.append(_why)
+            continue
+        break
     if fmt_problems:
         for pb in fmt_problems:
             say(f"[格式校验] ⚠ {pb}")
@@ -6298,6 +6494,10 @@ def cmd_audit(args):
         f"- 基稿：{'、'.join(l for l, _ in bases) if bases else '无'}"
         + (f"（未提供：{'、'.join(missing)}）" if missing else ""),
     ]
+    if _retry_notes:
+        header.append(
+            f"- 生成过程：首次输出未通过机器校验（{_retry_notes[0]}），"
+            f"已自动重新生成，本报告为第 {_attempt} 次输出")
     if cache_reused:
         # 内容与上次逐字相同 → 网关直接给回旧结果。报告头必须如实说，
         # 否则上面那行「审核时间」印着今天此刻，看着像刚跑完的新结果。
@@ -6348,7 +6548,10 @@ def cmd_audit(args):
                       + "\n".join(f"- {pb}" for pb in fmt_problems)
                       + "\n\n评分块必须整体放在报告规定的整体结论章节内。"
                       + ("\n\n**本次不计成绩**：没有写关卡账本、没有推送企业微信、"
-                         "没有占用当天剧本名额。请原样重跑这条命令。"
+                         "没有占用当天剧本名额。"
+                         + (f"已自动重新生成 {_attempt - 1} 次仍不合格，"
+                            "重跑会重新生成新一轮（不会再命中这次的结果）。"
+                            if _retry_notes else "请原样重跑这条命令。")
                          if struct_bad else ""))
     if ver:
         body_text += "\n---\n\n" + _machine_block(ver, prev)
@@ -6466,7 +6669,8 @@ def cmd_audit(args):
             ok, msg = push_wecom(cfg, summary,
                                  at_all=wecom_should_at_all(
                                      score, flows_mod.pass_score(flow), args.mock))
-            say(f"[企业微信] {'已推送到群' if ok else '未推送：' + msg}")
+            say(f"[企业微信] {'已推送到群' if ok else '未推送：' + msg}"
+                + (f"（{msg}）" if ok else ""))
             if ok:
                 for ln in summary.splitlines()[1:5]:
                     say(f"  {ln}")
@@ -6556,6 +6760,9 @@ def cmd_audit(args):
         say("[未计成绩] 报告未通过机器校验：已落盘，但不进关卡账本、不推企业微信、不占当天名额。")
         say("  先看报告底部「格式校验」与「复查机器校验」那几条；最常见的是评分块没放进整体结论章节、"
             "章节标题写法不对，或维度分加起来与总分对不上。")
+        if _retry_notes:
+            say(f"  这次已自动重新生成 {_attempt - 1} 次仍不合格，两次的问题都写在各份报告底部。"
+                "再跑一次会重新生成（不会命中这次的结果），问的是同一份材料、同一个标准。")
         say(f"  修好后重跑：python3 {Path(__file__).name} audit --flow {args.flow} "
             f"--script \"{script_path.name}\"" + (" --recheck" if recheck else ""))
         return 2
@@ -6940,7 +7147,8 @@ def ensure_gateway(cfg, wait=20.0, quiet=False):
         # 网关是常驻进程：代码更新了，跑着的还是老进程。老进程不会回报缓存生成
         # 时间，报告头只能写「时间未知」。这里换一次——只换一次（递归时 quiet=True），
         # 避免万一新进程起不来时反复重启。
-        if "temperature" not in (info.get("caps") or []) and not quiet:
+        if ("temperature" not in (info.get("caps") or [])
+                or "cache_drop" not in (info.get("caps") or [])) and not quiet:
             found, msg = stop_gateway()
             say(f"[网关] 检测到旧版网关进程（{msg}），重启一次以加载新代码")
             time.sleep(0.5)
@@ -7854,6 +8062,8 @@ def main():
     p.add_argument("--model", help="（内部）覆盖本次使用的引擎，发布方排障用")
     p.add_argument("--mock", action="store_true", help="模拟模式，不调网关")
     p.add_argument("--dry-run", action="store_true", help="只组装提示词并显示规模，不调用")
+    p.add_argument("--no-retry", action="store_true",
+                   help="首次输出没过机器校验也不自动重生成（省一次调用，自己重跑）")
     p.add_argument("--no-push", action="store_true", help="不推企业微信")
     p.add_argument("--push-mock", action="store_true",
                    help="演练时也推企业微信（只为验证 webhook 通路，永不 @ 人）")
