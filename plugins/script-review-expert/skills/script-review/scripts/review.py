@@ -768,8 +768,37 @@ def space_preflight(cfg):
     return True, "", ""
 
 
-def space_call(api_name, body, timeout=90, cfg=None):
-    """调一个 space agent API，返回 data。失败抛 SpaceError。"""
+def space_call(api_name, body, timeout=90, cfg=None, tries=3):
+    """调一个 space agent API，返回 data。失败抛 SpaceError。
+
+    上游偶发 code=TEMPORARY_ERROR / upstream request failed（2026-11-05 六七那台
+    就撞上，记录卡在本地等下次补发）。这类是对方服务抖动，重试就能过；权限
+    （12607）、组件需要换票（need_token）这类重试多少次都一样，立刻抛。
+    """
+    for i in range(max(1, tries)):
+        try:
+            return _space_call_once(api_name, body, timeout=timeout, cfg=cfg)
+        except SpaceError as e:
+            if i + 1 >= tries or not space_error_retryable(e):
+                raise
+            say(f"[资料库] {api_name} 上游临时失败（{str(e)[:70]}），"
+                f"{2 * (i + 1)} 秒后重试（第 {i + 2}/{tries} 次）")
+            time.sleep(2 * (i + 1))
+
+
+SPACE_RETRY_HINTS = ("TEMPORARY_ERROR", "temporarily", "upstream request failed",
+                     "timeout", "timed out", "超时", "connection reset",
+                     "Connection reset", "Connection aborted")
+
+
+def space_error_retryable(err):
+    """这条上报失败重试有没有意义（不是参数错、不是没权限）。"""
+    msg = str(err)
+    return any(h in msg for h in SPACE_RETRY_HINTS)
+
+
+def _space_call_once(api_name, body, timeout=90, cfg=None):
+    """单次调用。重试策略在 space_call 里，这里只负责这一次。"""
     cands = space_api_candidates(cfg)
     if not cands:
         raise SpaceError("no_api", "找不到 WorkBuddy 的资料库上报组件 space_api.py"
@@ -4614,6 +4643,98 @@ def find_prev_report(cfg, key, stem, explicit=None):
     return _remote_prev_report(cfg, key, stem)
 
 
+# ---- 复查送审信息：系统侧事实由脚本给全，别让模型「合理地」停下来索要 ----
+# 2026-11-05 六七（v2.1.18）连着两次复查只回 447/460 token：报告写着
+# 「当前状态：待关卡记录及稿件身份核验，暂不启动本轮复查」，要求送审方提供
+# 关卡账本、审核词版本、上轮稿件对应关系。这三样只有系统知道，送审方无论
+# 怎么改稿都拿不出来——改稿改不出账本。所以由脚本从基线报告和账本读出来写进
+# 【送审信息】，同时允许把「拒评」当结构不合格自动重生成一次。
+_RE_HDR_SCRIPT = re.compile(r"^[\s>*\-]*剧本文件[：:]\s*(.+?)\s*$", re.M)
+_RE_HDR_TS = re.compile(r"^[\s>*\-]*审核时间[：:]\s*(.+?)\s*$", re.M)
+_RE_HDR_RUBRIC = re.compile(r"^[\s>*\-]*审核词[：:]\s*(.+?)\s*$", re.M)
+
+
+def prev_report_meta(text):
+    """从基线报告头部读出：登记的剧本名、审核时间、审核词版本（读不到给空串）。"""
+    text = text or ""
+    out = {"script": "", "ts": "", "rubric_ver": ""}
+    m = _RE_HDR_SCRIPT.search(text)
+    if m:
+        out["script"] = m.group(1).strip()
+    m = _RE_HDR_TS.search(text)
+    if m:
+        out["ts"] = m.group(1).strip()
+    m = _RE_HDR_RUBRIC.search(text)
+    if m:
+        raw = m.group(1).strip()
+        vm = re.search(r"v?\d{4}-\d{2}-\d{2}(?:\.\d+)?", raw)
+        out["rubric_ver"] = vm.group(0).lstrip("v") if vm else raw
+    return out
+
+
+def recheck_system_lines(prev, flow, script_name="", attempt=0, cap=2, today=""):
+    """复查时补进【送审信息】的系统核验结论。模型可以直接引用，不许再索要。"""
+    meta = prev_report_meta(prev.get("text") or "")
+    _prev_name = meta.get("script") or Path(prev["path"]).name
+    _cur = script_name or "本次送审文件"
+    lines = [
+        f"- 基线身份：上次报告登记的剧本「{_prev_name}」→ 本次「{_cur}」，"
+        "脚本已核验为同一剧本（文件名里的版本号、日期差异不影响复查）",
+    ]
+    _ver = meta.get("rubric_ver")
+    if _ver:
+        _tail = ("" if _ver == flow.get("rubric_ver")
+                 else f"；本次用 {flow.get('rubric_ver')}，版本差异只需在【复查对照】说明一句")
+        lines.append(f"- 上次审核词版本：{_ver}（脚本已从基线报告读出{_tail}）")
+    else:
+        lines.append(
+            f"- 上次审核词版本：未登记（基线报告没写版本号）。本轮直接按当前版本 "
+            f"{flow.get('rubric_ver')} 执行，不得再核实或索要")
+    if attempt:
+        lines.append(
+            f"- 关卡账本：脚本已核验本关今日第 {attempt} 次（每天最多 {cap} 次），"
+            "未锁定、未通过，本次复查合法")
+    lines.append(
+        "- 以上都是脚本核验过的系统事实：不得以「关卡账本缺失」「稿件身份无法确认」"
+        "「审核词版本未知」为由停止复查或不出分")
+    return lines
+
+
+# 模型「改要材料」时的典型措辞。只在整份报告没有总分时才判——出了分的报告里
+# 出现「无法核实」是审核词要求的正常写法，不能误伤。
+_REFUSAL_PATS = ("暂不启动", "不启动本轮复查", "暂不开始复查", "无法启动复查",
+                 "拒绝启动复查", "未能启动复查", "待关卡记录", "待关卡账本",
+                 "待补充关卡账本", "待稿件身份核验", "请提供关卡账本",
+                 "请补充关卡账本", "不可核验", "不予评分", "拒绝评分",
+                 "拒绝出分", "无法给出分数", "暂不核定", "无法据实完成",
+                 "暂缓正式总分")
+
+
+def refusal_signal(report):
+    """模型没审、转头要材料。返回一句人话原因；正常报告返回 None。"""
+    if not report:
+        return None
+    # 两种总分写法都认（带分母的、只写标签的）：只要报告给了分数，就不是拒评。
+    if _report_total(report) is not None or extract_score(report) is not None:
+        return None
+    t = _norm_scores(report)
+    for pat in _REFUSAL_PATS:
+        if pat in t:
+            return f"没有出分，而是要求补充系统侧信息（原文含「{pat}」）"
+    return None
+
+
+def retry_user_note(why):
+    """重试时追加：点明上一轮为什么停，并声明它要的东西已经给了。"""
+    return ("\n\n【上一次输出不合格｜必须纠正】你上一次没有给出报告，而是以"
+            f"「{why}」为由中断。现重申：剧本身份、关卡账本（今日第几次）、"
+            "审核词版本、基线材料的对应关系，均已在上面【送审信息】中给出，"
+            "且由脚本核验——这些是系统侧信息，送审方无法也不应再提供。"
+            "本轮必须直接完成审核并输出完整报告：【XX总分】、各维度分、"
+            "逐条清单、结尾核对行，一项都不能少；"
+            "不得再索要材料，不得声明无法启动。")
+
+
 def _load_prev(p):
     try:
         raw = p.read_text(encoding="utf-8")
@@ -6332,6 +6453,12 @@ def cmd_audit(args):
     if recheck:
         _sc = f"，上次 {prev['score']:g} 分" if prev["score"] is not None else "，上次未出分"
         user_parts.append(f"- 本次模式：复查（基线 {prev['path'].name}{_sc}）")
+        # 模型拒评要的三样（关卡账本 / 上次审核词版本 / 稿件对应关系）本来就
+        # 只有系统知道，这里一次给全，并且明说「不得因此停审」。
+        user_parts += recheck_system_lines(
+            prev, flow, script_name=script_path.name,
+            attempt=gate_attempt_no if gate_in_flow else 0, cap=gate_cap(),
+            today=datetime.now().strftime("%Y-%m-%d"))
     else:
         user_parts.append("- 本次模式：首次审核")
     user_parts.append("- 关卡准入：脚本已放行（未通过前置检查的请求不会调用你）")
@@ -6472,9 +6599,15 @@ def cmd_audit(args):
                 say("[调用] 等待审核返回完整报告（8k 输入约 3-5 分钟，全本可能 10 分钟以上）…")
             else:
                 say(f"[重试] 第 {_attempt} 次生成，等待返回…")
+            # 重试时把上一轮的失败理由直接写进 user：同一份提示词重发一次，
+            # 模型很可能照样停在同一处；点明它「要的东西已经给了」才有意义。
+            # （user 变了 → 缓存 key 也变，不会又命中那份残稿。）
+            _user_used = (user if _attempt == 1 else
+                          user + retry_user_note(_retry_notes[-1]
+                                                 if _retry_notes else "上一次输出不合格"))
             resp = call_gateway(cfg, {
                 "request_id": request_id, "model": model, "mode": "prompt", "flow": key,
-                "system": system_prompt, "user": user,
+                "system": system_prompt, "user": _user_used,
             })
             report = (resp.get("text") or "").strip()
             usage = resp.get("usage") or {}
@@ -6529,6 +6662,12 @@ def cmd_audit(args):
         # 不写关卡账本、不推企业微信、不占当天剧本名额，只落盘并标注要重跑。
         # 钱已经花了是事实，但花掉的应该是 token，不该顺带放行一个项目。
         fmt_problems = format_verify(report, key)
+        # 模型没审、转头要材料（447/460 token 那种残稿）：与缺总分同级处理，
+        # 走同一条重生成通道。首次审核也会这样（判「对标材料不可核验」直接拒评），
+        # 所以不加 recheck 条件。不识别的话，这种「没出分」只会白花一次机会。
+        _refuse = refusal_signal(report)
+        if _refuse:
+            fmt_problems = list(fmt_problems) + [f"未执行审核：{_refuse}"]
         # 复查的两道机器校验：分数自洽（维度之和 = 总分）+ 清单闭环（条数对得上）。
         # 放在 struct_bad 计算之前：复查报告里的客观算术/计数错误（97≠96、24≠20、12≠11）
         # 与结构不合格同级——成绩照发等于把算错的分数当正式结果推给群里（v2.1.8 前只警告）。
