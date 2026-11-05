@@ -1,7 +1,7 @@
 {
   "format": "script-review-policy/1",
   "version": "2.1.17",
-  "issued_at": "2026-11-05T13:38:05+08:00",
+  "issued_at": "2026-11-05T13:39:31+08:00",
   "issuer": "sandy",
   "notes": "修「复查条目超过 35 条就永远拿不到成绩」。正文写到第 36 条时模型换用 ㊱㊲㊳ 这组编号，而机器只认到 ㉟，于是「清单写 38 条、正文只有 35 个条目」被判漏核对——同一份 40 集三卡稿连跑四次全废。① 圈号补齐到 ㊿（50 个），并支持「复查51、」这类阿拉伯数字写法、支持带",
   "policy": {
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "0e14fd6e20aec7bf",
-      "token_hash": "8512a7dbd28c672c36f1d14c0b356b609919e63783c04fa061b66b9a8ce8a083"
+      "salt": "91b46d1ab3873ed9",
+      "token_hash": "8eed19546669f0e21f3704d9fa04b1b42c4e1f1b1b229b0fa09d04a32b901f66"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -34,7 +34,7 @@
   "integrity": {
     "scripts/review.py": "0d4399ca99291a138ce1e1c16b441037984fbffdbf63eb158adf0a457eb7ce0c",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
-    "scripts/policy_guard.py": "8439be0c00f2f38b3f65e5d4829b1fce3cb766358c6e70b0584978a931bfe5f2",
+    "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "c5978afe578b00c398fe9ed508df66850768ac6777ff7c22e68c811c2f526d47",
