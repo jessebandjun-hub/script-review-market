@@ -182,6 +182,17 @@ try:
     th = threading.Thread(target=srv.serve_forever, daemon=True)
     th.start()
     base = f"http://127.0.0.1:{port}"
+    # 等服务端真的能 accept 再发第一个请求。Windows 上 serve_forever 刚起时
+    # 直接连会偶发 ConnectionAbortedError(10053)，测试就这样随机红一次——
+    # 这是测试自身的竞态，不是被测代码的问题。
+    import socket
+    import time as _time
+    for _ in range(100):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                break
+        except OSError:
+            _time.sleep(0.03)
 
     def post(path, payload, token=""):
         import urllib.request
@@ -191,11 +202,17 @@ try:
             hdr["Authorization"] = f"Bearer {token}"
         req = urllib.request.Request(base + path, data=data, headers=hdr, method="POST")
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        try:
-            with opener.open(req, timeout=5) as r:
-                return r.status, json.loads(r.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read().decode("utf-8") or "{}")
+        for _try in range(3):
+            try:
+                with opener.open(req, timeout=5) as r:
+                    return r.status, json.loads(r.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read().decode("utf-8") or "{}")
+            except OSError:
+                # 连接层被中止说明请求没送达服务端，重发一次不会重复生效
+                if _try == 2:
+                    raise
+                _time.sleep(0.1)
 
     gw.cache_put("k1", {"text": "坏报告", "usage": {}})
     code, body = post("/cache/drop", {"key": "k1", "reason": "结构不合格"})
