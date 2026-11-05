@@ -1847,8 +1847,23 @@ def token_digest(token, salt):
     return hashlib.sha256((salt + token).encode("utf-8")).hexdigest()
 
 
+def is_publisher(cfg=None):
+    """发布方判据：本机有没有签名私钥。
+
+    `~/.script-review/signing.key` 只在发布方机器上，打包时明确排除
+    （policy_tool.py 的 SKIP_REL），使用者装的包里永远没有这个文件。
+    比「记一个管理口令」可靠：口令会忘、会随手写在聊天里，私钥不会跑到别人机器上。
+    """
+    try:
+        return (Path.home() / ".script-review" / "signing.key").is_file()
+    except OSError:
+        return False
+
+
 def is_admin(cfg, token):
     """没有设置口令时视为未启用保护（首次部署阶段），谁都能改。"""
+    if is_publisher(cfg):
+        return True, "本机持有签名私钥（发布方）"
     adm = (load_quota(cfg).get("admin") or {})
     stored = str(adm.get("token_hash") or "")
     if not stored:
@@ -4152,6 +4167,31 @@ def issues_dir(cfg):
     return d
 
 
+def _issue_seen(cfg, day, user, problem):
+    """同一天、同一个人、同一条问题是不是已经报过了。
+
+    root 那台机器上「本机没找到 space_api.py」一天报了 8 条，条条一字不差。
+    这种重复推送对发布方是纯噪音：真要处理的就是一件事——他机器缺组件。
+    """
+    key = " ".join(str(problem or "").split())[:200]
+    if not key:
+        return False
+    try:
+        files = sorted(issues_dir(cfg).glob(str(day).replace("-", "") + "-*.json"))
+    except OSError:
+        return False
+    for f in files:
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if str(d.get("user") or "") != str(user or ""):
+            continue
+        if " ".join(str(d.get("problem") or "").split())[:200] == key:
+            return True
+    return False
+
+
 def report_issue(cfg, kind, problem, prompt="", output="", report_url="", result="异常"):
     """记一条使用问题：先落本机，再尽力推云端。任何一步失败都不影响主流程。"""
     if _REPORTS_MUTED:
@@ -4180,6 +4220,8 @@ def report_issue(cfg, kind, problem, prompt="", output="", report_url="", result
         "report_url": str(report_url or ""),
         "synced": False,
     }
+    if _issue_seen(cfg, rec["date"], user, rec["problem"]):
+        return {"id": "", "skipped": True, "dup": True}
     try:
         (issues_dir(cfg) / f"{rec['id']}.json").write_text(
             json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -4234,6 +4276,10 @@ def report_usage(cfg, ok, flow="", script="", score=None, passed=None,
         "report_url": str(report or ""),
         "synced": False,
     }
+    # 「报告结构不合格」这种事同一个人一天会撞好几次，问题描述逐字相同。
+    # 已经报过就不再重复写进表里——表里留一条，处理动作是一样的。
+    if _issue_seen(cfg, rec["date"], user, problem):
+        return True
     # 与 report_issue 同款：先落盘再推，推不上留文件等 flush_issues 补发。
     # id 必须在这里就给：push_issue 成功后会就地把 synced=True 写回这个文件。
     rec["id"] = (datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -4357,8 +4403,23 @@ _DIM_RE = re.compile(
     r"(?P<got>\d{1,3}(?:\.\d)?)\s*(?:[／/]\s*(?P<full>\d{1,3})\s*)?分"
 )
 _COUNT_LINE_RE = re.compile(r"复查清单\s*(?P<n>\d+)\s*条.{0,80}上次问题\s*(?P<m>\d+)\s*条")
+# 带圈序号 ①–⑳（U+2460–U+2473）、㉑–㉟（U+3251–U+325F）、㊱–㊿（U+32B1–U+32BF）。
+# 后两段必须都在：全本稿复查动辄三十几条，模型写到第 36 条就换 ㊱㊲㊳ 这一组。
+# v2.1.16 只收前两段（共 35 个），第 36 条起一条都数不到，"清单写 38 条、正文只有
+# 35 个条目"就判不计成绩——同一份 40 集三卡稿连跑四次全部作废（root 2026-11-05）。
 _CN_NUM = ("①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
-           + "".join(chr(0x3251 + i) for i in range(15)))  # ㉑–㉟ U+3251–U+325F
+           + "".join(chr(0x3251 + i) for i in range(15))
+           + "".join(chr(0x32B1 + i) for i in range(15)))
+# 条目标题里的序号：圈号（①–⑳㉑–㉟㊱–㊿，共 50 个）或阿拉伯数字。
+# 数字形式必须跟分隔符，免得把「复查 3 条问题」这种叙述句当成条目标题。
+_NUM_TOKEN = (r"(?:[①-⑳㉑-㉟㊱-㊿]"
+              r"|(?:\d{1,3}|[（(]\d{1,3}[）)])\s*[、．.:：)）])")
+# 兜底计数：序号写法完全叫不出来时用它判断「正文到底有没有这么多条目」。
+# 只认「复查」后面紧跟数字/圈号/括号——「复查对照」「复查清单」这类章节名不算，
+# 否则一份 6 条清单、正文只有 4 条的报告会被章节标题凑够数，漏判成合格。
+_ITEM_LOOSE_RE = re.compile(
+    r"(?m)^[ \t>|]*(?:#{1,6}\s*)?(?:[-*•]\s*)?(?:<Mark[^>]*>)?\**\s*复查\s*"
+    r"[0-9０-９①-⑳㉑-㉟㊱-㊿（(]")
 
 # 模型写分数时爱加粗、爱用全角数字（「【二卡总分】**75／100分**」「**8／10分**」）。
 # 直接拿原文匹配会一条都读不到，机器校验就变成「没读到 = 没问题」，比不校验更危险。
@@ -4865,13 +4926,14 @@ def parse_recheck_line(text):
 # 逐条条目的两种写法：「复查①：小标题」（条目另起一行，常见）与「**复查①**」。
 # 行首限定很重要：正文会说「复查①—⑱ 共 18 条」，那是概述不是条目。
 _ITEM_HEAD_RE = re.compile(
-    r"(?m)^[ \t>|]*(?:[-*•]\s*)?(?:<Mark[^>]*>)?\**\s*复查\s*[①-⑳㉑-㉟]")
+    r"(?m)^[ \t>|]*(?:#{1,6}\s*)?(?:[-*•]\s*)?(?:<Mark[^>]*>)?\**\s*复查\s*" + _NUM_TOKEN)
 # 「补充核验①」不是复查编号里的条目，但它同样挂着「本次结论：无法核实」。
 # 清单统计口径有两种（只数复查条目 / 把补充核验并进去），两种都得认。
 _EXTRA_HEAD_RE = re.compile(
-    r"(?m)^[ \t>|]*(?:[-*•]\s*)?(?:<Mark[^>]*>)?\**\s*补充核验\s*[①-⑳㉑-㉟]")
+    r"(?m)^[ \t>|]*(?:#{1,6}\s*)?(?:[-*•]\s*)?(?:<Mark[^>]*>)?\**\s*补充核验\s*" + _NUM_TOKEN)
 _ITEM_RESULT_RE = re.compile(
-    r"本次结论\s*[：:]\s*(部分修复|已修复|未修改|无法核实)")
+    r"(?:本次结论|本次判定|核实结果|结论|判定)\s*[：:]\s*"
+    r"(部分修复|已修复|未修改|无法核实)")
 _ITEM_LABEL_WORDS = (("partial", "部分修复"), ("fixed", "已修复"),
                      ("unfixed", "未修改"), ("unknown", "无法核实"))
 
@@ -4894,9 +4956,11 @@ def _label_counts(norm, head_re):
         if hit:
             word = hit.group(1)
         else:
-            # 没写「本次结论：」时退回段内第一个标签词；长词优先，
-            # 否则「部分修复」会被「已修复」先吃掉。
-            word = next((w for _, w in _ITEM_LABEL_WORDS if w in seg), "")
+            # 没写「结论：」时只有段内只出现一种标签词才认。一条里同时写着
+            # 「上次要求的已修复项，本次仍算未修改」这种叙述时，取第一个词必错
+            # （v2.1.16 就这么把茹果的两条判反），认不出宁可不计——少判不错判。
+            _seen = [w for _, w in _ITEM_LABEL_WORDS if w in seg]
+            word = _seen[0] if len(_seen) == 1 else ""
         for field, w in _ITEM_LABEL_WORDS:
             if w == word:
                 counts[field] += 1
@@ -4937,7 +5001,10 @@ def recheck_verify(prev_text, new_text, prev_score=None):
     math_ok = check_report_math(new_text)
     cnt_lines = parse_recheck_lines(new_text)
     cnt = cnt_lines[-1] if cnt_lines else None
-    marks = sum(1 for ch in _CN_NUM if ("复查" + ch) in new_text)
+    _flat = _norm_scores(new_text)
+    # 条目数按「行首 复查+序号」数，与 count_item_labels 同源，不再用字符集
+    # 逐个 in 判断——那种写法只要序号超出字符集就永远数不过 35。
+    marks = len(_ITEM_HEAD_RE.findall(_flat))
     prev_n = count_prev_issues(prev_text)
     if prev_score is None:
         prev_score = _report_total(_norm_scores(prev_text))
@@ -4988,32 +5055,52 @@ def recheck_verify(prev_text, new_text, prev_score=None):
             problems.append(_p)
             hard.append(_p)
         if cnt["n"] != marks:
-            _p = f"清单写 {cnt['n']} 条，正文只有 {marks} 个「复查①…」条目"
+            _p = f"清单写 {cnt['n']} 条，正文只数到 {marks} 个「复查①…」条目"
             problems.append(_p)
-            if marks < cnt["n"]:
+            # 「正文漏了条目」要两条证据同时成立：按序号只数到这么多，且用最宽松
+            # 的写法去数也不够。只凭序号就判，等于把「模型换了一种编号写法」当成
+            # 「少核对了几条」——第 51 条起换阿拉伯数字时必误杀。
+            if marks < cnt["n"] and len(_ITEM_LOOSE_RE.findall(_flat)) < cnt["n"]:
                 hard.append(_p)
         # 逐条标签 vs 核对行：条目上写「已修复」的有多少条，汇总结论就得写多少条。
         # 只比认得出标签的部分，认不全（模型换写法）就当没这条校验。
         items = count_item_labels(new_text)
-        if items and all(cnt.get(k) is not None for k, _ in _LBL):
-            # 两种统计口径都算对：只数「复查①…」，或把「补充核验①」也并进清单。
-            _cands = [("逐条条目", items)]
-            _ex = items.get("extra")
+        _ex = (items or {}).get("extra")
+        _totals = set()
+        if items:
+            _totals.add(items["n"])
             if _ex:
-                _cands.append(("逐条条目＋补充核验", {
-                    k: items.get(k) + _ex.get(k) for k, _ in _LBL}))
-            _best = min(_cands, key=lambda c: sum(
-                1 for k, _ in _LBL if cnt.get(k) != c[1].get(k)))
-            _diff = [(name, cnt.get(k), _best[1].get(k))
-                     for k, name in _LBL if cnt.get(k) != _best[1].get(k)]
-            if _diff:
-                _p = ("核对行与正文逐条条目统计不一致："
-                      + "、".join(f"{name} 汇总写 {a} 条、{_best[0]}只有 {b} 条"
-                                  for name, a, b in _diff)
-                      + f"（正文共 {items['n']} 条复查条目"
-                      + (f"、另 {_ex['n']} 条补充核验" if _ex else "") + "）")
-                problems.append(_p)
-                hard.append(_p)
+                _totals.add(items["n"] + _ex["n"])
+        # 条目总数对不上时（清单写 12 条、正文 15 条），逐条标签必然也对不上——
+        # 那属于「条数不闭合」，上面那条已经说过了。此时再报「标签不一致」等于
+        # 用一个错的前提去判人：茹果 2026-11-05 三卡复查就是这么被误杀的。
+        if items and cnt["n"] in _totals and all(cnt.get(k) is not None for k, _ in _LBL):
+            # 只要有一条标签没认出来，逐条统计就必然比汇总少一条，比下去必假报警。
+            # 这种情况只提示人工核对，不判不合格——少判一次远好过诬一次。
+            _unread = (items["n"] - items["labeled"]
+                       + ((_ex["n"] - _ex["labeled"]) if _ex else 0))
+            if _unread > 0:
+                problems.append(
+                    f"正文有 {_unread} 条复查条目没写「本次结论：已修复/部分修复/未修改/无法核实」，"
+                    "本次未做逐条对账（请人工核对结尾汇总数）")
+            else:
+                # 两种统计口径都算对：只数「复查①…」，或把「补充核验①」也并进清单。
+                _cands = [("逐条条目", items)]
+                if _ex:
+                    _cands.append(("逐条条目＋补充核验", {
+                        k: items.get(k) + _ex.get(k) for k, _ in _LBL}))
+                _best = min(_cands, key=lambda c: sum(
+                    1 for k, _ in _LBL if cnt.get(k) != c[1].get(k)))
+                _diff = [(name, cnt.get(k), _best[1].get(k))
+                         for k, name in _LBL if cnt.get(k) != _best[1].get(k)]
+                if _diff:
+                    _p = ("核对行与正文逐条条目统计不一致："
+                          + "、".join(f"{name} 汇总写 {a} 条、{_best[0]}只有 {b} 条"
+                                      for name, a, b in _diff)
+                          + f"（正文共 {items['n']} 条复查条目"
+                          + (f"、另 {_ex['n']} 条补充核验" if _ex else "") + "）")
+                    problems.append(_p)
+                    hard.append(_p)
         if prev_n and cnt["m"] < prev_n:
             problems.append(f"上次报告里有 {prev_n} 处必须修改，本次只认了 {cnt['m']} 条")
         # 防压分校准（仅上次 85～90 分时生效）：全部修复却仍低于 90，
@@ -7954,6 +8041,77 @@ def _fix_console():
             pass
 
 
+def remote_issues(cfg):
+    """拉「使用问题汇总」表全部记录，按时间排序（发布方排查用）。"""
+    st = record_settings(cfg)
+    db_id = (st.get("issues_database_id") or "").strip()
+    if not db_id:
+        die("策略包没下发问题表 id（issues_database_id），拉不到云端问题表")
+    out = space_call("space.database.query-database",
+                     {"databaseId": db_id, "pageSize": 300}, cfg=cfg)
+    rows = out.get("results") or []
+    rows.sort(key=lambda r: str(r.get("时间") or ""))
+    return rows
+
+
+def _issue_link(row):
+    """报告链接在表里是 url 结构，query 回来可能是字符串或 {"link":...}。"""
+    v = row.get("报告链接")
+    if isinstance(v, dict):
+        return str(v.get("link") or v.get("text") or "")
+    return str(v or "")
+
+
+def print_issues(rows):
+    if not rows:
+        say("云端问题表是空的")
+        return
+    say(f"云端问题表共 {len(rows)} 条（记录ID 用于 issue --clean）：")
+    for i, r in enumerate(rows, 1):
+        ts = str(r.get("时间") or "")[:16].replace("T", " ")
+        link = _issue_link(r)
+        say(f"{i:2d}. {ts}  {str(r.get('使用者') or '?')[:12]}  "
+            f"{str(r.get('结果') or '-')}/{str(r.get('问题类型') or '-')}  "
+            f"v{r.get('专家版本') or '?'}  ID {r.get('_id')}")
+        say(f"    {str(r.get('问题描述') or '').strip()[:160]}")
+        if link:
+            say(f"    报告 {link[:100]}")
+
+
+def clean_issues(cfg, ids, apply_=False):
+    """删掉问题表里已经处理完的记录。默认只预演，加 --apply 才真删。
+
+    删之前把整张表备份到 workspace/backups/：删错了还能翻出原文，
+    这对「问题记录」尤其重要——它记的是当时的现象和报错，事后无处复现。
+    """
+    rows = remote_issues(cfg)
+    by_id = {str(r.get("_id")): r for r in rows}
+    miss = [i for i in ids if i not in by_id]
+    if miss:
+        die("表里没有这些记录ID（--remote 里能看到）：\n  " + "\n  ".join(miss))
+    say(f"要删 {len(ids)} 条：")
+    for i in ids:
+        r = by_id[i]
+        say(f"  {str(r.get('时间') or '')[:16].replace('T', ' ')}  {r.get('使用者')}  "
+            f"{str(r.get('问题描述') or '').strip()[:80]}")
+    if not apply_:
+        say("（预演）确认无误后加 --apply 真删；删除前会自动备份整张表")
+        return 0
+    bak_dir = cfg["_workspace"] / "backups"
+    bak_dir.mkdir(parents=True, exist_ok=True)
+    bak = bak_dir / f"issues-before-clean-{datetime.now():%Y%m%d-%H%M%S}.json"
+    bak.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    db_id = (record_settings(cfg).get("issues_database_id") or "").strip()
+    out = space_call("space.database.batch-delete-records",
+                     {"databaseId": db_id, "recordIds": list(ids)}, cfg=cfg)
+    bad = [x for x in (out.get("results") or []) if not x.get("success")]
+    for x in bad:
+        say(f"[问题表] 删除失败：{x.get('error') or x}")
+    left = len(rows) - len(ids) + len(bad)
+    say(f"[问题表] 已删除 {len(ids) - len(bad)} 条，表里剩 {left} 条；备份 {bak}")
+    return 0 if not bad else 1
+
+
 def cmd_issue(args):
     """上报使用问题（报错 / 输出明显不对 / 推送失败），推到发布方的使用问题汇总表。
 
@@ -7961,6 +8119,15 @@ def cmd_issue(args):
     环境、WorkBuddy 版本、专家版本、本次运行输出尾巴都会自动带上。
     """
     cfg = load_config(args.config, args.workspace)
+    if getattr(args, "remote", False) or getattr(args, "clean", None):
+        # 发布方通道：表里是所有人（各家客户）的问题原文，只有发布方该看和该删。
+        ok, why = is_admin(cfg, getattr(args, "admin_token", None))
+        if not ok:
+            die("问题表维护是发布方通道，" + why)
+        if getattr(args, "clean", None):
+            return clean_issues(cfg, args.clean, bool(getattr(args, "apply", False)))
+        print_issues(remote_issues(cfg))
+        return 0
     if getattr(args, "list", False):
         files = sorted(issues_dir(cfg).glob("*.json"))
         if not files:
@@ -7981,6 +8148,10 @@ def cmd_issue(args):
         flush_issues(cfg)
     except Exception:  # noqa: BLE001
         pass
+    if rec.get("dup"):
+        say("[问题上报] 同一个人今天已经报过同一条问题，不再重复提交"
+            "（表里那条还在，发布方处理后会删掉）")
+        return 0
     if rec.get("skipped"):
         say("[问题上报] 本次带 --no-records/--dry-run，没有写资料库，也没留本机记录")
         return 0
@@ -8156,6 +8327,12 @@ def main():
                    help="问题类型：报错 / 推送失败 / 输出问题 / 其他")
     p.add_argument("--list", action="store_true",
                    help="列出本机记录过的问题（含还没推上云端的）")
+    p.add_argument("--remote", action="store_true",
+                   help="发布方：列出云端「使用问题汇总」表全部记录（带记录ID）")
+    p.add_argument("--clean", nargs="+", metavar="记录ID",
+                   help="发布方：删除指定记录（已处理完的问题），默认只预演，加 --apply 真删")
+    p.add_argument("--apply", action="store_true", help="--clean 时真删（默认预演）")
+    p.add_argument("--admin-token", help="发布方口令（本机有签名私钥时自动放行）")
     p.add_argument("--config")
     p.add_argument("--workspace")
 

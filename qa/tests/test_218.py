@@ -68,7 +68,7 @@ new_c = """## 二、整体审核结论
 结尾核对行：复查清单 6 条｜已修复 6｜部分修复 0｜未修改 0｜无法核实 0｜上次问题 3 条
 """
 vc = R.recheck_verify(PREV, new_c, prev_score=75)
-ok(any("正文只有 4 个" in p for p in vc["hard"]), f"清单6/正文4 进 hard -> {vc['hard']}")
+ok(any("正文只数到 4 个" in p for p in vc["hard"]), f"清单6/正文4 进 hard -> {vc['hard']}")
 # 2d 全部自洽 → 无 hard
 new_d = """## 二、整体审核结论
 【选题总分】95／100分

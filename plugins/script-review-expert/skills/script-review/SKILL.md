@@ -504,6 +504,34 @@ python3 $CLI issue --kind 报错 --problem "现象或报错原文" --prompt "用
 
 「使用问题汇总」表：`https://www.workbuddy.cn/space/d/4DyJUMQfsU51hh4C5LV1qA`
 
+同一个人同一天报同一条问题只会进表一次（脚本自动去重），不用怕重复触发。
+
+### 发布方说「看问题文档」（触发词，固定工作流）
+
+只在本机持有签名私钥（`~/.script-review/signing.key`）时可用；使用者机器上会被拒——
+表里是各家的问题原文，不该互相看见。
+
+1. **拉表**：`python3 $CLI issue --remote`（带记录ID）；顺带 `issue --list` 看本机
+   有没有还没推上去的。
+2. **归因，不逐条修**：一条记录是「现象」，要归到根因。同一个现象一天出现七八次
+   通常只是一个 bug——root 一天 8 条「找不到 space_api.py」，其实是同一件事。
+3. **定性**，三选一：
+   - 能复现 / 能指到代码 → **直接修**：先在 `build/tests/` 落会红的用例，再改，
+     再三处回归（dev 源 / 解压包 / 安装位）全绿才发版。
+   - 环境、权限、对方版本过旧 → 不改代码，写清让对方做什么（更新、申请空间权限）。
+   - 报告本身没问题（模型输出残缺、材料不全）→ 不改代码，说明理由。
+4. **修完就删**（这一步不能省）：
+
+   ```bash
+   python3 $CLI issue --clean <记录ID> [<记录ID>...]          # 预演，核对删哪几条
+   python3 $CLI issue --clean <记录ID> [<记录ID>...] --apply   # 真删
+   ```
+
+   删前自动把整张表备份到 `~/.script-review/backups/issues-before-clean-<时间>.json`。
+   已答复过但不改代码的那几条也删——表里只留「还没处理完」的，否则下次再进来
+   又得从头看一遍。
+5. **回话**：修了什么（对应哪几条记录）、删了哪些、剩下的为什么不动、要别人做什么。
+
 ## 审核记录看板
 
 `https://www.workbuddy.cn/space/d/iYzPKhzyyrjo92oMJFRaCZ`

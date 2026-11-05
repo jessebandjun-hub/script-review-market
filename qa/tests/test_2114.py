@@ -363,6 +363,10 @@ ok(code == 1 and "--reason" in buf.getvalue(), "缺 --reason 退出并提示", b
 
 print("== 28. TC-REOP-11 命令层：给了管理口令就不再放行 ==")
 R.load_quota = lambda cfg: {"admin": {"token_hash": "deadbeef", "salt": "s"}}
+_orig_pub = R.is_publisher
+# v2.1.17 起发布方（本机有签名私钥）自动放行口令。这条验的是「别人机器上」的行为，
+# 所以必须把私钥判据桩成 False，否则在发布机上永远测不出「无口令被拒」。
+R.is_publisher = lambda *a, **k: False
 buf = io.StringIO()
 code = None
 try:
@@ -371,6 +375,7 @@ try:
 except SystemExit as e:
     code = e.code
 ok(code == 1 and "管理口令" in buf.getvalue(), "无口令被拒", buf.getvalue()[:80])
+R.is_publisher = _orig_pub
 R.load_quota = lambda cfg: {}
 
 print("== 29. TC-REOP-12 命令层：既没 --flow/--script 也没 --all → 拒 ==")

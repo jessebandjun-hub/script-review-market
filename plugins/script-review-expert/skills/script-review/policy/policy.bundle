@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.16",
-  "issued_at": "2026-11-05T11:54:37+08:00",
+  "version": "2.1.17",
+  "issued_at": "2026-11-05T13:38:05+08:00",
   "issuer": "sandy",
-  "notes": "修两件事：报告里的数字自相矛盾照发成绩、以及判不合格后重跑永远拿到同一份坏结果。① 复查报告的核对行（复查清单 N 条｜已修复…）可能与正文逐条条目对不上——实测 25 条里 22 条写「已修复」，汇总行却写 19 条已修复、3 条未修改，复核人照汇总判断会漏掉 3 条已修好的问题。现在逐条数标签与核对行交叉核对，对不上判不计成绩；报告里出现两处数值不同的核对行同样判不合格（以最后一处为准）。认不全条目标签时不做判定，不靠半份数据判人。② 首次输出没过机器校验时自动重新生成一次（默认一次，--no-retry 可关），并把这条结果从网关缓存里删掉——以前重跑会秒命中同一份坏结果，使用者只能手工删 gateway-cache.db 才能出分。③ 企微推送结果带上 webhook 来源（策略包下发/config.yaml/.env），errcode 93000 直接说明「机器人被移出群或地址失效、该改哪一处」，避免「显示已推送、主编没收到」。审核标准、评分口径、额度规则均不变。",
+  "notes": "修「复查条目超过 35 条就永远拿不到成绩」。正文写到第 36 条时模型换用 ㊱㊲㊳ 这组编号，而机器只认到 ㉟，于是「清单写 38 条、正文只有 35 个条目」被判漏核对——同一份 40 集三卡稿连跑四次全废。① 圈号补齐到 ㊿（50 个），并支持「复查51、」这类阿拉伯数字写法、支持带",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "e76272b021b96128",
-      "token_hash": "4dbe10d95b1906e8f4de2c5d7227405d387146e3770dcec268bc40b0a2708fd5"
+      "salt": "0e14fd6e20aec7bf",
+      "token_hash": "8512a7dbd28c672c36f1d14c0b356b609919e63783c04fa061b66b9a8ce8a083"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "9235fc1b288cdb32fdae6fc653843e3cb73fb729cec4ad3aa5fc5a38051ad885",
+    "scripts/review.py": "0d4399ca99291a138ce1e1c16b441037984fbffdbf63eb158adf0a457eb7ce0c",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "8439be0c00f2f38b3f65e5d4829b1fce3cb766358c6e70b0584978a931bfe5f2",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,7 +41,7 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "21a17c7a11aec14072e1f4baf4641d751146b010e9bf9f54942f65087714d28d",
     "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
-    "SKILL.md": "682f645b7c6c66c80ca6fe6e51f1b42528a83ac2ad4740f51abd20776937e8e1"
+    "SKILL.md": "59d12619ac787114b3d0835841f0fccdc0645f109c31ddb846b4fe69baf0bbc2"
   },
   "rubrics": {
     "set_version": "2026-11-04",
