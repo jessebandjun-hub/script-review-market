@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.17",
-  "issued_at": "2026-11-05T13:39:31+08:00",
+  "version": "2.1.18",
+  "issued_at": "2026-11-05T13:58:25+08:00",
   "issuer": "sandy",
-  "notes": "修「复查条目超过 35 条就永远拿不到成绩」。正文写到第 36 条时模型换用 ㊱㊲㊳ 这组编号，而机器只认到 ㉟，于是「清单写 38 条、正文只有 35 个条目」被判漏核对——同一份 40 集三卡稿连跑四次全废。① 圈号补齐到 ㊿（50 个），并支持「复查51、」这类阿拉伯数字写法、支持带",
+  "notes": "修「安装目录里两个文件版本不齐时，用户只看到一段报错栈」。插件按增量方式同步时，review.py 已换新版、scripts/policy_guard.py 还停在旧版，启动就崩在 `policy_guard.enforce` —— 用户不知道是删缓存还是重装（Strive 2026-11-05 实测）。现在启动时先自己救一次：清掉 scripts/__pycache__ 重新加载策略模块；救不回来才停，并直接说清「哪个文件是旧的、第一步删哪个目录、第二步怎么重装、第三步把哪一行发给发布方」。审核标准、评分口径、额度规则均不变。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "91b46d1ab3873ed9",
-      "token_hash": "8eed19546669f0e21f3704d9fa04b1b42c4e1f1b1b229b0fa09d04a32b901f66"
+      "salt": "1b5a1015bb55c922",
+      "token_hash": "062de5b4de111623563c9ccec526326f37b0df7e2c36db993cd6d30997aad478"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,9 +32,9 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "0d4399ca99291a138ce1e1c16b441037984fbffdbf63eb158adf0a457eb7ce0c",
+    "scripts/review.py": "0835d58cebdb06fd9d374461d02dd325337d7f069452c8455e6a7a924e993f9b",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
-    "scripts/policy_guard.py": "55482bafb0418efea94aeb6a82a80cd197ba10e3f77ecc71bdf3bc0d62fe0cb0",
+    "scripts/policy_guard.py": "80ca4388863d1baacc43e14bc6633c6a2af7068fe1b8cd6341bc27bd2a0f4376",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "c5978afe578b00c398fe9ed508df66850768ac6777ff7c22e68c811c2f526d47",

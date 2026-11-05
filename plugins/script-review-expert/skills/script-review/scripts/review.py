@@ -8162,6 +8162,40 @@ def cmd_issue(args):
     return 0
 
 
+def guard_module():
+    """拿到一个能用的 policy_guard；两者版本不齐时先自愈一次再报人话。
+
+    现场（Strive 2026-11-05 13:50）：客户端按增量方式同步插件，review.py 换了新版、
+    scripts/policy_guard.py 还停在旧版，`policy_guard.enforce` 不存在 →
+    用户看到的是一段裸 traceback，既不知道该删缓存也不知道该重装。
+    这里先清 __pycache__ 重新加载一次（旧 .pyc、半覆盖都能这样救回来），
+    仍然不行就明确告诉他三步怎么做。
+    """
+    global policy_guard
+    if hasattr(policy_guard, "enforce"):
+        return policy_guard
+    import importlib
+    for cache in (SKILL_DIR / "scripts").rglob("__pycache__"):
+        shutil.rmtree(cache, ignore_errors=True)
+    sys.modules.pop("policy_guard", None)
+    try:
+        policy_guard = importlib.import_module("policy_guard")
+    except Exception:  # noqa: BLE001  加载不了就走下面的处置提示
+        policy_guard = None
+    if policy_guard is not None and hasattr(policy_guard, "enforce"):
+        say("[修复] 策略模块已重新加载（旧的 __pycache__ 清掉了）")
+        return policy_guard
+    where = getattr(policy_guard, "__file__",
+                    str(SKILL_DIR / "scripts" / "policy_guard.py"))
+    die(f"[安装不完整] 安装目录里 review.py 与 policy_guard.py 不是同一个版本：\n"
+        f"  策略模块：{where}\n"
+        "  它缺 enforce()，这个文件还停在旧版本。\n\n"
+        "  按顺序试：\n"
+        f"  1) 删掉 {SKILL_DIR / 'scripts' / '__pycache__'} 再重跑同一条命令\n"
+        "  2) 还不行就重装一次：python3 review.py update（插件装的重新安装插件）\n"
+        "  3) 仍然报这个错，把上面这行路径发给发布方")
+
+
 def main():
     load_dotenv()
     _fix_console()
@@ -8388,7 +8422,7 @@ def main():
     if args.cmd != "policy":
         guard_cfg = load_config(getattr(args, "config", None),
                                 getattr(args, "workspace", None), create_default=True)
-        POLICY["bundle"] = policy_guard.enforce(guard_cfg)
+        POLICY["bundle"] = guard_module().enforce(guard_cfg)
         apply_rubrics_versions()
     # 版本硬闸（v2.0.14）：run / audit 必须跑在最新版本上，旧版直接拒绝运行。
     # 放在验签之后、正式审核之前——签名不符上面已经拦了，这里只管版本新旧。
