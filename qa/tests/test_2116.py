@@ -71,10 +71,13 @@ COUNTS_2230 = ["已修复"] * 22 + ["部分修复"] * 3
 r1 = mk_recheck(25, COUNTS_2230,
                 "复查清单25条｜已修复19｜部分修复3｜未修改3｜无法核实0｜上次问题25条")
 v1 = R.recheck_verify(r1, r1)
-ok(any("核对行与正文逐条条目统计不一致" in p for p in v1["hard"]),
-   "TC-LST-01 汇总 19/3/3 与逐条 22/3/0 不一致 → hard", v1["hard"])
-ok(any("已修复 汇总写 19 条" in p for p in v1["hard"]),
-   "TC-LST-02 差异点指名到字段", v1["hard"])
+# v2.1.21 起标签分类差异只提示、不否决成绩（2026-11-06 两份复查被误杀）。
+# 差异仍要写进报告供人工核对，断言从 hard 改成 problems。
+ok(any("核对行与正文逐条条目统计不一致" in p for p in v1["problems"])
+   and not any("核对行与正文逐条条目统计不一致" in p for p in v1["hard"]),
+   "TC-LST-01 汇总 19/3/3 与逐条 22/3/0 不一致 → 只提示、不判不合格", v1["problems"])
+ok(any("已修复 汇总写 19 条" in p for p in v1["problems"]),
+   "TC-LST-02 差异点仍指名到字段", v1["problems"])
 
 # TC-LST-03 逐条与汇总一致 → 不判
 r3 = mk_recheck(25, COUNTS_2230,

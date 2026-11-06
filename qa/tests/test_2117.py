@@ -92,7 +92,7 @@ ok(not any("逐条条目" in h for h in v["hard"]),
 ok(any("正文只数到 15" in p for p in v["problems"]), "但条数差异要说出来")
 ok(not v["hard"], f"汇总本身闭合（6+1+5+0=12），不因条数差判不合格 -> {v['hard']}")
 
-print("== 7. TC-RCL-17 标签真矛盾（汇总 6/1/5，逐条 7/2/3）仍抓 ==")
+print("== 7. TC-RCL-17 标签真矛盾（汇总 6/1/5，逐条 7/2/3）仍报出差异 ==")
 rep = make(12)
 rep = rep.replace("复查清单 12 条｜已修复 12｜部分修复 0｜未修改 0｜无法核实 0",
                   "复查清单 12 条｜已修复 6｜部分修复 1｜未修改 5｜无法核实 0")
@@ -103,7 +103,9 @@ for i, s in enumerate(segs[1:]):
     out.append(s.replace("本次结论：已修复", "本次结论：" + lab, 1))
 rep = "### 复查".join(out)
 v = R.recheck_verify(PREV, rep, prev_score=80)
-ok(any("逐条条目统计不一致" in h for h in v["hard"]), f"真矛盾进 hard -> {v['hard']}")
+ok(any("逐条条目统计不一致" in p for p in v["problems"])
+   and not any("逐条条目统计不一致" in h for h in v["hard"]),
+   f"真矛盾仍报出差异、但不判不合格 -> {v['problems']}")
 
 print("== 8. TC-RCL-18 有条目没写「本次结论」→ 只提示，不判不合格 ==")
 rep = make(6, label="未修改")
