@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.19",
-  "issued_at": "2026-11-05T15:12:07+08:00",
+  "version": "2.1.20",
+  "issued_at": "2026-11-06T10:28:36+08:00",
   "issuer": "sandy",
-  "notes": "修「复查被模型要材料卡死、连着两次不出分」。2026-11-05 六七（v2.1.18）海外选题复查只回 447/460 token，报告写「待关卡记录及稿件身份核验，暂不启动本轮复查」，索要关卡账本、上次审核词版本、上轮稿件对应关系——这三样只有系统知道，送审方改多少遍稿都拿不出来。现在脚本把这三项核验结果直接写进【送审信息】，系统提示点名禁止再索要；并新增「拒评识别」：整份报告没出分且写「暂不启动/待关卡记录/不予评分」这类话时，按结构不合格当场重新生成一次，重试的提示词里点明「你要的东西已经给了」。另外修资料库上报：TEMPORARY_ERROR/upstream request failed 这类上游抖动以前直接失败、记录要等下次补发，现在自动重试 3 次（2s/4s 退避），权限类错误仍然立刻失败。审核标准、评分口径、额度规则均不变。",
+  "notes": "修两处「代码已经改了、说明和边界没跟上」。一、问题表说明：v2.1.14 起正常审核不再写「使用问题汇总」表（只收异常），但 SKILL.md 仍写着「每次审核都留一条使用记录、正常也写、按天统计几次正常」，与代码相反；11-06 表里出现一条 v2.1.12 上报的「结果：正常 · 国外一卡 99 分」，正是旧版本按旧说明跑出来的。现在文档改成「问题表只收异常，正常审核不写这张表」，并直接说明看到正常流水就是对方该 update。二、基线总分解析：_report_total 原来必须匹配「【XX总分】84／100分」带分母，基线报告写裸分「【选题总分】84」就读成 None，防压分校准拿不到上次分数、坏基线过滤还会把合格基线丢掉；现在带分母 / 带分字 / 裸分 / 冒号 / 全角数字 / 小数都认，裸分要求数字后是行尾或标点，不会把【复查清单】24 条或「共 8 个维度」误当分数。审核标准、评分口径、额度规则均不变。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "a02b1f54f34c3272",
-      "token_hash": "19bd9fa7a44d4ba2a0129a70c7a404865ae04f435b30f66ff6a687a055236f50"
+      "salt": "3aad8853b232b9b9",
+      "token_hash": "7c9ab5d264ee4e4599568cf06678cac7c318cedf387f39621c0c17e9e53b1949"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "b3b25f15e1a6f1afff78f1825ac352e2ae91f73b6aef769b056c57cec32e498d",
+    "scripts/review.py": "43576d6198b1596c5e66ae5bd7fb63a7fa42e4e52bfcb4d1373f44743d771026",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "80ca4388863d1baacc43e14bc6633c6a2af7068fe1b8cd6341bc27bd2a0f4376",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,7 +41,7 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "21a17c7a11aec14072e1f4baf4641d751146b010e9bf9f54942f65087714d28d",
     "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
-    "SKILL.md": "59d12619ac787114b3d0835841f0fccdc0645f109c31ddb846b4fe69baf0bbc2"
+    "SKILL.md": "440cb0736c3153b3bad6c22b6a2d47f14b84f88d7bc2f6484df00cc7f0db6bcb"
   },
   "rubrics": {
     "set_version": "2026-11-04",
