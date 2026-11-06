@@ -5190,12 +5190,21 @@ def recheck_verify(prev_text, new_text, prev_score=None):
             hard.append(_p)
         if cnt["n"] != marks:
             _p = f"清单写 {cnt['n']} 条，正文只数到 {marks} 个「复查①…」条目"
-            problems.append(_p)
-            # 「正文漏了条目」要两条证据同时成立：按序号只数到这么多，且用最宽松
-            # 的写法去数也不够。只凭序号就判，等于把「模型换了一种编号写法」当成
-            # 「少核对了几条」——第 51 条起换阿拉伯数字时必误杀。
-            if marks < cnt["n"] and len(_ITEM_LOOSE_RE.findall(_flat)) < cnt["n"]:
-                hard.append(_p)
+            _loose = len(_ITEM_LOOSE_RE.findall(_flat))
+            if marks == 0:
+                # 一个条目都数不到，几乎一定是模型换了编号写法（表格、纯数字、
+                # 「第 N 条」…），不是它真把二十几条全漏了。数不到 ≠ 没写：
+                # 2026-11-06 两份复查的首次输出就是这样被判死、白烧一次重生成。
+                problems.append(
+                    f"清单写 {cnt['n']} 条，正文只数到 0 个「复查①…」条目"
+                    "（可能换了编号写法），本次未做条目数对账（请人工核对）")
+            else:
+                problems.append(_p)
+                # 「正文漏了条目」要两条证据同时成立：按序号只数到这么多，且用最宽松
+                # 的写法去数也不够。只凭序号就判，等于把「模型换了一种编号写法」当成
+                # 「少核对了几条」——第 51 条起换阿拉伯数字时必误杀。
+                if marks < cnt["n"] and _loose < cnt["n"]:
+                    hard.append(_p)
         # 逐条标签 vs 核对行：条目上写「已修复」的有多少条，汇总结论就得写多少条。
         # 只比认得出标签的部分，认不全（模型换写法）就当没这条校验。
         items = count_item_labels(new_text)
@@ -5232,9 +5241,15 @@ def recheck_verify(prev_text, new_text, prev_score=None):
                           + "、".join(f"{name} 汇总写 {a} 条、{_best[0]}只有 {b} 条"
                                       for name, a, b in _diff)
                           + f"（正文共 {items['n']} 条复查条目"
-                          + (f"、另 {_ex['n']} 条补充核验" if _ex else "") + "）")
+                          + (f"、另 {_ex['n']} 条补充核验" if _ex else "") + "）"
+                          + "，仅提示人工核对，本次不据此判不合格")
                     problems.append(_p)
-                    hard.append(_p)
+                    # 这里曾经 hard.append，是「校验规则比材料写法更严」的第三次复发：
+                    # 条数已经闭合（22=22、20=20），只是模型在核对行和逐条里对同一条
+                    # 问题的归类不同（已修复 / 部分修复本就是主观判断，一条里同时出现
+                    # 两个词更是常见）。2026-11-06 两份复查因此被判结构不合格、不计成绩，
+                    # 还各触发一次重生成。差异留在报告里给复核人看，但不拿来否决成绩。
+                    # 真正的造假由「核对行自相矛盾」「维度分≠总分」两道硬校验守住。
         if prev_n and cnt["m"] < prev_n:
             problems.append(f"上次报告里有 {prev_n} 处必须修改，本次只认了 {cnt['m']} 条")
         # 防压分校准（仅上次 85～90 分时生效）：全部修复却仍低于 90，

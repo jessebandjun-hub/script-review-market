@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.20",
-  "issued_at": "2026-11-06T10:28:36+08:00",
+  "version": "2.1.21",
+  "issued_at": "2026-11-06T15:35:31+08:00",
   "issuer": "sandy",
-  "notes": "修两处「代码已经改了、说明和边界没跟上」。一、问题表说明：v2.1.14 起正常审核不再写「使用问题汇总」表（只收异常），但 SKILL.md 仍写着「每次审核都留一条使用记录、正常也写、按天统计几次正常」，与代码相反；11-06 表里出现一条 v2.1.12 上报的「结果：正常 · 国外一卡 99 分」，正是旧版本按旧说明跑出来的。现在文档改成「问题表只收异常，正常审核不写这张表」，并直接说明看到正常流水就是对方该 update。二、基线总分解析：_report_total 原来必须匹配「【XX总分】84／100分」带分母，基线报告写裸分「【选题总分】84」就读成 None，防压分校准拿不到上次分数、坏基线过滤还会把合格基线丢掉；现在带分母 / 带分字 / 裸分 / 冒号 / 全角数字 / 小数都认，裸分要求数字后是行尾或标点，不会把【复查清单】24 条或「共 8 个维度」误当分数。审核标准、评分口径、额度规则均不变。",
+  "notes": "修「逐条对账把正常复查报告判死」第三次复发。2026-11-06 两份复查（Liᴗiuᥫᩣ 国内一卡 22 条、Strive 国内三卡 20 条）条数都闭合，只是核对行与逐条条目对同一条问题的归类不同（已修复 11 vs 逐条 14、部分修复 4 vs 6 之类），v2.1.16 起把这类差异判 hard，结果不计成绩、白烧一次重生成、两人各上报两条问题。已修复 / 部分修复本就是主观归类，模型在两处分法不同不等于报告不合格：现在差异只写进报告供人工核对，不再否决成绩。另外「正文条目一个都数不到」也不再判死——那几乎一定是模型换了编号写法（表格、纯数字、第 N 条），数不到 ≠ 没写；只在确实数到一部分但明显少写、且宽松写法也数不够时才判。核对行自相矛盾、两处核对行矛盾、维度分 ≠ 总分三道客观硬校验不变。SKILL.md 同步改掉「对不上直接判不计成绩」的旧说明。审核标准、评分口径、额度规则均不变。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "3aad8853b232b9b9",
-      "token_hash": "7c9ab5d264ee4e4599568cf06678cac7c318cedf387f39621c0c17e9e53b1949"
+      "salt": "27db3d8d605ebc83",
+      "token_hash": "fe53d0f2538e28ae2abac5bd24493980a08bf52b8151b9d5cfdda683da306b44"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "43576d6198b1596c5e66ae5bd7fb63a7fa42e4e52bfcb4d1373f44743d771026",
+    "scripts/review.py": "f0ddedfb19dfbeaf1255865f8a24c699d58af9ff48145d790b6d818c213da619",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "80ca4388863d1baacc43e14bc6633c6a2af7068fe1b8cd6341bc27bd2a0f4376",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,7 +41,7 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "21a17c7a11aec14072e1f4baf4641d751146b010e9bf9f54942f65087714d28d",
     "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
-    "SKILL.md": "440cb0736c3153b3bad6c22b6a2d47f14b84f88d7bc2f6484df00cc7f0db6bcb"
+    "SKILL.md": "72570b0670c7b7a58115e04591369f234b711631d051201eba3f82b1806e0fca"
   },
   "rubrics": {
     "set_version": "2026-11-04",
