@@ -793,17 +793,38 @@ def space_preflight(cfg):
     return True, "", ""
 
 
+# 会「留下东西」的写接口。服务端没有幂等键，重试一次就多一行 / 多一个节点 /
+# 多一张表；资料库还没有删节点接口，多出来的只能留着。11-04 出现过同一天两个
+# 日期文件夹、两张「审核记录-2026-11-04」，就是建表超时被重试出来的。
+SPACE_WRITE_APIS = frozenset((
+    "space.database.batch-add-records",
+    "space.importer.import-local-file",
+    "space.database.create-database",
+    "space.database.add-field",
+    "space.workspace.create-folder",
+    "space.workspace.create-node",
+))
+
+
 def space_call(api_name, body, timeout=90, cfg=None, tries=3):
     """调一个 space agent API，返回 data。失败抛 SpaceError。
 
     上游偶发 code=TEMPORARY_ERROR / upstream request failed（2026-11-05 六七那台
     就撞上，记录卡在本地等下次补发）。这类是对方服务抖动，重试就能过；权限
     （12607）、组件需要换票（need_token）这类重试多少次都一样，立刻抛。
+
+    **本地超时和「服务端明确报临时错误」不是一回事**：前者的回包丢了，写接口
+    很可能已经执行成功；后者服务端明确说没执行。所以写接口遇到本地超时一律
+    不再重试，交给上层「先查云端有没有这行、有就标成功」的补发链路处理。
+    读接口超时照旧重试，v2.1.19 那个修复不回退。
     """
     for i in range(max(1, tries)):
         try:
             return _space_call_once(api_name, body, timeout=timeout, cfg=cfg)
         except SpaceError as e:
+            if (getattr(e, "code", "") == "timeout_local"
+                    and api_name in SPACE_WRITE_APIS):
+                raise
             if i + 1 >= tries or not space_error_retryable(e):
                 raise
             say(f"[资料库] {api_name} 上游临时失败（{str(e)[:70]}），"
@@ -850,7 +871,8 @@ def _space_call_once(api_name, body, timeout=90, cfg=None):
         proc = subprocess.run(args, input=stdin_text, capture_output=True, text=True,
                               timeout=timeout, encoding="utf-8", errors="replace")
     except subprocess.TimeoutExpired:
-        raise SpaceError("timeout", f"{api_name} 超时（{timeout}s）")
+        # 本地超时：不知道服务端执行没执行。写接口在这里停手，不要盲目重试。
+        raise SpaceError("timeout_local", f"{api_name} 超时（{timeout}s）")
     raw = (proc.stdout or "").strip()
     tail = (proc.stderr or "").strip()
     if not raw:
@@ -1391,7 +1413,8 @@ def push_pending(cfg, ids=None, want_report=True):
         try:
             report_issue(cfg, "推送失败",
                          f"审核记录没上报：{why}" + (f"（{fix}）" if fix else ""),
-                         output="\n".join(_SESSION_LOG[-15:]))
+                         output="\n".join(_SESSION_LOG[-15:]),
+                         dedup_key="auto:上报失败")
         except Exception:  # noqa: BLE001
             pass
         return 0, len(todo), [f"❌ {len(todo)} 条记录没上报：{why}"
@@ -1424,6 +1447,7 @@ def push_pending(cfg, ids=None, want_report=True):
                         else "config.yaml")
                 report_issue(cfg, "推送失败",
                              f"审核记录没写进资料库：{note}",
+                             dedup_key="auto:上报失败",
                              output="\n".join([
                                  f"剧本：{r.get('file')} · 流程：{r.get('flow')} · 记录 id：{r.get('id')}",
                                  f"得分：{r.get('score')} · 结论：{r.get('conclusion')}"
@@ -4279,19 +4303,28 @@ def issues_dir(cfg):
     return d
 
 
-def _issue_seen(cfg, day, user, problem):
-    """同一天、同一个人、同一条问题是不是已经报过了。
+def _issue_key(problem, dedup_key=""):
+    """去重键：带根因指纹就按指纹认，老路径仍按原文前 200 字。
 
-    root 那台机器上「本机没找到 space_api.py」一天报了 8 条，条条一字不差。
-    这种重复推送对发布方是纯噪音：真要处理的就是一件事——他机器缺组件。
+    只按原文比对挡不住同一次故障的三种写法：「报告校验违规：维度分 198」
+    「报告结构不合格，本次不计成绩」「审核记录没写进资料库：12607」字字不同，
+    其实是同一次没跑成的审核。11-07 root 那台一天报了 27 条就是这么来的。
     """
-    key = " ".join(str(problem or "").split())[:200]
-    if not key:
-        return False
+    dk = str(dedup_key or "").strip()
+    if dk:
+        return "fp:" + dk
+    return "txt:" + " ".join(str(problem or "").split())[:200]
+
+
+def _issue_match(cfg, day, user, problem, dedup_key=""):
+    """同一天、同一个人、同一根因已报过 → 返回那条本机记录的文件路径。"""
+    key = _issue_key(problem, dedup_key)
+    if key in ("fp:", "txt:"):
+        return None
     try:
         files = sorted(issues_dir(cfg).glob(str(day).replace("-", "") + "-*.json"))
     except OSError:
-        return False
+        return None
     for f in files:
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
@@ -4299,20 +4332,60 @@ def _issue_seen(cfg, day, user, problem):
             continue
         if str(d.get("user") or "") != str(user or ""):
             continue
-        if " ".join(str(d.get("problem") or "").split())[:200] == key:
-            return True
-    return False
+        if _issue_key(d.get("problem"), d.get("dedup_key")) == key:
+            return f
+    return None
 
 
-def report_issue(cfg, kind, problem, prompt="", output="", report_url="", result="异常"):
-    """记一条使用问题：先落本机，再尽力推云端。任何一步失败都不影响主流程。"""
+def _issue_seen(cfg, day, user, problem, dedup_key=""):
+    """兼容老调用：只要知道有没有报过就够了。"""
+    return _issue_match(cfg, day, user, problem, dedup_key) is not None
+
+
+def _issue_note_dup(path, rec):
+    """重复命中：不新增行，把次数和这次的原文留在原记录里。"""
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return 1
+    hits = int(d.get("hits") or 1) + 1
+    d["hits"] = hits
+    samples = list(d.get("samples") or [])
+    if not samples:
+        # 第一次重复时把原来那条的原文也补进去，不然只剩后来的写法
+        first = " ".join(str(d.get("problem") or "").split())[:160]
+        if first:
+            samples.append(first)
+    s = " ".join(str(rec.get("problem") or "").split())[:160]
+    if s and s not in samples:
+        samples.append(s)
+    d["samples"] = samples[-5:]
+    d["last_seen"] = rec.get("ts") or ""
+    try:
+        path.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+    return hits
+
+
+def report_issue(cfg, kind, problem, prompt="", output="", report_url="",
+                 result="异常", dedup_key=""):
+    """记一条使用问题：先落本机，再尽力推云端。任何一步失败都不影响主流程。
+
+    dedup_key 给同一类故障一个稳定指纹（如 auto:审核异常）。带上它之后，
+    一天一个人一个根因在表里只留一行；后面再撞上只累计次数，不新增行。
+    手报 / 不带指纹的调用保持原来的「原文前 200 字」去重口径。
+    """
     if _REPORTS_MUTED:
         # 明确说了「别写资料库」就一条都不发，本机也不落盘——
         # 发布方自测时最需要这个，否则测试数据会混进真实台账。
         return {"id": "", "skipped": True}
     user = account_label(cfg)
+    dk = str(dedup_key or "").strip()
+    marker = f"[去重键] {dk}" if dk else ""
     rec = {
-        "id": datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + str(user)[:20],
+        # 微秒后缀：同一秒内连着报两条不同问题，旧格式会生成同名文件互相覆盖。
+        "id": datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-" + str(user)[:20],
         "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "date": datetime.now().strftime("%Y-%m-%d"),
         "user": user,
@@ -4321,7 +4394,10 @@ def report_issue(cfg, kind, problem, prompt="", output="", report_url="", result
         "stage": " ".join(sys.argv[1:])[:200],
         "problem": str(problem or "")[:1500],
         "prompt": str(prompt or "")[:1500],
-        "output": (str(output) if output else "\n".join(_SESSION_LOG[-30:]))[:1500],
+        "output": ((marker + "\n" if marker else "")
+                   + (str(output) if output else "\n".join(_SESSION_LOG[-30:])))[:1500],
+        "dedup_key": dk,
+        "hits": 1,
         "env": env_line(),
         "wb_ver": workbuddy_version(),
         # 以签名包里的版本为准：壳上的数字（plugin.json）只是客户端列表显示用，
@@ -4332,8 +4408,10 @@ def report_issue(cfg, kind, problem, prompt="", output="", report_url="", result
         "report_url": str(report_url or ""),
         "synced": False,
     }
-    if _issue_seen(cfg, rec["date"], user, rec["problem"]):
-        return {"id": "", "skipped": True, "dup": True}
+    hit = _issue_match(cfg, rec["date"], user, rec["problem"], dk)
+    if hit:
+        return {"id": "", "skipped": True, "dup": True,
+                "hits": _issue_note_dup(hit, rec)}
     try:
         (issues_dir(cfg) / f"{rec['id']}.json").write_text(
             json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -4347,7 +4425,7 @@ def report_issue(cfg, kind, problem, prompt="", output="", report_url="", result
 
 
 def report_usage(cfg, ok, flow="", script="", score=None, passed=None,
-                 elapsed=0.0, report="", note=""):
+                 elapsed=0.0, report="", note="", dedup_key=""):
     """审核没走完时记一条「异常」；走完的正常流水一律不写问题表。
 
     与 report_issue 的分工：那边记「哪里坏了」（可能多条、带调用栈和原文），
@@ -4364,6 +4442,8 @@ def report_usage(cfg, ok, flow="", script="", score=None, passed=None,
     if ok:
         return True
     user = account_label(cfg)
+    dk = str(dedup_key or "").strip()
+    marker = f"[去重键] {dk}" if dk else ""
     problem = note or "本次审核没有走完"
     if score is not None:
         try:
@@ -4381,20 +4461,25 @@ def report_usage(cfg, ok, flow="", script="", score=None, passed=None,
         "stage": (f"{script} · {flow}" if script else (flow or " ".join(sys.argv[1:])))[:200],
         "problem": problem[:1500],
         "prompt": (f"流程 {flow}" if flow else "")[:200],
-        "output": "\n".join(_SESSION_LOG[-12:])[:1500],
+        "output": ((marker + "\n" if marker else "")
+                   + "\n".join(_SESSION_LOG[-12:]))[:1500],
+        "dedup_key": dk,
+        "hits": 1,
         "env": env_line(),
         "wb_ver": workbuddy_version(),
         "expert_ver": agent_version(),
         "report_url": str(report or ""),
         "synced": False,
     }
-    # 「报告结构不合格」这种事同一个人一天会撞好几次，问题描述逐字相同。
-    # 已经报过就不再重复写进表里——表里留一条，处理动作是一样的。
-    if _issue_seen(cfg, rec["date"], user, problem):
+    # 「报告结构不合格」这种事同一个人一天会撞好几次，问题描述逐字相同；
+    # 带上根因指纹后，连措辞不同的同一次故障也折叠成表里的一行。
+    hit = _issue_match(cfg, rec["date"], user, problem, dk)
+    if hit:
+        _issue_note_dup(hit, rec)
         return True
     # 与 report_issue 同款：先落盘再推，推不上留文件等 flush_issues 补发。
     # id 必须在这里就给：push_issue 成功后会就地把 synced=True 写回这个文件。
-    rec["id"] = (datetime.now().strftime("%Y%m%d-%H%M%S")
+    rec["id"] = (datetime.now().strftime("%Y%m%d-%H%M%S-%f")
                  + "-u-" + str(rec.get("user") or "")[:20])
     try:
         (issues_dir(cfg) / f"{rec['id']}.json").write_text(
@@ -4408,6 +4493,33 @@ def report_usage(cfg, ok, flow="", script="", score=None, passed=None,
         return False
 
 
+def _issue_cloud_row(cfg, db_id, rec):
+    """云端表里是不是已经有同一天、同一个人、同一根因的那一行。
+
+    本机去重只能管到自己这台：换机器、清过目录、或者「服务端其实写成功了、
+    回包却丢了」之后补发，本机文件都拦不住。这里按写进「最后输出」的
+    [去重键] 标记回查一遍。查不了返回 None（查不了 ≠ 没有），照常写。
+    """
+    dk = str(rec.get("dedup_key") or "").strip()
+    if not dk:
+        return None
+    marker = f"[去重键] {dk}"
+    try:
+        out = space_call("space.database.query-database",
+                         {"databaseId": db_id, "pageSize": 300},
+                         timeout=30, cfg=cfg)
+    except SpaceError:
+        return None
+    for r in out.get("results") or []:
+        if str(r.get("使用者") or "").strip() != str(rec.get("user") or ""):
+            continue
+        if str(r.get("日期") or "").strip() != str(rec.get("date") or ""):
+            continue
+        if marker in str(r.get("最后输出") or ""):
+            return r
+    return None
+
+
 def push_issue(cfg, rec):
     """推一条问题记录到「使用问题汇总」表。成功就地标记 synced。"""
     st = record_settings(cfg)
@@ -4418,6 +4530,35 @@ def push_issue(cfg, rec):
     if not rec.get("date") and rec.get("ts"):
         # v2.0.8 及之前积压在本机的问题记录没有 date，补发时按时间前 10 位补上
         rec["date"] = str(rec["ts"])[:10]
+    hit = _issue_cloud_row(cfg, db_id, rec)
+    if hit:
+        rid = str(hit.get("_id") or "")
+        hits = int(rec.get("hits") or 1)
+        if rid:
+            # 追加而不是覆盖：原来那行「最后输出」里的会话尾部是排查线索，
+            # 而且 [去重键] 必须留在列里，下次补发才能查到这一行。
+            marker = f"[去重键] {rec['dedup_key']}"
+            old = str(hit.get("最后输出") or "")
+            tail = (old if marker in old else marker + "\n" + old)
+            tail += (f"\n[当天累计 {hits} 次] 最近一次 "
+                     f"{str(rec.get('ts') or '')[-8:]}："
+                     + " ".join(str(rec.get("problem") or "").split())[:120])
+            try:
+                space_call("space.database.batch-update-records",
+                           {"databaseId": db_id,
+                            "records": [{"id": rid,
+                                         "fields": {"最后输出": {"text": tail}}}]},
+                           timeout=30, cfg=cfg)
+            except SpaceError:
+                pass   # 回写失败不影响「这一行已经在表里」的事实
+        rec["synced"] = True
+        if rec.get("id"):
+            try:
+                (issues_dir(cfg) / f"{rec['id']}.json").write_text(
+                    json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+            except OSError:
+                pass
+        return True, f"表里已有同根因记录（当天累计 {hits} 次），未新增行"
     for key, name in _ISSUE_FIELDS.items():
         val = rec.get(key)
         if val in (None, ""):
@@ -6978,7 +7119,8 @@ def cmd_audit(args):
         _why = ([f"结构：{p}" for p in fmt_problems]
                 + [f"复查算术：{p}" for p in recheck_hard])
         try:
-            report_issue(cfg, "输出问题", "报告校验违规：" + "；".join(_why))
+            report_issue(cfg, "输出问题", "报告校验违规：" + "；".join(_why),
+                         dedup_key="auto:审核异常")
         except Exception:  # noqa: BLE001
             pass
 
@@ -7086,7 +7228,8 @@ def cmd_audit(args):
             score=score if (score is not None and not struct_bad) else None,
             passed=(score >= flows_mod.pass_score(flow)) if _ok else None,
             elapsed=elapsed,
-            note=_note)
+            note=_note,
+            dedup_key="auto:审核异常" if not _ok else "")
     if rec.get("cost_cny"):
         hit = f"，缓存命中 {cached_n / prompt_n * 100:.0f}%" if prompt_n else ""
         say(f"[费用] 本次约 ¥{rec['cost_cny']:.2f}"
