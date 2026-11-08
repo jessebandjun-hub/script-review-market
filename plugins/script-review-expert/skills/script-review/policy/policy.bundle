@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.21",
-  "issued_at": "2026-11-06T15:35:31+08:00",
+  "version": "2.1.22",
+  "issued_at": "2026-11-08T13:25:40+08:00",
   "issuer": "sandy",
-  "notes": "修「逐条对账把正常复查报告判死」第三次复发。2026-11-06 两份复查（Liᴗiuᥫᩣ 国内一卡 22 条、Strive 国内三卡 20 条）条数都闭合，只是核对行与逐条条目对同一条问题的归类不同（已修复 11 vs 逐条 14、部分修复 4 vs 6 之类），v2.1.16 起把这类差异判 hard，结果不计成绩、白烧一次重生成、两人各上报两条问题。已修复 / 部分修复本就是主观归类，模型在两处分法不同不等于报告不合格：现在差异只写进报告供人工核对，不再否决成绩。另外「正文条目一个都数不到」也不再判死——那几乎一定是模型换了编号写法（表格、纯数字、第 N 条），数不到 ≠ 没写；只在确实数到一部分但明显少写、且宽松写法也数不够时才判。核对行自相矛盾、两处核对行矛盾、维度分 ≠ 总分三道客观硬校验不变。SKILL.md 同步改掉「对不上直接判不计成绩」的旧说明。审核标准、评分口径、额度规则均不变。",
+  "notes": "修两处：一、资料库上报链路整体失效。策略包下发的 database_id 指向的主表节点 2026-11-07 已不存在（get-database 回 11510 node not found），当天记录表照抄不到字段结构 → 退回写一个死 id → batch-add-records 回 12607 → perm_hint 一律解释成「账号没空间权限」，把 Strive、Liᴗiuᥫᩣ、风度、英子、root 五台机器全打发去申请权限，11-07 起的审核记录一条都没进表。现在主表失效时自动取空间里最新一张「审核记录-YYYY-MM-DD」当字段模板建当天表；配置里的 database_id 也换成有效模板表；写表失败先探活目标节点，节点不在就明说「配置失效、不是权限、别去申请」，doctor 同样改口。二、维度分把元信息行当维度：「【本次得分及关卡状态】99分」被算成第 10 个维度，九维度加和 99 翻倍成 198，还生成假的满分折算说明（用户 11-07 连撞 5 次）；现在按标签严格名单 + 「无分母且含得分/清单/机会等」排除，【卡点得分】20／20 这类带分母的真维度照旧计入。SKILL.md 同步改掉「12607 一律是没权限」的旧说明。审核标准、评分口径、额度规则均不变。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "27db3d8d605ebc83",
-      "token_hash": "fe53d0f2538e28ae2abac5bd24493980a08bf52b8151b9d5cfdda683da306b44"
+      "salt": "1a340c7f69d93690",
+      "token_hash": "8e9ff7d90bf34ef680945c15130bb4a91b20eac0944195d354549f876c5d578c"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,16 +32,16 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "f0ddedfb19dfbeaf1255865f8a24c699d58af9ff48145d790b6d818c213da619",
+    "scripts/review.py": "d4ea254f1d124aa385d01b8740bb63bc5e55d1f1f114298d08fc92e2ab3c33dc",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
-    "scripts/policy_guard.py": "80ca4388863d1baacc43e14bc6633c6a2af7068fe1b8cd6341bc27bd2a0f4376",
+    "scripts/policy_guard.py": "2d9aa6b11fc993fa71b24c7e699660c1d9463403f255e5f102d8d7aca5554697",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "c5978afe578b00c398fe9ed508df66850768ac6777ff7c22e68c811c2f526d47",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "21a17c7a11aec14072e1f4baf4641d751146b010e9bf9f54942f65087714d28d",
     "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
-    "SKILL.md": "72570b0670c7b7a58115e04591369f234b711631d051201eba3f82b1806e0fca"
+    "SKILL.md": "b5166547b6dbeb7dce97e72a4e37f595ea143ae3800cd34ed9d78ed7fb8844dd"
   },
   "rubrics": {
     "set_version": "2026-11-04",

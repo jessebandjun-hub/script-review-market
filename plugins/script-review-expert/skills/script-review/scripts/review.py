@@ -753,6 +753,31 @@ def perm_hint(cfg, msg=""):
             "批准后在客户端里打开一次该空间，再跑 records push 补报挂起的记录。")
 
 
+def record_failure_hint(cfg, msg, db_id=""):
+    """写表失败时给使用人的归因。12607 不一定等于「没权限」。
+
+    资料库对「目标 database 节点根本不存在」也回 12607 permission denied：
+    2026-11-07 五台机器同时撞上，脚本按 perm_hint 把人全打发去申请空间权限，
+    而真因是策略包里的主表 id 早被删了（get-database 回 11510 node not found），
+    申请多少次都没用、所有人的审核记录也一直没进表。先探一次目标节点再下结论。
+    """
+    hint = perm_hint(cfg, msg)
+    if not hint or not db_id:
+        return hint
+    try:
+        space_call("space.database.get-database", {"databaseId": db_id},
+                   timeout=15, cfg=cfg, tries=1)
+    except SpaceError as e:
+        low = str(e).lower()
+        if "11510" in low or "not found" in low:
+            return ("原因：上报目标表的节点已经不存在（策略包下发的 database_id 过期，"
+                    "或那张表被删了），不是你的账号权限问题，去补空间权限也解决不了。"
+                    "记录已留在本机，发布方修好上报配置后跑 records push 就能补报。")
+    except Exception:  # noqa: BLE001  探活失败不掩盖原始错误
+        pass
+    return hint
+
+
 def space_preflight(cfg):
     """跑审核前先确认上报链路，返回 (可用, 原因, 补救办法)。"""
     st = record_settings(cfg)
@@ -990,14 +1015,73 @@ def date_folder(cfg, space_id, day=None):
     return fid
 
 
+_RECORD_DB_RE = re.compile(r"^审核记录-\d{4}-\d{2}-\d{2}$")
+_DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _record_template(cfg, space_id, master_id=""):
+    """建当天记录表时的字段模板：优先主表，主表不在就照抄已有的按天表。
+
+    策略包里的 database_id 是个静态 id，指向「主表」。那张表一旦被删或迁移，
+    get-database 就回 11510 node not found，于是当天表建不出来、记录退回写主表、
+    batch-add-records 再回 12607，脚本却把它当「账号没权限」（2026-11-07 五台
+    机器同时中招，当天记录全丢）。空间里那些「审核记录-YYYY-MM-DD」表的字段
+    结构与主表完全一致，拿最新一张照样能建，不必等发布方改配置。
+    """
+    if master_id:
+        try:
+            d = space_call("space.database.get-database",
+                           {"databaseId": master_id}, timeout=30, cfg=cfg)
+            if d.get("properties"):
+                return d
+        except SpaceError:
+            pass
+    try:
+        roots = space_call("space.workspace.list-nodes",
+                           {"spaceId": space_id, "limit": 200}, timeout=30,
+                           cfg=cfg).get("nodes") or []
+    except SpaceError:
+        roots = []
+    hits = []
+    for n in roots:
+        if str(n.get("kind") or "") != "folder":
+            continue
+        if not _DATE_DIR_RE.fullmatch(str(n.get("title") or "").strip()):
+            continue
+        try:
+            sub = space_call("space.workspace.list-nodes",
+                             {"spaceId": space_id, "parentNodeId": n.get("id"),
+                              "limit": 200}, timeout=30, cfg=cfg).get("nodes") or []
+        except SpaceError:
+            continue
+        for s in sub:
+            t = str(s.get("title") or "").strip()
+            if str(s.get("kind") or "") == "database" and _RECORD_DB_RE.fullmatch(t):
+                hits.append((t, str(s.get("id") or "")))
+    for t, did in sorted(hits, reverse=True):
+        if not did:
+            continue
+        try:
+            d = space_call("space.database.get-database",
+                           {"databaseId": did}, timeout=30, cfg=cfg)
+        except SpaceError:
+            continue
+        if d.get("properties"):
+            say(f"[资料库] 主表节点不在了，改按 {t} 的字段结构建当天表")
+            return d
+    raise SpaceError("no_template",
+                     "上报配置里的主表节点已不存在，空间里也找不到可照抄的审核记录表；"
+                     "这是发布方的配置失效，不是你的账号没权限，"
+                     "请联系发布方更新 records/settings.json 后跑 records push 补报")
+
+
 def day_database(cfg, space_id, folder_id):
     """当天的审核记录表「审核记录-YYYY-MM-DD」：在日期文件夹里解析/建，返回 database id。
 
-    字段结构照抄策略包下发的主表；建表时类型偶尔退化成 text，末尾逐个比对自愈。
+    字段结构照抄主表（主表失效时自动改用已有按天表）；建表时类型偶尔退化成
+    text，末尾逐个比对自愈。
     """
     master_id = (record_settings(cfg).get("database_id") or "").strip()
-    if not master_id:
-        raise SpaceError("no_master", "策略包没下发主表 id，没法照抄字段结构")
     title = datetime.now().strftime("审核记录-%Y-%m-%d")
     try:
         data = space_call("space.workspace.list-nodes",
@@ -1009,8 +1093,7 @@ def day_database(cfg, space_id, folder_id):
             return hit.get("id") or ""
     except SpaceError:
         pass
-    master = space_call("space.database.get-database",
-                        {"databaseId": master_id}, cfg=cfg)
+    master = _record_template(cfg, space_id, master_id)
     props = []
     for p in master.get("properties") or []:
         t = p.get("type") or "text"
@@ -1260,7 +1343,7 @@ def push_record(cfg, rec, fmap, st, want_report=True, skip_row=False):
     try:
         _add(row)
     except SpaceError as e:
-        return False, str(e) + perm_hint(cfg, e)
+        return False, str(e) + record_failure_hint(cfg, e, db_id)
     except RuntimeError as e:
         msg = str(e)
         # 库里还是老的 4 个选项：退回基础四值，国内另填「标准」列
@@ -1273,9 +1356,9 @@ def push_record(cfg, rec, fmap, st, want_report=True, skip_row=False):
             try:
                 _add(row)
             except RuntimeError as e2:
-                return False, f"写表被拒：{e2}" + perm_hint(cfg, e2)
+                return False, f"写表被拒：{e2}" + record_failure_hint(cfg, e2, db_id)
         else:
-            return False, f"写表被拒：{msg}" + perm_hint(cfg, msg)
+            return False, f"写表被拒：{msg}" + record_failure_hint(cfg, msg, db_id)
     return True, rec.get("report_url") or ""
 
 
@@ -4444,6 +4527,15 @@ _DIM_RE = re.compile(
     r"【(?P<name>[^】]{2,24})】\s*[：:]?\s*"
     r"(?P<got>\d{1,3}(?:\.\d)?)\s*(?:[／/]\s*(?P<full>\d{1,3})\s*)?分"
 )
+# 「整体结论」里除维度分还有一堆带「分」字的元信息行。2026-11-07 二卡复查
+# 连撞 5 次：九维度加和 99，加上【本次得分及关卡状态】99分 就成了 198，
+# 被报「维度分与总分不一致」。这些不是维度，不能进加和。
+# 严格名单：名字一看就是元信息，无条件排除；宽松名单只在「没写分母」时排除
+# ——真维度按审核词要求都写「X／Y分」，【卡点得分】20／20 必须保住。
+_META_DIM_STRICT = re.compile(
+    r"(本次得分|上次得分|得分及|得分与|关卡状态|评分等级|通过线|放行判定|"
+    r"最终.{0,4}结论|审核结论)")
+_META_DIM_LOOSE = re.compile(r"(得分|清单|机会|剩余|总计|合计|小计|状态)")
 _COUNT_LINE_RE = re.compile(r"复查清单\s*(?P<n>\d+)\s*条.{0,80}上次问题\s*(?P<m>\d+)\s*条")
 # 带圈序号 ①–⑳（U+2460–U+2473）、㉑–㉟（U+3251–U+325F）、㊱–㊿（U+32B1–U+32BF）。
 # 后两段必须都在：全本稿复查动辄三十几条，模型写到第 36 条就换 ㊱㊲㊳ 这一组。
@@ -4894,6 +4986,10 @@ def check_report_math(text):
     for m in _DIM_RE.finditer(_score_section(text)):
         name = m.group("name")
         if name.endswith("总分") or ("合计" in name) or ("小计" in name):
+            continue
+        if _META_DIM_STRICT.search(name):
+            continue
+        if not m.group("full") and _META_DIM_LOOSE.search(name):
             continue
         try:
             full = m.group("full")
@@ -7991,8 +8087,14 @@ def cmd_doctor(args):
                              {"databaseId": rst.get("database_id")}, timeout=15, cfg=cfg)
             line("上报连通", True, f"可写 · {_db.get('name') or _db.get('title') or '表'}")
         except SpaceError as e:
+            _low = str(e).lower()
+            _fix = perm_hint(cfg, e)
+            if not _fix and ("11510" in _low or "not found" in _low):
+                _fix = ("上报配置里的 database_id 指向的节点已不存在（主表被删或换 id），"
+                        "这是发布方配置失效、不是账号权限；升级后脚本会自动改用已有按天表"
+                        "建表，再跑 records push 补报")
             line("上报连通", False, str(e)[:70],
-                 perm_hint(cfg, e) or "确认已在本机登录 WorkBuddy，且账号在该团队空间里")
+                 _fix or "确认已在本机登录 WorkBuddy，且账号在该团队空间里")
     else:
         line("上报连通", False, why_s, fix_s)
     try:

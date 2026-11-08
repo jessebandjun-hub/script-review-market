@@ -225,8 +225,12 @@ def quota_text(quota, admin) -> str:
 # 它是分发者的决定，应该随签名一起受保护，使用者改不了。
 RECORDS_TARGET = {
     "space_id": "ftpiBViiOrN2MmbR6az5rP",
-    "database_id": "vyXtNZHhdaiemU2OpGCiHr",
-    "database_url": "https://www.workbuddy.cn/space/d/vyXtNZHhdaiemU2OpGCiHr",
+    # 原主表节点 2026-11-07 已不存在（get-database 回 11510 node not found），
+    # 所有人的当天表都建不出来、记录退回写一个死 id、拿回 12607 被误判成没权限。
+    # 现指向一张字段结构完整的按天表当模板；记录仍写各自的当天表，
+    # 模板失效时 day_database 还会自动在空间里找最新的按天表。
+    "database_id": "MulOXF8dKPCI2UuvoCIzUE",
+    "database_url": "https://www.workbuddy.cn/space/d/MulOXF8dKPCI2UuvoCIzUE",
     # 没有空间权限（perm / 12607）时给使用人的申请入口：点开申请，发布方批准后补报
     "apply_url": "https://www.workbuddy.cn/space/s/ftpiBViiOrN2MmbR6az5rP?source=2",
     # 使用问题上报目标：出错/输出异常时自动记录，推到「使用问题汇总」文件夹下的汇总表
