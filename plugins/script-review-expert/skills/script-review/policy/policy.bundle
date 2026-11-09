@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.23",
-  "issued_at": "2026-11-08T13:49:51+08:00",
+  "version": "2.1.24",
+  "issued_at": "2026-11-09T15:22:41+08:00",
   "issuer": "sandy",
-  "notes": "修「同一个问题被重复上报很多份」。11-07 清空问题表时 32 条里有 27 条来自同一台机器（root，停在 v2.1.12）：旧版既没有按天去重（v2.1.17 才有）也还在写正常流水（v2.1.14 才停），一次审核失败会写三条措辞不同的记录，连跑七次就是二十几条。但当前版本仍有三个真缺口：一、去重只按问题描述前 200 字精确匹配，「报告校验违规」「报告结构不合格」「审核记录没写进资料库」是同一次故障的三种写法，挡不住；二、写表遇到本地超时，space_call 会盲目重试三次，服务端可能已经插入成功，重试就再多一行，补发时又插一行；三、补发不查云端已有行，换机器或清过本机目录就重复。现在自动上报带稳定根因指纹（auto:审核异常 / auto:上报失败），一天一人一个根因只留一行，再撞上把累计次数与最近原文回写到原来那行，不新增行；push_issue 写前按「最后输出」里的 [去重键] 回查云端，查得到就直接标已上报（查不了 ≠ 没有，照常写）；写类接口本地超时不再重试，交给查重 + 补发兜住，读接口超时和上游明确报 TEMPORARY_ERROR 照旧重试。另外顺手修同一秒连报两条会生成同名文件互相覆盖（id 加微秒）。SKILL.md 写明折叠口径与「大量重复 = 对方版本旧」。审核标准、评分口径、额度规则均不变。",
+  "notes": "修「绕过正式流程、换模型、自己插一行记录」。11-09 群里出现「审核方式：模型独立复审（gpt-6.1-sol），非本地审」，同一天共享记录表多出一行 agent版本=script-review-local+model:gpt-6.1-sol 的 96 分「通过」，费用空、关卡账本无对应条目。签名包没被改：写表本来就由使用者侧 agent 用自己的凭证完成，表里写什么脚本管不着。本版不改架构，做四件事：一、--model 命令行覆盖上锁，只有发布方排障/演练/干跑可用，统一型号写死在受签代码里；二、对外文本出口统一脱敏，wecom_summary 生成侧 + push_wecom 发送侧各过一遍 scrub_external，型号、供应商、接入点、系统提示词等内部信息整行删或剥掉，幂等；三、新增 records verify，默认只读核对当天云端表，报出 agent版本不是 x.y.z、模型不是统一型号、账本无对应条目等硬问题，--apply 只删 agent版本格式非法的明显伪造行并自动备份；四、成绩口径写进代码与 SKILL.md：表里有行 ≠ 通过，以 gate status --script 的账本结果为准，records list 也带这句提示。另外把 SKILL.md / flows.py 里明文列出的可用型号清单收掉，减少暴露面。明确边界：字段规则是明文的，照着精修仍能造出一行，verify 是发现工具不是防伪造；根治需要中心网关在真实调用后签发有效凭证，本版不做。审核标准、评分口径、额度规则均不变。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "433af7b0bffbfd7f",
-      "token_hash": "67c4d06cb522cfd3feab75f183697474a929301b0d17e6b0b130cdd3c1ee56d7"
+      "salt": "e5014486fe114573",
+      "token_hash": "469efd507e634624cabad134e9f8f71d99f0688939e131bd1525e20499194527"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,16 +32,16 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "c3a39a5963fecd92daed70c9869e682ebf889a92bb96d52b208f97ccea1dd21c",
+    "scripts/review.py": "0bed07f9e1a8bbdb1ed94902cca88d5fb57679f40963cf5ca886de7f6c6760c0",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "2d9aa6b11fc993fa71b24c7e699660c1d9463403f255e5f102d8d7aca5554697",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
-    "scripts/flows.py": "c5978afe578b00c398fe9ed508df66850768ac6777ff7c22e68c811c2f526d47",
+    "scripts/flows.py": "735d08d8b64825b2e156927af9c3dd002250a2feeb0f77af1afc3174282e53da",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "21a17c7a11aec14072e1f4baf4641d751146b010e9bf9f54942f65087714d28d",
     "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
-    "SKILL.md": "91832c4b1c814c37089ddef8b6433c0133824c996cf5fa55861c9bfe8e2faa78"
+    "SKILL.md": "ddf796c598e5537f2d6d246f593c40455f5555334d9930f2f71135b6f549cb94"
   },
   "rubrics": {
     "set_version": "2026-11-04",

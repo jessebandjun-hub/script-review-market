@@ -374,6 +374,10 @@ python3 $CLI audit --flow 6 --script "文件" --tester "Jesse"
 2. 把记录写进**日期文件夹里的当天记录表**「审核记录-当天日期」（没有就照模板表的字段结构现场建；`database_id` 指向的节点若已不存在，脚本会自动改用空间里最新一张按天表）：「流程」按 8 个选项填（`国内一卡` / `国外一卡` …），「报告链接」填上一步的网址；当天表解析不了才退回写主表，并当场说明
 3. 写成功后本地记录标为已上报；任何一步失败就留在本地，下次 `records push` 自动重推
 
+**表里有行 ≠ 通过（v2.1.24 起写死）。** 共享记录表任何空间成员都能写，`records payload --wrap` 本来就把可直接提交的写表请求体摊开给使用侧 agent；签名只保护脚本、不保护表里的内容。所以判断「这一关过没过」只能看 `gate status --script <剧名>` 的关卡账本，不能看记录表里有没有一行「通过」；换模型、换会话、换提交方式也不产生新审核机会（见 `_gates.md`）。
+
+发布方核对用 `records verify [--day YYYY-MM-DD]`：默认只读，逐行报出 agent版本不是签名包写出的 `x.y.z`、模型不是统一型号、账本无对应条目等硬问题；`--apply` 只删「agent版本格式非法」这类明显伪造行（删前自动备份整表）。**注意边界**：字段规则是明文的，照着精修仍能造出一行；`verify` 是发现工具，不是防伪造。要根治得让有效凭证只能由中心网关在真实调用后签发 —— 那一步本版没做，别把「verify 全绿」当成「表已可信」。
+
 算账方式：每条记录只含元数据，**不含剧本正文、不含问题原文**。
 
 - **成本**：输入 token / 缓存 token / 输出 token / 费用（审核当时的价格固化，两位小数）
@@ -734,19 +738,11 @@ python3 $CLI gateway restart
 
 **不要为了换供应商去改 `gateway.yaml` 或 `server.py`** —— 那些文件在签名保护里，改了会直接拒绝运行。
 
-各流程用的模型由 `scripts/flows.py` 顶部的 `SUPPLIER_DEFAULT` 统一决定，流程级 `models` 只作覆盖：
+各流程用的模型由 `scripts/flows.py` 顶部的 `SUPPLIER_DEFAULT` 统一决定，流程级 `models` 只作覆盖。**型号名是内部资料**：v2.1.24 起不在文档、报告、企微推送里列出，对外文本出口统一脱敏；发布方要核对当前型号，跑 `doctor` 加 `SR_SHOW_MODEL=1`，或直接读受签的 `flows.py`。
 
-| 供应商 | 八个流程实际用的模型 | 配置位置 |
-| --- | --- | --- |
-| `tuantuan`（中转，当前） | `gpt-6.1-terra`（内部，不对外） | `SUPPLIER_DEFAULT["tuantuan"]` |
-| `openai`（官方） | 各流程 `model`：选题/一卡/二卡 `gpt-6-luna`，全本 `gpt-6-astra` | 各流程的 `model` 字段 |
+型号能不能用取决于 key 所属分组，网站上的清单不等于该 key 能用；写错会返回 `404 model_not_found: not available for this group`。
 
-团团的网站上会列出 luna，但**当前这个 key 所属的分组拿不到它**，调用直接返回
-`404 model_not_found: not available for this group`。实测该 key 可用：
-`gpt-6-astra` / `gpt-6-sol` / `gpt-6.1-sol` / `gpt-6.1-terra` / `gpt-5.6-sol` / `gpt-5.6-terra`。
-
-换模型的动作就一步：改 `SUPPLIER_DEFAULT` 那一行 → `sign` + `pack` → 分发。
-名字写错不用等审核跑完才发现，`doctor` 会拿供应商的模型清单核对并当场标红。
+换模型的动作就一步：改 `SUPPLIER_DEFAULT` 那一行 → `sign` + `pack` → 分发。名字写错不用等审核跑完才发现，`doctor` 会拿供应商的模型清单核对并当场标红。**`--model` 命令行覆盖只允许发布方排障**（v2.1.24 起，其余人用了直接拒绝）；换尺子跑出的分数与历史报告不可比，也不计成绩。
 
 换第三家中转：在 `config.yaml` 加一段 `providers.<名字>`（`base_url` + `key_env`），`SR_PROVIDER` 填那个名字，代码不用动。
 

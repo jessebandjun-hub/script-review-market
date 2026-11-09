@@ -240,13 +240,19 @@ R.time.sleep = _ORIG_SLEEP
 print("== 5. TC-DUP-23..25 三个上报点都带稳定指纹 / 文档口径 ==")
 src = (SRC / "scripts" / "review.py").read_text(encoding="utf-8")
 skill = (SRC / "SKILL.md").read_text(encoding="utf-8")
-pol = (SRC / "policy" / "policy.yaml").read_text(encoding="utf-8")
+_pol_yaml = SRC / "policy" / "policy.yaml"
+if _pol_yaml.is_file():
+    pol = _pol_yaml.read_text(encoding="utf-8")
+else:  # 分发包里只有签名 bundle，策略源文件不打进包
+    _bundle = json.loads((SRC / "policy" / "policy.bundle").read_text(encoding="utf-8"))
+    pol = "version: " + str(_bundle.get("version") or "")
 ok('dedup_key="auto:审核异常"' in src, "报告校验违规带审核异常指纹")
 ok(src.count('dedup_key="auto:审核异常"') >= 2, "报告校验违规 + 使用异常共用同一指纹")
 ok('dedup_key="auto:上报失败"' in src, "推送失败带上报失败指纹")
 ok("按根因折叠" in skill or "一个根因一行" in skill, "SKILL.md 写明折叠口径")
 ok("2.1.16" in skill or "版本旧" in skill, "文档写明大量重复 = 对方版本旧")
-ok("version: 2.1.23" in pol, "策略版本已升到 2.1.23")
+ok(any(f"version: 2.1.{n}" in pol for n in range(23, 40)),
+   "策略版本不低于 2.1.23")
 
 print()
 print(f"test_2123: {PASS} passed, {FAIL} failed")

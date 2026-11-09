@@ -120,6 +120,117 @@ def cost_cny(model, prompt_tokens, cached_tokens, completion_tokens):
     return round(usd * FX_CNY, 2)
 
 
+# —— v2.1.24：堵住「绕过正式流程 + 换模型 + 自己插记录行」———————————————
+# 11-09 群里出现「审核方式：模型独立复审（gpt-6.1-sol），非本地审」，同一天
+# 共享记录表多出一行 agent版本=script-review-local+model:gpt-6.1-sol 的 96 分
+# 「通过」，关卡账本里却没有对应条目。签名包没被动过：写表本来就由使用者侧
+# agent 用自己的凭证完成（records payload --wrap 直接给出 batch-add 请求体），
+# 表里写什么脚本管不着。这一版不改架构，只做三件事：命令行换模型上锁、
+# 对外出口统一脱敏、把「什么算成绩」写进代码和文档。
+# 边界写清楚：字段规则是明文的，照着精修仍能造出一行；真要根治得让有效凭证
+# 只能由中心网关在真实调用后签发。本版明确不解决那一步，别误以为已经防住。
+
+OFFICIAL_MODEL = "gpt-6.1-terra"
+
+_EXT_INTERNAL_LINE = re.compile(
+    r"审核方式|接入点|供应商|中转|api[_ -]?key|base[_ -]?url|"
+    r"系统提示词|system[_ -]?prompt|内部资料|不对外", re.I)
+_EXT_INTERNAL_WORD = re.compile(
+    r"模型独立复审|独立复审|非本地审|本地审|模型名称|模型名|审核模型", re.I)
+_EXT_MODEL_TOKEN = re.compile(
+    r"\b(?:gpt|claude|qwen|deepseek|gemini)[-0-9a-z._]*\b", re.I)
+_EXT_HOST_TOKEN = re.compile(
+    r"https?://[^\s)）>]+|\b(?:tuantuan-ai\.app|api\.openai\.com|openai\.com)\b",
+    re.I)
+_AGENT_VER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+
+
+def scrub_external(text):
+    """对外文本统一脱敏，幂等。
+
+    模板本身不含型号，但「结论」是模型原文、「测试人/剧本」是外部输入，
+    补发还会拿 records 里的字段重建消息——只管模板管不住，必须在生成侧
+    （wecom_summary）和发送侧（push_wecom）各过一遍。
+    """
+    if not text:
+        return ""
+    out = []
+    for line in str(text).splitlines():
+        if _EXT_INTERNAL_LINE.search(line):
+            continue
+        line = _EXT_HOST_TOKEN.sub("", line)
+        line = _EXT_MODEL_TOKEN.sub("", line)
+        line = _EXT_INTERNAL_WORD.sub("", line)
+        line = re.sub(r"[（(]\s*(?:模型|复审|独立|，|,|、|\s)*[）)]", "", line)
+        line = re.sub(r"[（(]\s*[）)]", "", line)
+        line = re.sub(r"[ \t]{2,}", " ", line)
+        line = line.strip()
+        if line:
+            out.append(line)
+    return "\n".join(out)
+
+
+def model_override_allowed(args, cfg=None):
+    """--model 覆盖只对发布方排障 / 演练 / 干跑开放。"""
+    if getattr(args, "mock", False) or getattr(args, "dry_run", False):
+        return True
+    try:
+        return bool(is_publisher(cfg))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def resolve_model(args, default, cfg=None):
+    """返回 (model, error)。非发布方想换尺子 → error 非空，调用方 die。
+
+    型号写死在受签代码里，不从 config.yaml 读：改本地配置也换不了尺子。
+    """
+    override = str(getattr(args, "model", "") or "").strip()
+    if not override:
+        return (default or OFFICIAL_MODEL), ""
+    if not model_override_allowed(args, cfg):
+        return (default or OFFICIAL_MODEL), (
+            f"--model 只允许发布方排障使用；正式审核统一走 {OFFICIAL_MODEL}。"
+            "换模型跑出的分数与历史报告不可比，也不会计入成绩。")
+    return override, ""
+
+
+def verify_record_row(row, official_model=None, has_ledger=True):
+    """一条云端记录行算不算「有效成绩」。返回 status / problems / notes。
+
+    problems 是硬问题（不计成绩）；notes 只提示，不误杀历史正常记录——
+    缓存复用时费用本来就是 0，老版本规则包也可能没带 .md。
+    """
+    official_model = official_model or OFFICIAL_MODEL
+    row = row or {}
+    problems, notes = [], []
+    ver = str(row.get("agent版本") or "").strip()
+    if not _AGENT_VER_RE.match(ver):
+        problems.append(f"agent版本「{ver or '空'}」不是签名策略包写出的版本号")
+    model = str(row.get("模型") or "").strip()
+    if not model:
+        problems.append("模型列为空")
+    elif model != official_model:
+        problems.append(f"模型「{model}」不是统一型号 {official_model}")
+    if not has_ledger:
+        problems.append("关卡账本无对应条目，不计成绩、不占次数")
+    try:
+        tokens = float(row.get("token消耗") or 0)
+        fee = float(row.get("费用") if row.get("费用") not in (None, "") else 0)
+    except (TypeError, ValueError):
+        tokens, fee = 0, 0
+    if tokens > 0 and fee == 0:
+        notes.append("费用为 0 但 token 非空（缓存复用也这样，仅提示）")
+    rule = str(row.get("规则包") or "").strip()
+    if rule and not rule.endswith(".md"):
+        notes.append(f"规则包「{rule}」不是脚本写出的 .md 文件名")
+    fp = str(row.get("文件指纹") or "").strip()
+    if fp and len(fp) != 12:
+        notes.append(f"文件指纹「{fp}」不是 12 位")
+    return {"status": "无效" if problems else "有效",
+            "problems": problems, "notes": notes}
+
+
 def count_episodes(text):
     """数一下有多少「第 N 集」标题，短剧剧本比场次更常按集算。"""
     try:
@@ -1807,9 +1918,89 @@ def cmd_resend(args):
     return 0 if bad == 0 else 1
 
 
+def _records_verify(cfg, args):
+    """发布方核对某天云端记录表：把「表里写着通过」和「专家判过通过」分开。
+
+    默认只读。--apply 只删「agent版本格式非法」的行（最明确的伪造特征）；
+    模型不对、账本缺条目都只报出来交给人判断，避免误删历史正常记录。
+    """
+    day = str(getattr(args, "day", "") or datetime.now().strftime("%Y-%m-%d")).strip()
+    st = record_settings(cfg)
+    sid = str(st.get("space_id") or "").strip()
+    if not sid:
+        die("没配 space_id，无法核对云端记录表")
+    db = _day_db_readonly(cfg, sid, day)
+    if not db:
+        say(f"{day} 没有「审核记录-{day}」表，或读不到；无需核对")
+        return 0
+    out = space_call("space.database.query-database",
+                     {"databaseId": db, "pageSize": 300}, cfg=cfg)
+    rows = out.get("results") or []
+    try:
+        ledger = ledger_load(cfg)
+    except Exception:  # noqa: BLE001  账本读不到不等于没有，只影响提示
+        ledger = {}
+
+    def _has_ledger(row):
+        want = script_stem(str(row.get("剧本文件") or ""))
+        if not want:
+            return False
+        for key, entries in (ledger.get("projects") or {}).items():
+            if script_stem(key) == want and (entries or []):
+                return True
+        return False
+
+    report = []
+    for row in rows:
+        v = verify_record_row(row, has_ledger=_has_ledger(row))
+        report.append({"id": str(row.get("_id") or ""),
+                       "使用者": row.get("使用者"), "剧本文件": row.get("剧本文件"),
+                       "得分": row.get("得分"), **v})
+    invalid = [x for x in report if x["status"] == "无效"]
+    if getattr(args, "json", False):
+        print(json.dumps({"day": day, "rows": len(rows), "items": report},
+                         ensure_ascii=False, indent=2))
+        return 0
+    say(f"记录表核对 · {day} · {len(rows)} 行 · "
+        f"有效 {len(rows) - len(invalid)} / 无效 {len(invalid)}")
+    for x in report:
+        if x["status"] == "有效" and not x["notes"]:
+            continue
+        say(f"  [{x['status']}] {str(x.get('使用者') or '')[:12]} "
+            f"{str(x.get('剧本文件') or '')[:28]} {x.get('得分')} 分")
+        for p in x["problems"]:
+            say(f"      硬问题：{p}")
+        for n in x["notes"]:
+            say(f"      提示：{n}")
+    say("提示：表里有行 ≠ 通过；成绩以 gate status --script <剧名> 的账本结果为准。")
+    if not getattr(args, "apply", False):
+        say("（只读）要清掉明显伪造的行，加 --apply；删除前自动备份整表。")
+        return 0
+    if not is_publisher(cfg):
+        say("--apply 只有发布方能执行")
+        return 2
+    forged = [x["id"] for x in invalid
+              if x["id"] and any("agent版本" in p for p in x["problems"])]
+    if not forged:
+        say("没有需要删的行（只删 agent版本 格式非法的）")
+        return 0
+    bak_dir = cfg["_workspace"] / "backups"
+    bak_dir.mkdir(parents=True, exist_ok=True)
+    bak = bak_dir / f"records-before-verify-{datetime.now():%Y%m%d-%H%M%S}.json"
+    bak.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    res = space_call("space.database.batch-delete-records",
+                     {"databaseId": db, "recordIds": forged}, cfg=cfg)
+    bad = [x for x in (res.get("results") or []) if not x.get("success")]
+    say(f"已删 {len(forged) - len(bad)} 行；备份 {bak}")
+    return 0 if not bad else 1
+
+
 def cmd_records(args):
     cfg = load_config(args.config, args.workspace)
     recs = _load_records(cfg)
+
+    if args.action == "verify":
+        return _records_verify(cfg, args)
 
     if args.action == "list":
         if not recs:
@@ -1822,6 +2013,8 @@ def cmd_records(args):
             _sc = r.get("score")
             say(f"{r.get('ts',''):<21}{r.get('user',''):<11}{name:<26}{(str(_sc) if _sc is not None else '—'):>4}  "
                 f"{r.get('conclusion',''):<5}{r.get('tokens',0):>9}  {st}")
+        say("提示：本机记录只是日志，表里有行 ≠ 通过；成绩以 "
+            "gate status --script <剧名> 的账本结果为准。")
         return 0
 
     if args.action == "pending":
@@ -4201,6 +4394,7 @@ def flush_wecom_outbox(cfg):
 
 
 def push_wecom(cfg, content, at_all=False):
+    content = scrub_external(content)
     hook, src = wecom_hook(cfg)
     if not hook:
         return False, f"未配置 webhook（来源：{src}）"
@@ -5610,7 +5804,11 @@ def run_one(cfg, path, rulepack, rule_path, args):
     chash = hashlib.sha256(text.encode("utf-8")).hexdigest()
     rule_id = rulepack.get("id", rule_path.stem)
     rule_ver = str(rulepack.get("version", "0"))
-    model = args.model or rulepack.get("model") or (cfg.get("models") or {}).get("default") or "gpt-4.1"
+    _default_model = (rulepack.get("model") or (cfg.get("models") or {}).get("default")
+                      or OFFICIAL_MODEL)
+    model, _merr = resolve_model(args, _default_model, cfg)
+    if _merr:
+        die(_merr)
 
     prev = find_previous(cfg, chash, rule_id, rule_ver, model)
     if prev and not args.force:
@@ -6800,10 +6998,12 @@ def cmd_audit(args):
     system_prompt += format_rule_text(key)
 
     est_in = int((len(system_prompt) + len(user)) / 1.6)
-    model = (args.model
-             or flows_mod.model_for(flow, cfg.get("_provider"),
-                                    (cfg.get("models") or {}).get("default"))
-             or "gpt-4.1")
+    _default_model = (flows_mod.model_for(flow, cfg.get("_provider"),
+                                         (cfg.get("models") or {}).get("default"))
+                      or OFFICIAL_MODEL)
+    model, _merr = resolve_model(args, _default_model, cfg)
+    if _merr:
+        die(_merr)
     say(f"[流程] {flow['name']} · 审核词 {flow['rubric']} v{flow['rubric_ver']}"
         + ("（复查模式）" if recheck else ""))
     say(f"[材料] 正文 {len(body):,} 字 · 基稿 {len(bases)} 份"
@@ -7623,7 +7823,7 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
     # 按 11510 显示成「文档已删除」。这句必须跟着推送走，不然群里天天问"文件呢"。
     rows.append("> 外发：资料库里那条报告链接仅空间成员可打开（外部人看到「已删除」），"
                 "要外发请用本机 .html 或让对方在资料库点「分享」")
-    return "\n".join(rows)
+    return scrub_external("\n".join(rows))
 
 
 def ensure_gateway(cfg, wait=20.0, quiet=False):
@@ -8740,7 +8940,7 @@ def main():
     p = sub.add_parser("records", help="审核记录：查看 / 上报 / 标记已上报")
     p.add_argument("action",
                    choices=["list", "pending", "payload", "target", "push", "mark",
-                            "where", "set-url"])
+                            "where", "set-url", "verify"])
     p.add_argument("--json", action="store_true", help="以 JSON 输出（供自动上报使用）")
     p.add_argument("--ids", nargs="*", help="push/mark/set-url 时指定记录 id")
     p.add_argument("--all", action="store_true", help="mark 时标记全部待上报记录")
@@ -8748,6 +8948,9 @@ def main():
     p.add_argument("--wrap", action="store_true",
                    help="payload 时输出 batch-add-records 的完整请求体")
     p.add_argument("--url", help="set-url 时回填的报告链接")
+    p.add_argument("--day", help="verify 时核对哪一天（YYYY-MM-DD，默认今天）")
+    p.add_argument("--apply", action="store_true",
+                   help="verify 时真删明显伪造的行（默认只读；仅发布方可执行）")
     p.add_argument("--config")
     p.add_argument("--workspace")
 
