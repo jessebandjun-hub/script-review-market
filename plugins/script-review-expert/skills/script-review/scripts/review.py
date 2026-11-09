@@ -142,7 +142,7 @@ _EXT_MODEL_TOKEN = re.compile(
 _EXT_HOST_TOKEN = re.compile(
     r"https?://[^\s)）>]+|\b(?:tuantuan-ai\.app|api\.openai\.com|openai\.com)\b",
     re.I)
-_AGENT_VER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+_AGENT_VER_RE = re.compile(r"^v?\d+\.\d+\.\d+$")
 
 
 def scrub_external(text):
@@ -195,11 +195,14 @@ def resolve_model(args, default, cfg=None):
     return override, ""
 
 
-def verify_record_row(row, official_model=None, has_ledger=True):
+def verify_record_row(row, official_model=None, has_ledger=None):
     """一条云端记录行算不算「有效成绩」。返回 status / problems / notes。
 
-    problems 是硬问题（不计成绩）；notes 只提示，不误杀历史正常记录——
-    缓存复用时费用本来就是 0，老版本规则包也可能没带 .md。
+    problems 只放「这行不是我们脚本写出来的」的客观字段证据（版本格式、
+    型号不符）；notes 只提示。账本三态：True 有 / False 明确没有 / None
+    读不到。11-09 真机实跑 24 行全被判无效，原因就是把「本机账本查不到
+    别人那台机器的条目」当成了硬问题——查不到 ≠ 没有，这里降为提示，
+    由 gate status 在对应机器上判成绩。
     """
     official_model = official_model or OFFICIAL_MODEL
     row = row or {}
@@ -212,8 +215,10 @@ def verify_record_row(row, official_model=None, has_ledger=True):
         problems.append("模型列为空")
     elif model != official_model:
         problems.append(f"模型「{model}」不是统一型号 {official_model}")
-    if not has_ledger:
-        problems.append("关卡账本无对应条目，不计成绩、不占次数")
+    if has_ledger is False:
+        notes.append("关卡账本未查到对应条目：成绩以 gate status --script 为准")
+    elif has_ledger is None:
+        notes.append("账本未能核对：成绩以 gate status --script 为准")
     try:
         tokens = float(row.get("token消耗") or 0)
         fee = float(row.get("费用") if row.get("费用") not in (None, "") else 0)
@@ -1936,15 +1941,19 @@ def _records_verify(cfg, args):
     out = space_call("space.database.query-database",
                      {"databaseId": db, "pageSize": 300}, cfg=cfg)
     rows = out.get("results") or []
+    ledger_ok = True
     try:
         ledger = ledger_load(cfg)
+        ledger_ok = isinstance(ledger, dict) and bool(ledger.get("projects"))
     except Exception:  # noqa: BLE001  账本读不到不等于没有，只影响提示
-        ledger = {}
+        ledger, ledger_ok = {}, False
 
     def _has_ledger(row):
+        if not ledger_ok:
+            return None
         want = script_stem(str(row.get("剧本文件") or ""))
         if not want:
-            return False
+            return None
         for key, entries in (ledger.get("projects") or {}).items():
             if script_stem(key) == want and (entries or []):
                 return True
@@ -1957,21 +1966,25 @@ def _records_verify(cfg, args):
                        "使用者": row.get("使用者"), "剧本文件": row.get("剧本文件"),
                        "得分": row.get("得分"), **v})
     invalid = [x for x in report if x["status"] == "无效"]
+    missing = sum(1 for x in report if any("账本" in n for n in x["notes"]))
     if getattr(args, "json", False):
         print(json.dumps({"day": day, "rows": len(rows), "items": report},
                          ensure_ascii=False, indent=2))
         return 0
     say(f"记录表核对 · {day} · {len(rows)} 行 · "
-        f"有效 {len(rows) - len(invalid)} / 无效 {len(invalid)}")
+        f"有效 {len(rows) - len(invalid)} / 无效 {len(invalid)} · 账本未核到 {missing} 行")
     for x in report:
-        if x["status"] == "有效" and not x["notes"]:
+        notes = [n for n in x["notes"] if "账本" not in n]
+        if x["status"] == "有效" and not notes:
             continue
         say(f"  [{x['status']}] {str(x.get('使用者') or '')[:12]} "
             f"{str(x.get('剧本文件') or '')[:28]} {x.get('得分')} 分")
         for p in x["problems"]:
             say(f"      硬问题：{p}")
-        for n in x["notes"]:
+        for n in notes:
             say(f"      提示：{n}")
+    say(f"账本未核到 {missing} 行属正常：账本按机器分别落盘，查不到 ≠ 没有，"
+        "不是伪造证据。")
     say("提示：表里有行 ≠ 通过；成绩以 gate status --script <剧名> 的账本结果为准。")
     if not getattr(args, "apply", False):
         say("（只读）要清掉明显伪造的行，加 --apply；删除前自动备份整表。")

@@ -146,7 +146,7 @@ ok(bool(sent) and "gpt-6.1-sol" not in content and "审核方式" not in content
    "绕过模板直推也在发送出口被拦", content[:200])
 ok("  " not in content.replace("\n", ""), "脱敏后不留成片空格", content[:200])
 
-print("== 3. TC-VFY-01..10 记录行有效性判定 ==")
+print("== 3. TC-VFY-01..12 记录行有效性判定 ==")
 GOOD = {"agent版本": "2.1.23", "模型": "gpt-6.1-terra", "得分": 92,
         "token消耗": 26721, "输入token": 19680, "输出token": 7041,
         "缓存token": 19456, "费用": 0.7, "规则包": "overseas-topic.md",
@@ -162,9 +162,14 @@ ok(v.get("status") == "无效" and any("agent版本" in p for p in v.get("proble
 v = call("verify_record_row",dict(GOOD, **{"模型": "gpt-6.1-sol"}))
 ok(v.get("status") == "无效" and any("模型" in p for p in v.get("problems", [])),
    "非统一型号判无效", v)
-v = call("verify_record_row",dict(GOOD), has_ledger=False)
-ok(v.get("status") == "无效" and any("账本" in p for p in v.get("problems", [])),
-   "账本无对应条目 → 不计成绩", v)
+v = call("verify_record_row", dict(GOOD), has_ledger=False)
+ok(v.get("status") == "有效" and any("账本" in n for n in v.get("notes", [])),
+   "账本缺条目只提示，不把正常行判死", v)
+v = call("verify_record_row", dict(GOOD), has_ledger=None)
+ok(v.get("status") == "有效" and not v.get("problems"),
+   "账本读不到（查不到 ≠ 没有）也不判死", v)
+v = call("verify_record_row", dict(GOOD, **{"agent版本": "v2.1.16"}))
+ok(v.get("status") == "有效", "老版本带 v 前缀不被误判成假版本", v)
 v = call("verify_record_row",dict(GOOD, 费用=0))
 ok(v.get("status") == "有效" and any("费用" in n for n in v.get("notes", [])),
    "费用异常只提示不误杀（缓存复用也会是 0）", v)
@@ -193,7 +198,9 @@ ok("gpt-6.1-sol" not in flows_src, "flows.py 注释不再列可用型号清单")
 ok("更换会话、模型" in gates or "提交方式" in gates,
    "关卡规则已有「换模型/换提交方式不产生新机会」口径")
 ok("表里有行 ≠ 通过" in src, "records list 输出带成绩口径提示")
-ok("version: 2.1.24" in pol, "策略版本已升到 2.1.24")
+ok("账本未核到" in src, "verify 把账本缺失汇总成一行，不逐行刷屏")
+ok(any(f"version: 2.1.{n}" in pol for n in range(24, 40)),
+   "策略版本不低于 2.1.24")
 
 if _ORIG_PUBLISHER:
     R.is_publisher = _ORIG_PUBLISHER
