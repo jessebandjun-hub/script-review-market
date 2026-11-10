@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.25",
-  "issued_at": "2026-11-09T15:42:56+08:00",
+  "version": "2.1.26",
+  "issued_at": "2026-11-10T13:52:20+08:00",
   "issuer": "sandy",
-  "notes": "修 v2.1.24 真机核对暴露的两处误判。11-09 拿 records verify --day 2026-11-09 跑真实云端表，24 行全被判「无效」，唯一理由是「关卡账本无对应条目」——账本按机器分别落盘，本机查不到别人那台机器的条目是常态，查不到 ≠ 没有；把「我没认出来」变成「你不合格」这在本项目已第四次复发。现在账本三态（有 / 明确没有 / 读不到）一律只进 notes 并汇总成一行，硬问题只保留版本格式与型号两项客观字段证据。另外 agent版本允许可选 v 前缀（v2.1.16 是老版本正常写法，不再误判成伪造）。审核标准、评分口径、额度规则、v2.1.24 的四项修复均不变。",
+  "notes": "修「报告不合格自动重生成时纠错话术不对题」。11-10 国内三卡复查，模型第一次维度分合计 53、总分写 30.0，机器判结构不合格清缓存重生成，第二次维度 56、总分仍是 30.0，本次不计成绩、审核作废。查到 retry_user_note 只有一种文案（「你上一次没有给出报告…材料都给了…不得声明无法启动」），那是给模型拒评写的；这次模型交了完整报告，只是算错分，那段话没告诉它总分要等于维度之和，于是原样再错一次。现在按失败原因分流：算术／清单／结构类直接点明「总分必须等于各维度得分之和、不许沿用上次总分、汇总数字与逐条条目和核对行一致、不许删章节改口径」；拒评／索要材料类保持原话术。审核标准、评分口径、通过线、额度规则、v2.1.24/25 的全部修复均不变。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "fe0de29b985b3cbc",
-      "token_hash": "93b356ea59ff8fa4ce3823308238d087be3845ba6ecde8855f8248ad5a24290a"
+      "salt": "6f3a3c29f853e1c8",
+      "token_hash": "f37187ccd9615b04741adbff013a3d18d311faf9986e5871018c810813318f3e"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "504d0ad1606f7fe4a010484e6658c9ac1b0079d71f49b4eac0f86f4946882115",
+    "scripts/review.py": "dba1d737f40be336bfa8370d6b3d5cb68e7c74f70e73f951bfe572dcdc56eb44",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "2d9aa6b11fc993fa71b24c7e699660c1d9463403f255e5f102d8d7aca5554697",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,7 +41,7 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "21a17c7a11aec14072e1f4baf4641d751146b010e9bf9f54942f65087714d28d",
     "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
-    "SKILL.md": "e73d511980f7077f8cbbbf8b3138eb8dc899e195bec0640c963cdff4f0907462"
+    "SKILL.md": "f405d111f4d75a735d91e04bd8bebbd93d212fc2814ff9ab65424ef3d638e181"
   },
   "rubrics": {
     "set_version": "2026-11-04",
