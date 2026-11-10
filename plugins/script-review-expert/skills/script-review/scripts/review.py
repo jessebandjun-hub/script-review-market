@@ -5597,6 +5597,26 @@ def count_item_labels(text):
     return main
 
 
+def recheck_rule_line(prev_score):
+    """复查报告头的「复查规则」行（v2.1.27）。
+
+    防压分校准只在 85 ≤ 上次总分 < 90 时生效（_recheck.md 四、12）。以前这行
+    无条件印着「85～90 分防压分校准」，上次 98 分的复查也照印，模型会把它
+    读成「改到位就必须给够分」的放水依据。现在按条件标注；读不到上次分数
+    就一个字不提，避免脚本替模型编造适用条件。
+    """
+    base = "- 复查规则：逐条闭环、已修复不重复扣分、禁止前后矛盾"
+    try:
+        sc = float(prev_score) if prev_score is not None else None
+    except (TypeError, ValueError):
+        sc = None
+    if sc is None:
+        return base
+    if 85 <= sc < 90:
+        return base + "、85～90 分防压分校准（本次生效）"
+    return base + f"、本次不适用防压分校准（上次 {sc:g} 分）"
+
+
 def recheck_verify(prev_text, new_text, prev_score=None):
     """复查报告的机器校验，返回可直接打印的结论。
 
@@ -5723,6 +5743,18 @@ def recheck_verify(prev_text, new_text, prev_score=None):
                     # 真正的造假由「核对行自相矛盾」「维度分≠总分」两道硬校验守住。
         if prev_n and cnt["m"] < prev_n:
             problems.append(f"上次报告里有 {prev_n} 处必须修改，本次只认了 {cnt['m']} 条")
+        # 未闭环条目 + 全维度满分：11-10 国内二卡复查给过 100 分「直接通过」，
+        # 核对行同时写着「部分修复 1｜未修改 2」。按 _recheck.md 四、13/14，
+        # 这两类条目必须按残留缺陷／原标准扣分，不该全满分。只提示、不判 hard：
+        # 条目上次是否本就没扣分，由复核人看报告判断，机器不替它下结论
+        # （v2.1.21 的教训：别把「我没认出来」变成「你不合格」）。
+        _unclosed = (cnt.get("partial") or 0) + (cnt.get("unfixed") or 0)
+        _full = math_ok.get("full_sum") or 0
+        if _unclosed > 0 and _full > 0 and math_ok["sum"] >= _full - 0.5:
+            problems.append(
+                f"复查清单仍有 {_unclosed} 条部分修复／未修改，却给出各维度全满分"
+                f"（{math_ok['sum']:g}/{_full:g}）；按复查规则须按残留缺陷／原标准扣分，"
+                "请核对【主要扣分原因】并重新打分")
         # 防压分校准（仅上次 85～90 分时生效）：全部修复却仍低于 90，
         # 除非报告说清了质量未达标的依据，否则就是惯性压分。
         if (prev_score is not None and 85 <= prev_score < 90
@@ -7240,7 +7272,7 @@ def cmd_audit(args):
             f"- 复查基线：{prev['path'].name}"
             + (f"（上次 {prev['score']:g} 分" if prev["score"] is not None else "（上次未给数字分")
             + (f" · {prev['ts']}）" if prev["ts"] else "）"))
-        header.append("- 复查规则：逐条闭环、已修复不重复扣分、禁止前后矛盾、85～90 分防压分校准")
+        header.append(recheck_rule_line(prev.get("score")))
     if gate_in_flow:
         # 统一审核词第六节要求的必备标注：脚本生成，模型不许改动或省略。
         # 三种状态必须分开写，不能只按分数——「分数够、结论不放行」是真实存在

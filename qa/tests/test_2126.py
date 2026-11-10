@@ -96,7 +96,21 @@ for p in ("policy/policy.yaml", "policy/policy.bundle"):
     f = SRC / p
     if f.is_file():
         pol += f.read_text(encoding="utf-8")
-ok("2.1.26" in pol, "策略版本升到 2.1.26", pol[:120])
+# 分发包里没有 policy.yaml，只有签名 bundle；按版本号数值比「不低于 2.1.26」
+_ver = ""
+_f = SRC / "policy" / "policy.bundle"
+if _f.is_file():
+    try:
+        _ver = str(json.loads(_f.read_text(encoding="utf-8")).get("version") or "")
+    except Exception:  # noqa: BLE001
+        pass
+if not _ver:
+    for _line in pol.splitlines():
+        if _line.startswith("version:"):
+            _ver = _line.split(":", 1)[1].strip()
+            break
+ok(_ver.startswith("2.1.") and int(_ver.rsplit(".", 1)[1]) >= 26,
+   "策略版本不低于 2.1.26", _ver)
 skill = (SRC / "SKILL.md").read_text(encoding="utf-8")
 ok("重生成" in skill or "重新生成" in skill, "SKILL.md 同步重生成口径")
 

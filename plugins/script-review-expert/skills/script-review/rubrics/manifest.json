@@ -1,18 +1,18 @@
 {
   "format": "script-review-rubrics/1",
-  "version": "2026-11-04",
-  "issued_at": "2026-11-04T14:43:59+08:00",
+  "version": "2026-11-10",
+  "issued_at": "2026-11-10T14:17:37+08:00",
   "issuer": "sandy",
   "files": {
     "_recheck.md": {
-      "sha256": "cdc362a1c8237bcfe62128bdc31e605575b263dc1ddacb8d629581082e874fcd",
+      "sha256": "79a0e0d5f66a0058f30c53bc0bdd1cca9651fdd579c5da5b658098eca0759de0",
       "label": "复查执行规则",
-      "bytes": 10113
+      "bytes": 12527
     },
     "_gates.md": {
-      "sha256": "5746192974d6a0a15207d152877da4b118e7716aee6370278c57982aa723a59b",
+      "sha256": "aa738fa66f4240f4039b3ca6a03bdc0424908aa0d62176445381b566c5ed1ed5",
       "label": "关卡执行规则",
-      "bytes": 6363
+      "bytes": 7006
     },
     "overseas-topic.md": {
       "sha256": "7dc4889452fdc14aa3548744a652e45b8a1078808012596296c66bc52cb6bde4",
@@ -55,5 +55,5 @@
       "bytes": 88171
     }
   },
-  "notes": "放行判据注：90 分是必要条件不是充分条件；硬性条件未全达标一律判修改后复审"
+  "notes": "复查满分口径收紧：禁止降级定性、未闭环必须扣分、不得全维度满分、防压分仅 85～90 可引用、三处数字一致"
 }
