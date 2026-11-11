@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.1.27",
-  "issued_at": "2026-11-10T14:17:52+08:00",
+  "version": "2.2.0",
+  "issued_at": "2026-11-11T10:08:36+08:00",
   "issuer": "sandy",
-  "notes": "修「复查还有没改完的问题却给 100 分直接通过」。11-10 Strive 的国内二卡复查，上次 98 分列 7 条要求，本轮核对行仍写部分修复 1｜未修改 2，九个维度却全部满分、总分 100、【必须修改】无、结论直接通过。三层原因：报告头无条件印「85～90 分防压分校准」（上次 98 分根本不触发）；模型用「不作确定性扣分」「可选优化不影响主线」「待制作前核验」把 _recheck.md 四、3/4 的扣分抹平；材料齐全却自认没做逐集字数统计，把「待补充核验按满分暂计」扩大成没做的检查也给满分。本版收紧复查审核词（_recheck.md 二/四/七、_gates.md 二）：禁止给上次必须修改项降级定性、未闭环条目必须在对应维度扣分、有未闭环或检查未完成不得全维度满分/总分 100、防压分校准只在 85～90 区间可引用、总览与仍未解决与核对行三处数字必须一致；关卡规则补「必须修改项未闭环一律修改后复审」。代码侧：报告头按上次分数条件显示校准条款；recheck_verify 对「未闭环 + 全维度满分」加一条客观提示，只进 problems 不判 hard（守 v2.1.21）。审核维度、权重、通过线、额度规则不变；复查评分口径收紧，分数与历史报告不完全可比。",
+  "notes": "国内完本审核词篇幅口径更新，随代码大版本 v2.2.0 一起发布。2026-11-11 资料库《国内完本审核词》把本项目篇幅约定从「全本不少于42000字」改为「全本不少于40000字」，其余九份审核词（含 11-10 刚收紧的复查与关卡附录）一个字节未动；只按 --flow full_cn 单流程拉取，没有用 --all。审核词集签为 2026-11-11，rubrics.version 与 min 同步提到 2026-11-11 防回滚旧口径；代码包内置新审核词哈希快照并整体升到 v2.2.0，两个 Release 都发。审核维度、权重、90 分通过线、额度规则、复查评分口径全部不变，仅全本篇幅门槛下调 2000 字。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "f1298d19a7352798",
-      "token_hash": "f3d001769c50ea5fd2b143393d934f47aa9cc2cdf0ad3b06320c8905318138c3"
+      "salt": "f297d340a1c33523",
+      "token_hash": "f50c12e524f01c80cb4825b5494bcf22bb4a585c3c9f27780542278b05320aef"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -41,10 +41,10 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "21a17c7a11aec14072e1f4baf4641d751146b010e9bf9f54942f65087714d28d",
     "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
-    "SKILL.md": "02de8a574da0383c25c5960510b008ce100f852baae80ff51d842451e79ec8fa"
+    "SKILL.md": "f1189bf871a7083a5322cc348bd21a641854bc975adc6bfbd4d41ab7d52ca66b"
   },
   "rubrics": {
-    "set_version": "2026-11-10",
+    "set_version": "2026-11-11",
     "sha": {
       "_recheck.md": "79a0e0d5f66a0058f30c53bc0bdd1cca9651fdd579c5da5b658098eca0759de0",
       "_gates.md": "aa738fa66f4240f4039b3ca6a03bdc0424908aa0d62176445381b566c5ed1ed5",
@@ -55,8 +55,8 @@
       "domestic-topic.md": "12e8a826e0d39193f513aae63dd6e13e89cd27c23ca61cec5f05a48ca5c98ff3",
       "domestic-card1.md": "98ee8197696716ae574f6afe5f19666279232cefb532b5f4a24e8eca29b03857",
       "domestic-card2.md": "1f1e8fa16552dfe822ca20af18e66c8047ba1020205a0d94b47f420e7c8e5a60",
-      "domestic-full.md": "24d8266a60b83392a8aeb7b0393f3e1878c75e27194edaf6a5cf7a5c1b4b7ccf"
+      "domestic-full.md": "2787d8a051960b39316afb90646047d452c9ed3844f3adc37fc8e48e23583f2e"
     }
   },
-  "rubrics_min": "2026-11-10"
+  "rubrics_min": "2026-11-11"
 }

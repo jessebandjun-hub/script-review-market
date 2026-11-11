@@ -806,6 +806,8 @@ python3 build/publish.py rubrics                                  # 传 Release�
 
 发完使用者执行 `review.py rubrics update` 即生效（或下次审核前自动拉）。只有改代码/流程时才 `sign` + `pack` + `publish code --tag v2.0.x`。
 
+需要全员一次性吃到大版本时，也可以把新审核词**随代码包一起发**（v2.2.0 就是这么做的）：审核词改完仍要先 `rubrics pack --version <日期>` 签新清单，再 `sign` + `pack` + `publish code --tag v2.2.0`，并把 `policy.yaml` 的 `rubrics.min` 提到同一版本防回滚。这种情况代码版本与审核词集版本一起动，**代码包和审核词包两个 Release 都要发**，只发一个会让老机器停在旧清单上。
+
 ### 标准放在资料库，这里负责拉下来
 
 审核词的权威版本维护在资料库（用户可在线编辑、有版本历史），但**运行时只认本地 `rubrics/`**，所以每次同步完必须重新签审核词包。用户说「同步一下标准」「资料库的审核词改了」「看看标准有没有更新」时走这条：
@@ -813,14 +815,17 @@ python3 build/publish.py rubrics                                  # 传 Release�
 ```bash
 cd "<技能目录>"
 python3 build/sync_rubrics.py list                  # 看映射、本地字数、上次同步
-python3 build/sync_rubrics.py pull --all            # 拉取比对，默认只预演不写
-python3 build/sync_rubrics.py pull --all --apply    # 确认后真写入
+python3 build/sync_rubrics.py diff --flow full_cn    # 先看有变化那份的逐行差异
+python3 build/sync_rubrics.py pull --flow full_cn    # 单流程预演，默认不写
+python3 build/sync_rubrics.py pull --flow full_cn --apply   # 确认后只写这一份
 python3 build/sync_rubrics.py diff --flow card1     # 看某个流程的逐行差异
 ```
 
 映射写在 `build/sync_rubrics.py` 的 `MAPPING` 里（流程 → 资料库 node id → 本地文件），八份都已对应。资料库里还剩 2 份没接流程：海外剧本集纲、国内集纲审核词——按用户要求「集纲暂不加入流程」，只当草稿放着，`list` 会把它们列出来。
 
 **执行顺序不能乱**：`pull --apply` → `rubrics pack --version <日期>` → `publish rubrics`。漏了签名或版本号没变，使用者那边 `rubrics update` 会判定「已是最新」不下载。
+
+**只改了一份就只拉一份，别用 `--all`。** `pull --all --apply` 会把 MAPPING 里八份审核词整批按云端版本覆盖，而资料库里那批不保证比本地新（本地可能有过后续修订，云端也可能被回退过）。先 `list` 看状态、再 `diff --flow <名>` 确认到底哪份变了，然后只对那一流程 `--apply`。本地附录 `_recheck.md` / `_gates.md` 不在 MAPPING 里，本来就由发布方单独维护，不在同步范围。2026-11-11 的 v2.2.0 只改了 `full_cn` 一行（国内完本全本篇幅 42000 → 40000 字），其余九份审核词一个字节都没动。
 
 审核词集版本由 `rubrics/manifest.json` 决定，`flows.py` 的 `rubric_ver` 只是没有清单时的兜底，不用再手改。
 

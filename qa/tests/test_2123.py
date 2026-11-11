@@ -251,8 +251,11 @@ ok(src.count('dedup_key="auto:审核异常"') >= 2, "报告校验违规 + 使用
 ok('dedup_key="auto:上报失败"' in src, "推送失败带上报失败指纹")
 ok("按根因折叠" in skill or "一个根因一行" in skill, "SKILL.md 写明折叠口径")
 ok("2.1.16" in skill or "版本旧" in skill, "文档写明大量重复 = 对方版本旧")
-ok(any(f"version: 2.1.{n}" in pol for n in range(23, 40)),
-   "策略版本不低于 2.1.23")
+_v23 = next((l.split(":", 1)[1].strip() for l in pol.splitlines()
+             if l.startswith("version:")), "")
+_n23 = tuple(int(x) for x in _v23.split(".") if x.isdigit())
+ok(len(_n23) == 3 and _n23 >= (2, 1, 23),
+   "策略版本不低于 2.1.23（跨 2.2.x 仍成立）")
 
 print()
 print(f"test_2123: {PASS} passed, {FAIL} failed")

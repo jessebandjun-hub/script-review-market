@@ -199,8 +199,11 @@ ok("更换会话、模型" in gates or "提交方式" in gates,
    "关卡规则已有「换模型/换提交方式不产生新机会」口径")
 ok("表里有行 ≠ 通过" in src, "records list 输出带成绩口径提示")
 ok("账本未核到" in src, "verify 把账本缺失汇总成一行，不逐行刷屏")
-ok(any(f"version: 2.1.{n}" in pol for n in range(24, 40)),
-   "策略版本不低于 2.1.24")
+_v24 = next((l.split(":", 1)[1].strip() for l in pol.splitlines()
+             if l.startswith("version:")), "")
+_n24 = tuple(int(x) for x in _v24.split(".") if x.isdigit())
+ok(len(_n24) == 3 and _n24 >= (2, 1, 24),
+   "策略版本不低于 2.1.24（跨 2.2.x 仍成立）")
 
 if _ORIG_PUBLISHER:
     R.is_publisher = _ORIG_PUBLISHER

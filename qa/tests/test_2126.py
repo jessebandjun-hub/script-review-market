@@ -109,8 +109,9 @@ if not _ver:
         if _line.startswith("version:"):
             _ver = _line.split(":", 1)[1].strip()
             break
-ok(_ver.startswith("2.1.") and int(_ver.rsplit(".", 1)[1]) >= 26,
-   "策略版本不低于 2.1.26", _ver)
+_n26 = tuple(int(x) for x in _ver.split(".") if x.isdigit())
+ok(len(_n26) == 3 and _n26 >= (2, 1, 26),
+   "策略版本不低于 2.1.26（跨 2.2.x 仍成立）", _ver)
 skill = (SRC / "SKILL.md").read_text(encoding="utf-8")
 ok("重生成" in skill or "重新生成" in skill, "SKILL.md 同步重生成口径")
 
