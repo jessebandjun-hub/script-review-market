@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
   "version": "2.2.2",
-  "issued_at": "2026-11-12T11:48:23+08:00",
+  "issued_at": "2026-11-12T14:57:47+08:00",
   "issuer": "sandy",
-  "notes": "修「材料性待补核验永远无法闭环 → 100 分仍不放行」。11-12 HUAWEI 机器《困于血月誓约》海外三卡复查实证：送审是三卡 21—60 集正文 + 一卡、二卡两份已过审基准稿（--base），硬性过稿条件 ⑭ 被读成还要一份「完本稿自己的第 1—20 集」用于逐字比对，可这个比对对象在送审结构里根本不存在，于是 100 分、两条全修复、零新发现，结论仍为「修改后复审」，当天 2 次机会用完锁定。本版只新增限定条款、不删改任何既有逻辑：overseas-full.md 与 domestic-full.md 的「核心材料不足」节追加第 6 条、硬性条件 ⑮ 后追加 ⑭ 适用范围、⑨ 节追加基准稿已提供时的处理；_gates.md 二追加「材料性待补核验不算硬性条件未闭环」；review.py 新增 material_rule_text()，仅在完本两流程且已给基稿时于 system prompt 尾部追加一句客观事实。现在送审正文只含二卡之后集数、已给基准稿时，基准版本核对以所给基准稿为准视为完成；「完本稿前文版本差异」「正式付费配置」「逐集及全本字数统计」等【待补充核验事项】只作事实提示，不构成【必须修改】、不扣分、不影响出分与放行；送审正文确实含完整前文版本时第 ⑭ 条仍照原文逐字核对。审核维度、权重、90 分通过线、每关每天 2 次机会、额度、防规避、当天锁定、A+B 口径全部不变，原有条款一字未删。审核词集签为 2026-11-12.2（同日第二版，.2 后缀经 _vtuple 比较严格大于 2026-11-12），rubrics.version/min 与 bundle rubrics_min 同步提高防回滚，代码包与审核词包两个 Release 都发。",
+  "notes": "篇幅口径统一为「每集正文 700—900 字、全本不低于 4 万字」。11-12 有报告指出项目同时约定每集 700—800 字与全本 42000 字，50 集按上限 800 字最多 40000 字、两项不可能同时足，并自认未做逐集精确统计。查证是审核词自身口径不一致、且夹着一处 v2.2.0 漏改：domestic-full.md 第 9 行用中文大写写「全本不低于四万两千字」，v2.2.0 只把第 48 行的阿拉伯数字改成 40000，中文大写漏改；同期测试只断言「\"42000\" not in full」，中文大写四万两千字直接绕过，v2.2.0/2.2.1/2.2.2 三版都没发现。overseas-full.md 同样仍是 42000。本版统一国内与海外全部篇幅口径：domestic-card1.md、domestic-card2.md（3 处）、domestic-full.md（2 处）、overseas-card2.md 的「700—800」改「700—900」，domestic-full.md / overseas-full.md 的「四万两千字」改「四万字」，_recheck.md 的逐集字数统计示例同步为 700—900。新增 test_223.py 做全库自检：禁止 42000 / 四万两千 / 700—800 残留、每集区间统一 700—900、完本下限 40000，且 700×50 ≤ 40000 ≤ 900×50（口径对 50 集项目算术可行）。审核维度、权重、90 分通过线、硬性过稿条件、每关每天 2 次机会、额度、防规避、当天锁定、A+B 口径、v2.2.2 材料性待补核验条款全部不动；代码版本仍为 2.2.2，只发审核词包 2026-11-12.3，rubrics.version/min 与 bundle rubrics_min 同步提高防回滚，老机器 `rubrics update` 即可吃到。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "81721c5c38d419ef",
-      "token_hash": "99fe6c093663dc1edac17123e53dad350c00211a4506fd999c305f127e5ed487"
+      "salt": "949581b495209578",
+      "token_hash": "a7a6315d70596a1cd2317c41968c504e497d244e255970e0ce11849dfa5dd752"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -41,22 +41,22 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "21a17c7a11aec14072e1f4baf4641d751146b010e9bf9f54942f65087714d28d",
     "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
-    "SKILL.md": "510f9487f551b7d7928a60ddb1d1d48960d47e08fd74660e13e678196f3c830f"
+    "SKILL.md": "7b1f601e024992ee5e56d8ba54dff343902bcc6bff3a6948e9e506af01614cac"
   },
   "rubrics": {
-    "set_version": "2026-11-12.2",
+    "set_version": "2026-11-12.3",
     "sha": {
-      "_recheck.md": "68faf8cacc6ce98a3b23d27dc219ef24e01ca502df41dcf6e5a3d1bb4b8b6083",
+      "_recheck.md": "63c462ae8f21f9a5fbbe02b43bf51bece76fc37699fdf9c9efb3031717cf65d9",
       "_gates.md": "b3d10095fb5a6a97674e004a37905e1bb27f31e2dd2661594c7b78f363b83f3e",
       "overseas-topic.md": "90a5aa26eaabb5f9450eda14f2de87bf94fc9a0595b9aa4affc54f70299e9765",
       "overseas-card1.md": "d376c94259aaca286a2b2c4aa18bc15fbb86ec0ae9e1955754ac067071850226",
-      "overseas-card2.md": "eff8bf5707de98f8ae617a4e6a99e19a44b710f085d9e2d6f9859b56b622a7b0",
-      "overseas-full.md": "869c9c72846dcc3b738086e60a4ab5f3807a35ae4e25a84843eb025f35222776",
+      "overseas-card2.md": "9c3d69f16dc633cdfd5c133be3dafb055c8d9813c3ae02b3951b38b499e87036",
+      "overseas-full.md": "a840c2b0fef862d25b5b057e237b875e2d81e970eb11daf794902e593501e8dc",
       "domestic-topic.md": "752b7d46cbf309bc4e94667cb6478a2e0a352afbb8261f47d91b1577e43a5148",
-      "domestic-card1.md": "6683e6ca97961913e5b5cdb4507dad514bca0f3cf0a28f24c9bbdead2168ca65",
-      "domestic-card2.md": "b7ff138ce247e5bb980285a1b95434722d67f28dac1eb18443a243676dd52cfe",
-      "domestic-full.md": "073b0b671f3e1077690c8b20d4ac57f7cbb67cf7a0692177a3f6f1dd5293280a"
+      "domestic-card1.md": "6a0b85208ca23cf156783d01b71c86c51af208343977ce51056f7ba299f415f1",
+      "domestic-card2.md": "ebbb4f98e71fb8281e2edf88c2c8202fe7bd028eeb09834a29b7336ff65c72f4",
+      "domestic-full.md": "a062c352582d41a7e3d5a154629baf929a0c4d1542a492388aadb70142fd78e4"
     }
   },
-  "rubrics_min": "2026-11-12.2"
+  "rubrics_min": "2026-11-12.3"
 }

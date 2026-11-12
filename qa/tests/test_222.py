@@ -88,7 +88,10 @@ gt = rub("_gates.md")
 rc = rub("_recheck.md")
 skill = rd("SKILL.md")
 
-# v2.2.1 / 审核词集 2026-11-12 的绝对 sha 基线：本版只允许改这 3 份。
+# v2.2.1 / 审核词集 2026-11-12 的绝对 sha 基线（历史值，不随后续版本更新）。
+# 累计已变更：v2.2.2 改 _gates.md / overseas-full.md / domestic-full.md；
+# 2026-11-12.3 篇幅口径统一又改 _recheck.md / overseas-card2.md /
+# domestic-card1.md / domestic-card2.md。其余 3 份必须仍与 v2.2.1 逐字节一致。
 PREV_SHA = {
     "_recheck.md": "68faf8cacc6ce98a3b23d27dc219ef24e01ca502df41dcf6e5a3d1bb4b8b6083",
     "_gates.md": "d5127a537117b649cbfb9ccb64a00445d3c6c080f32cb8d6f9bfb11c03d2a59b",
@@ -101,7 +104,9 @@ PREV_SHA = {
     "domestic-card2.md": "b7ff138ce247e5bb980285a1b95434722d67f28dac1eb18443a243676dd52cfe",
     "domestic-full.md": "872b8279d6bc3542f22771dfa0c3af1eea8c679d7084b18afe35906d55c7df15",
 }
-CHANGED = {"_gates.md", "overseas-full.md", "domestic-full.md"}
+CHANGED = {"_gates.md", "overseas-full.md", "domestic-full.md",
+           "_recheck.md", "overseas-card2.md", "domestic-card1.md",
+           "domestic-card2.md"}
 
 print("== 1. TC-MAT-01..16 新增限定条款（只新增，不删改原文） ==")
 
@@ -135,32 +140,33 @@ print("== 2. TC-MAT-17..23 版本登记与签名 ==")
 
 ok(str(b.get("version")) == "2.2.2",
    "TC-MAT-17 策略包版本升到 2.2.2", b.get("version"))
-ok(str(man.get("version")) == "2026-11-12.2",
-   "TC-MAT-18 审核词集签为 2026-11-12.2", man.get("version"))
-ok(str(b.get("rubrics_min")) == "2026-11-12.2",
-   "TC-MAT-19 rubrics_min 同步提到 2026-11-12.2", b.get("rubrics_min"))
-ok(str((b.get("rubrics") or {}).get("set_version")) == "2026-11-12.2",
-   "TC-MAT-20 bundle 内置审核词集版本同步")
+ok(str(man.get("version")) == "2026-11-12.3",
+   "TC-MAT-18 审核词集签为 2026-11-12.3（2026-11-12.3 篇幅口径统一后）",
+   man.get("version"))
+ok(str(b.get("rubrics_min")) == "2026-11-12.3",
+   "TC-MAT-19 rubrics_min 同步提到 2026-11-12.3", b.get("rubrics_min"))
+ok(str((b.get("rubrics") or {}).get("set_version")) == str(man.get("version")),
+   "TC-MAT-20 bundle 内置审核词集版本与清单一致")
 ok(vtuple(man.get("version")) > vtuple("2026-11-12"),
-   "TC-MAT-21 .2 后缀严格大于 2026-11-12（防旧包被当最新）")
+   ".3 后缀严格大于 2026-11-12（防旧包被当最新）")
 if py:
     ok("version: 2.2.2" in py, "TC-MAT-22 policy.yaml 版本 2.2.2")
-    ok("min: 2026-11-12.2" in py, "TC-MAT-23 policy.yaml rubrics.min 同步")
+    ok("min: 2026-11-12.3" in py, "TC-MAT-23 policy.yaml rubrics.min 同步")
 else:
     ok(True, "TC-MAT-22 分发包不含 policy.yaml（以 bundle 为准）")
     ok(True, "TC-MAT-23 分发包不含 policy.yaml（以 bundle 为准）")
 
-print("== 3. TC-MAT-24..33 审核词 sha 基线：只许改 3 份 ==")
+print("== 3. TC-MAT-24..33 审核词 sha 基线：只许改累计 7 份 ==")
 
 files = man.get("files") or {}
 unchanged = [(n, w) for n, w in PREV_SHA.items() if n not in CHANGED]
 for i, (name, want) in enumerate(unchanged, start=24):
     got = sha256(f"rubrics/{name}")
     ok(got == want, f"TC-MAT-{i:02d} {name} 与 v2.2.1 基线逐字节一致", got[:16])
-for j, name in enumerate(("overseas-full.md", "domestic-full.md", "_gates.md"), start=31):
+for j, name in enumerate(sorted(CHANGED), start=31):
     got = (files.get(name) or {}).get("sha256")
     ok(bool(got) and got != PREV_SHA[name],
-       f"TC-MAT-{j:02d} {name} 确为本版有意改写", (got or "")[:16])
+       f"TC-MAT-{j:02d} {name} 确为有意改写（v2.2.2 或 2026-11-12.3）", (got or "")[:16])
 
 print("== 4. TC-MAT-34..44 守护：原有条款逐字保留 ==")
 
@@ -209,7 +215,8 @@ else:
     ok(int(q.get("daily_scripts") or 0) == 2 and int(q.get("total") or -1) == 0,
        "TC-MAT-47 额度三阀门常量未动（分发包从 bundle 读）", str(q)[:80])
 ok("全本不少于40000字" in dm, "TC-MAT-48 国内完本 40000 字口径仍在")
-ok("四万两千字" in ov, "TC-MAT-49 海外完本 42000 字口径仍在")
+ok("四万字" in ov and "42000" not in ov and "四万两千" not in ov,
+   "TC-MAT-49 海外完本口径已随 2026-11-12.3 统一为 40000 字")
 ok("DISTRIBUTION_MODE" in pg and "OFFICIAL_MODEL = \"gpt-6.1-terra\"" in rv,
    "TC-MAT-50 分发模式与官方模型锁仍在")
 ok("def resolve_model(" in rv and "def scrub_external(" in rv,

@@ -1,11 +1,11 @@
 {
   "format": "script-review-rubrics/1",
-  "version": "2026-11-12.2",
-  "issued_at": "2026-11-12T11:48:22+08:00",
+  "version": "2026-11-12.3",
+  "issued_at": "2026-11-12T14:54:59+08:00",
   "issuer": "sandy",
   "files": {
     "_recheck.md": {
-      "sha256": "68faf8cacc6ce98a3b23d27dc219ef24e01ca502df41dcf6e5a3d1bb4b8b6083",
+      "sha256": "63c462ae8f21f9a5fbbe02b43bf51bece76fc37699fdf9c9efb3031717cf65d9",
       "label": "复查执行规则",
       "bytes": 14297
     },
@@ -25,14 +25,14 @@
       "bytes": 58007
     },
     "overseas-card2.md": {
-      "sha256": "eff8bf5707de98f8ae617a4e6a99e19a44b710f085d9e2d6f9859b56b622a7b0",
+      "sha256": "9c3d69f16dc633cdfd5c133be3dafb055c8d9813c3ae02b3951b38b499e87036",
       "label": "海外二卡审核词",
       "bytes": 60406
     },
     "overseas-full.md": {
-      "sha256": "869c9c72846dcc3b738086e60a4ab5f3807a35ae4e25a84843eb025f35222776",
+      "sha256": "a840c2b0fef862d25b5b057e237b875e2d81e970eb11daf794902e593501e8dc",
       "label": "海外完本审核词",
-      "bytes": 86815
+      "bytes": 86809
     },
     "domestic-topic.md": {
       "sha256": "752b7d46cbf309bc4e94667cb6478a2e0a352afbb8261f47d91b1577e43a5148",
@@ -40,20 +40,20 @@
       "bytes": 42477
     },
     "domestic-card1.md": {
-      "sha256": "6683e6ca97961913e5b5cdb4507dad514bca0f3cf0a28f24c9bbdead2168ca65",
+      "sha256": "6a0b85208ca23cf156783d01b71c86c51af208343977ce51056f7ba299f415f1",
       "label": "国内一卡审核词",
       "bytes": 65020
     },
     "domestic-card2.md": {
-      "sha256": "b7ff138ce247e5bb980285a1b95434722d67f28dac1eb18443a243676dd52cfe",
+      "sha256": "ebbb4f98e71fb8281e2edf88c2c8202fe7bd028eeb09834a29b7336ff65c72f4",
       "label": "国内二卡审核词",
       "bytes": 60995
     },
     "domestic-full.md": {
-      "sha256": "073b0b671f3e1077690c8b20d4ac57f7cbb67cf7a0692177a3f6f1dd5293280a",
+      "sha256": "a062c352582d41a7e3d5a154629baf929a0c4d1542a492388aadb70142fd78e4",
       "label": "国内完本审核词",
-      "bytes": 90024
+      "bytes": 90018
     }
   },
-  "notes": "v2.2.2：材料性待补核验不再拦放行。overseas-full.md 与 domestic-full.md 各追加三处限定条款（核心材料不足第 6 条、硬性条件 ⑭ 适用范围、⑨ 节基准稿已提供时的处理），_gates.md 二追加一条；原有条款一字未删。仅这三份审核词变更，其余七份 sha 与 2026-11-12 完全一致"
+  "notes": "篇幅口径统一：每集正文 700—900 字、全本不低于 4 万字（国内与海外一致）；修 v2.2.0 中文大写「四万两千字」漏改"
 }
