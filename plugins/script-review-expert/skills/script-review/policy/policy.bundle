@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.2.3",
-  "issued_at": "2026-11-12T15:37:59+08:00",
+  "version": "2.2.4",
+  "issued_at": "2026-11-12T16:20:19+08:00",
   "issuer": "sandy",
-  "notes": "v2.2.3 把审核词集 2026-11-12.3 内置进代码包。此前只发了审核词包（Release 442595150），代码包内置的仍是 2026-11-12.2 旧口径，新装或重装的机器装完必须再补一次 rubrics update 才能吃到新篇幅口径，漏做就会按「每集 700—800 字 / 全本 42000 字」判稿，重新踩回 11-12 那个「50 集最多 4 万字却要求 4.2 万字」的老问题。本版代码逻辑一行未改，只做三件事：一、代码包内置审核词同步到 2026-11-12.3（每集正文 700—900 字、全本不低于 40000 字，国内与海外统一）；二、policy.yaml 与 bundle 版本升到 2.2.3，rubrics.version/min 与 bundle rubrics_min 保持 2026-11-12.3；三、test_223.py 补断言，要求代码包内置审核词集必须是 .3、不得回退到 42000 / 四万两千 / 700—800 旧口径。审核维度、权重、90 分通过线、硬性过稿条件、每关每天 2 次机会、额度、防规避、当天锁定、A+B 口径、v2.2.2 材料性待补核验条款全部不变，分数与历史报告口径一致、无需重跑。",
+  "notes": "v2.2.4 两件事。一、修「账本追加了次数、报告却写死每天 2 次」导致追额账号第 3 次送审被拒的 bug。gate_cap() 早就把发布方追加的 gate 额度算进去了（基础 2 次 + 追加），账本放行、额度也扣了，但送审信息、首次审核提示、附录、控制台日志、剩余次数五处把「每天最多 2 次」「只有 2 次机会」写死在文案里；模型按字面判断「这已经是第 3 次，超出每天 2 次」，于是拒绝出分或自认违规，使用者花了额度却拿不到报告。本版把这 5 处全部改成按 gate_cap() 动态取值，并在送审信息里写明「该值由脚本账本权威给出，已含发布方追加额度；据实比对，不得以『超出每天 2 次』为由拒绝出分」；_recheck.md 的新问题分级条目同步改为「基础 2 次，发布方追加后以脚本【送审信息】标注为准」。审核维度、权重、90 分通过线、硬性过稿条件、GATE_TRIES=2（基础次数未变）、额度规则、防规避、当天锁定、A+B 口径、v2.2.2 材料性待补核验条款全部未动，分数与历史报告口径一致、无需重跑。二、篇幅口径按业务实际分回两套：海外完本 60 集、每集正文 700—800 字、全本 42000—50000 字；国内完本 50 集、每集正文 700—900 字、全本 40000—45000 字；两份完本均写明「不得以单集区间与全本总量不能同时满足为由判定不达标」（治 v2.2.0 漏改中文大写导致的\"两项不能同时足\"假问题），国内额外写明全本下限按平均每集 800 字核算；海外二卡参考区间回落到 700—800；_recheck.md 逐集统计示例去掉数字，避免两套区间在共用附录里打架。审核词集签为 2026-11-12.5，rubrics.min 同步提到 2026-11-12.5，老机器执行一次 rubrics update 即可。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "e743bc1a4649099d",
-      "token_hash": "a2d4583bb97a98462e421077d6e121ce044e41eeb4c27dce313df6aa641643a9"
+      "salt": "e9e08abe9429e0e5",
+      "token_hash": "96d1f9619db613f4b6fb5bdc59a6385110400b0d2837ab0f19d00ab74b969450"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "129dc5baf5ac1dac945ed68ebe8e8977fa9c03645e3c16f6bce0a87dc927bbdd",
+    "scripts/review.py": "9aacdd1dec001d54f6c66d5f7280f0516120a2aa9d0bb1ef5fab2ab85006ffdc",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "2d9aa6b11fc993fa71b24c7e699660c1d9463403f255e5f102d8d7aca5554697",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,22 +41,22 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "21a17c7a11aec14072e1f4baf4641d751146b010e9bf9f54942f65087714d28d",
     "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
-    "SKILL.md": "986cc1c68d770e86e89ec0a717a2583dbc13afb0fdeda43f04f528615e07a38e"
+    "SKILL.md": "666d0607c4be98b7d8bdff756a341aa5e350196f4f0a4cdd710a7f62ce773eac"
   },
   "rubrics": {
-    "set_version": "2026-11-12.3",
+    "set_version": "2026-11-12.5",
     "sha": {
-      "_recheck.md": "63c462ae8f21f9a5fbbe02b43bf51bece76fc37699fdf9c9efb3031717cf65d9",
+      "_recheck.md": "07705f7a854679c78100b4dce8f4a09774628cd75aa1a458fe3dbc27aa1487b8",
       "_gates.md": "b3d10095fb5a6a97674e004a37905e1bb27f31e2dd2661594c7b78f363b83f3e",
       "overseas-topic.md": "90a5aa26eaabb5f9450eda14f2de87bf94fc9a0595b9aa4affc54f70299e9765",
       "overseas-card1.md": "d376c94259aaca286a2b2c4aa18bc15fbb86ec0ae9e1955754ac067071850226",
-      "overseas-card2.md": "9c3d69f16dc633cdfd5c133be3dafb055c8d9813c3ae02b3951b38b499e87036",
-      "overseas-full.md": "a840c2b0fef862d25b5b057e237b875e2d81e970eb11daf794902e593501e8dc",
+      "overseas-card2.md": "eff8bf5707de98f8ae617a4e6a99e19a44b710f085d9e2d6f9859b56b622a7b0",
+      "overseas-full.md": "ecf27edea669f788488edf20e882c6fe60078932e40600b0c7882aae2a7773f2",
       "domestic-topic.md": "752b7d46cbf309bc4e94667cb6478a2e0a352afbb8261f47d91b1577e43a5148",
       "domestic-card1.md": "6a0b85208ca23cf156783d01b71c86c51af208343977ce51056f7ba299f415f1",
       "domestic-card2.md": "ebbb4f98e71fb8281e2edf88c2c8202fe7bd028eeb09834a29b7336ff65c72f4",
-      "domestic-full.md": "a062c352582d41a7e3d5a154629baf929a0c4d1542a492388aadb70142fd78e4"
+      "domestic-full.md": "a7ca6820843d24fe7c440fefaa8580eed53c9b433b9c062fd1712bf309500882"
     }
   },
-  "rubrics_min": "2026-11-12.3"
+  "rubrics_min": "2026-11-12.5"
 }

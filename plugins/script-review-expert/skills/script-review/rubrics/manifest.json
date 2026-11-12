@@ -1,13 +1,13 @@
 {
   "format": "script-review-rubrics/1",
-  "version": "2026-11-12.3",
-  "issued_at": "2026-11-12T14:54:59+08:00",
+  "version": "2026-11-12.5",
+  "issued_at": "2026-11-12T16:20:18+08:00",
   "issuer": "sandy",
   "files": {
     "_recheck.md": {
-      "sha256": "63c462ae8f21f9a5fbbe02b43bf51bece76fc37699fdf9c9efb3031717cf65d9",
+      "sha256": "07705f7a854679c78100b4dce8f4a09774628cd75aa1a458fe3dbc27aa1487b8",
       "label": "复查执行规则",
-      "bytes": 14297
+      "bytes": 14373
     },
     "_gates.md": {
       "sha256": "b3d10095fb5a6a97674e004a37905e1bb27f31e2dd2661594c7b78f363b83f3e",
@@ -25,14 +25,14 @@
       "bytes": 58007
     },
     "overseas-card2.md": {
-      "sha256": "9c3d69f16dc633cdfd5c133be3dafb055c8d9813c3ae02b3951b38b499e87036",
+      "sha256": "eff8bf5707de98f8ae617a4e6a99e19a44b710f085d9e2d6f9859b56b622a7b0",
       "label": "海外二卡审核词",
       "bytes": 60406
     },
     "overseas-full.md": {
-      "sha256": "a840c2b0fef862d25b5b057e237b875e2d81e970eb11daf794902e593501e8dc",
+      "sha256": "ecf27edea669f788488edf20e882c6fe60078932e40600b0c7882aae2a7773f2",
       "label": "海外完本审核词",
-      "bytes": 86809
+      "bytes": 87149
     },
     "domestic-topic.md": {
       "sha256": "752b7d46cbf309bc4e94667cb6478a2e0a352afbb8261f47d91b1577e43a5148",
@@ -50,10 +50,10 @@
       "bytes": 60995
     },
     "domestic-full.md": {
-      "sha256": "a062c352582d41a7e3d5a154629baf929a0c4d1542a492388aadb70142fd78e4",
+      "sha256": "a7ca6820843d24fe7c440fefaa8580eed53c9b433b9c062fd1712bf309500882",
       "label": "国内完本审核词",
-      "bytes": 90018
+      "bytes": 90532
     }
   },
-  "notes": "篇幅口径统一：每集正文 700—900 字、全本不低于 4 万字（国内与海外一致）；修 v2.2.0 中文大写「四万两千字」漏改"
+  "notes": "2026-11-12.5：篇幅口径分回两套并补齐集数与上下限——海外完本 60 集 / 每集 700—800 字 / 全本 42000—50000 字；国内完本 50 集 / 每集 700—900 字 / 全本 40000—45000 字；两份完本均写明不得以「单集区间与全本总量不能同时满足」为由判定不达标；海外二卡参考区间回落到 700—800；_recheck.md 逐集统计示例去掉数字。审核维度/权重/90 线/放行条件未动。"
 }

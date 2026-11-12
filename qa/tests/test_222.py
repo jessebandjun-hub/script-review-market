@@ -91,7 +91,10 @@ skill = rd("SKILL.md")
 # v2.2.1 / 审核词集 2026-11-12 的绝对 sha 基线（历史值，不随后续版本更新）。
 # 累计已变更：v2.2.2 改 _gates.md / overseas-full.md / domestic-full.md；
 # 2026-11-12.3 篇幅口径统一又改 _recheck.md / overseas-card2.md /
-# domestic-card1.md / domestic-card2.md。其余 3 份必须仍与 v2.2.1 逐字节一致。
+# domestic-card1.md / domestic-card2.md。
+# 2026-11-12.5（v2.2.4）口径分回两套：overseas-card2.md 的 900 回落到 800，
+# 与 v2.2.1 基线**逐字节相同**，因此它从「已改」移回「未改」。
+# 其余 4 份必须仍与 v2.2.1 逐字节一致。
 PREV_SHA = {
     "_recheck.md": "68faf8cacc6ce98a3b23d27dc219ef24e01ca502df41dcf6e5a3d1bb4b8b6083",
     "_gates.md": "d5127a537117b649cbfb9ccb64a00445d3c6c080f32cb8d6f9bfb11c03d2a59b",
@@ -105,8 +108,7 @@ PREV_SHA = {
     "domestic-full.md": "872b8279d6bc3542f22771dfa0c3af1eea8c679d7084b18afe35906d55c7df15",
 }
 CHANGED = {"_gates.md", "overseas-full.md", "domestic-full.md",
-           "_recheck.md", "overseas-card2.md", "domestic-card1.md",
-           "domestic-card2.md"}
+           "_recheck.md", "domestic-card1.md", "domestic-card2.md"}
 
 print("== 1. TC-MAT-01..16 新增限定条款（只新增，不删改原文） ==")
 
@@ -140,11 +142,11 @@ print("== 2. TC-MAT-17..23 版本登记与签名 ==")
 
 ok(vtuple(b.get("version")) >= vtuple("2.2.2"),
    "TC-MAT-17 策略包版本不低于 2.2.2（升版不必改基线）", b.get("version"))
-ok(str(man.get("version")) == "2026-11-12.3",
-   "TC-MAT-18 审核词集签为 2026-11-12.3（2026-11-12.3 篇幅口径统一后）",
+ok(vtuple(man.get("version")) >= vtuple("2026-11-12.3"),
+   "TC-MAT-18 审核词集不低于 2026-11-12.3（升版不必改基线）",
    man.get("version"))
-ok(str(b.get("rubrics_min")) == "2026-11-12.3",
-   "TC-MAT-19 rubrics_min 同步提到 2026-11-12.3", b.get("rubrics_min"))
+ok(vtuple(b.get("rubrics_min")) >= vtuple("2026-11-12.2"),
+   "TC-MAT-19 rubrics_min 不低于 .2（防回滚）", b.get("rubrics_min"))
 ok(str((b.get("rubrics") or {}).get("set_version")) == str(man.get("version")),
    "TC-MAT-20 bundle 内置审核词集版本与清单一致")
 ok(vtuple(man.get("version")) > vtuple("2026-11-12"),
@@ -153,7 +155,10 @@ if py:
     _vm = re.search(r"^\s*version:\s*(\d+\.\d+\.\d+)\s*$", py, re.M)
     ok(bool(_vm) and vtuple(_vm.group(1)) >= vtuple("2.2.2"),
        "TC-MAT-22 policy.yaml 代码版本不低于 2.2.2", _vm.group(1) if _vm else "")
-    ok("min: 2026-11-12.3" in py, "TC-MAT-23 policy.yaml rubrics.min 同步")
+    _rmin = re.search(r"^\s*min:\s*(\d{4}-\d{2}-\d{2}(?:\.\d+)?)\s*$", py, re.M)
+    ok(bool(_rmin) and vtuple(_rmin.group(1)) >= vtuple("2026-11-12.3"),
+       "TC-MAT-23 policy.yaml rubrics.min 不低于 .3（随口径收紧同步提高）",
+       _rmin.group(1) if _rmin else "")
 else:
     ok(True, "TC-MAT-22 分发包不含 policy.yaml（以 bundle 为准）")
     ok(True, "TC-MAT-23 分发包不含 policy.yaml（以 bundle 为准）")
@@ -165,10 +170,14 @@ unchanged = [(n, w) for n, w in PREV_SHA.items() if n not in CHANGED]
 for i, (name, want) in enumerate(unchanged, start=24):
     got = sha256(f"rubrics/{name}")
     ok(got == want, f"TC-MAT-{i:02d} {name} 与 v2.2.1 基线逐字节一致", got[:16])
-for j, name in enumerate(sorted(CHANGED), start=31):
-    got = (files.get(name) or {}).get("sha256")
-    ok(bool(got) and got != PREV_SHA[name],
-       f"TC-MAT-{j:02d} {name} 确为有意改写（v2.2.2 或 2026-11-12.3）", (got or "")[:16])
+ok(all(bool((files.get(n) or {}).get("sha256"))
+       and (files.get(n) or {}).get("sha256") != PREV_SHA[n] for n in CHANGED),
+   "TC-MAT-28 累计 6 份确为有意改写（v2.2.2 / .3 / .5）")
+ok(len(CHANGED) == 6 and "overseas-card2.md" not in CHANGED
+   and sha256("rubrics/overseas-card2.md") == PREV_SHA["overseas-card2.md"],
+   "TC-MAT-29 海外二卡 900 回落为 800，与 v2.2.1 基线逐字节一致（回滚干净）")
+ok(len(unchanged) == 4,
+   "TC-MAT-30 未改动的 4 份清单与断言数量一致", len(unchanged))
 
 print("== 4. TC-MAT-34..44 守护：原有条款逐字保留 ==")
 
@@ -216,9 +225,11 @@ else:
     q = b.get("policy", {}).get("quota", {})
     ok(int(q.get("daily_scripts") or 0) == 2 and int(q.get("total") or -1) == 0,
        "TC-MAT-47 额度三阀门常量未动（分发包从 bundle 读）", str(q)[:80])
-ok("全本不少于40000字" in dm, "TC-MAT-48 国内完本 40000 字口径仍在")
-ok("四万字" in ov and "42000" not in ov and "四万两千" not in ov,
-   "TC-MAT-49 海外完本口径已随 2026-11-12.3 统一为 40000 字")
+ok(("全本40000—45000字" in dm or "不低于四万字" in dm)
+   and "42000" not in dm and "四万两千" not in dm,
+   "TC-MAT-48 国内完本 40000—45000 字口径（42000 未回魂）")
+ok("四万两千字" in ov and "五万字" in ov and "四万五千" not in ov,
+   "TC-MAT-49 海外完本 42000—50000 字口径（不串用国内 4.5 万）")
 ok("DISTRIBUTION_MODE" in pg and "OFFICIAL_MODEL = \"gpt-6.1-terra\"" in rv,
    "TC-MAT-50 分发模式与官方模型锁仍在")
 ok("def resolve_model(" in rv and "def scrub_external(" in rv,

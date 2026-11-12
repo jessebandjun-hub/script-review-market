@@ -6841,13 +6841,14 @@ def coverage_rule_text(recheck):
             "判不准的一律按「仅提示」处理。",
             "- 上次清单全部「已修复」且无可影响放行的新问题时，按审核词原有维度与 "
             "90 分线如实给分，不得另找理由卡分。90 分通过线、维度权重、一票否决、"
-            "每关每天两次机会都不变。",
+            f"每关每天 {gate_cap()} 次机会都不变（次数以【送审信息】为准）。",
         ])
     return "\n".join([
         "---",
         "",
         "## 首次审核｜唯一一次全量审核（与 _gates.md 第九节一致）",
-        "- 本关今日只有 2 次机会，第 1 次是**唯一一次全量审核**，第 2 次只核对上次清单"
+        f"- 本关今日共 {gate_cap()} 次机会（以【送审信息】为准，不得以「每天只有 2 次」"
+        "为由拒绝出分）。第 1 次是**唯一一次全量审核**，其后各次只核对上次清单"
         "是否闭环。请按审核词**全部检查维度**逐集逐项通读，把本次发现的"
         "**全部不达标事项**（含次要问题、建议修改、可选优化）一次列全，不得留待下轮再提。",
         "- **本轮未列出的问题，后续复查不得作为阻断通过的新问题提出**"
@@ -6855,7 +6856,7 @@ def coverage_rule_text(recheck):
         "- 报告结尾写一行「全量覆盖声明：本次已按全部检查维度逐集通读，"
         "除本清单外无其他需修改事项」。这行据实填写；脚本只做提示，"
         "不因措辞不同判报告不合格。",
-        "- 90 分通过线、评分维度与权重、一票否决条件、每关每天两次机会、"
+        f"- 90 分通过线、评分维度与权重、一票否决条件、每关每天 {gate_cap()} 次机会、"
         "防规避与当天锁定都不变，本条只约束「一次列全」。",
     ])
 
@@ -7016,7 +7017,7 @@ def cmd_audit(args):
         else:
             die(_bad)
 
-    # 关卡状态机：选题→一卡→二卡→三卡 串行，每关 90 分放行、每天两次机会。
+    # 关卡状态机：选题→一卡→二卡→三卡 串行，每关 90 分放行、每天次数见 gate_cap()（基础 2 次 + 追加）。
     # 项目身份 = 文件名（发版方约定：使用方规范命名、不中途改名）。
     # 在调模型之前拦：不符合规则直接拒绝，不花额度也不出报告。
     gate_project = script_path.stem
@@ -7029,8 +7030,9 @@ def cmd_audit(args):
         _gst = gate_state(ledger_load(), gate_project, gate_line, gate_name,
                           datetime.now().strftime("%Y-%m-%d"))
         gate_attempt_no = _gst["attempts"] + 1
+        _cap_now = gate_cap()
         say(f"[关卡] {gate_project} · {gate_line}线 · {GATE_NAMES[gate_name]} · "
-            f"第 {gate_attempt_no} 次（今日剩余 {2 - gate_attempt_no} 次）")
+            f"第 {gate_attempt_no} 次（今日剩余 {max(_cap_now - gate_attempt_no, 0)} 次）")
     else:
         gate_attempt_no = 0
 
@@ -7070,7 +7072,9 @@ def cmd_audit(args):
     ]
     if gate_in_flow:
         user_parts.append(
-            f"- 今日机会：第 {gate_attempt_no} 次（本关每天最多 2 次）")
+            f"- 今日机会：第 {gate_attempt_no} 次（本关每天最多 {gate_cap()} 次，"
+            "该值由脚本账本权威给出，已含发布方追加额度；据实比对，"
+            "不得以「超出每天 2 次」为由拒绝出分）")
         user_parts.append(f"- 前置关卡：{_prev_gate}")
     if recheck:
         _sc = f"，上次 {prev['score']:g} 分" if prev["score"] is not None else "，上次未出分"

@@ -205,8 +205,8 @@ ok("防规避" in gt and "当天锁定" in gt, "TC-COV-40 防规避与当天锁�
 ok("不得给出全部维度满分" in rc and "未闭环" in rc,
    "TC-COV-41 11-10 复查满分收紧条款仍在")
 full = text("domestic-full.md")
-ok("全本不少于40000字" in full and "42000" not in full,
-   "TC-COV-42 v2.2.0 的 40000 字口径仍在")
+ok(("全本40000—45000字" in full or "不低于四万字" in full) and "42000" not in full,
+   "TC-COV-42 国内完本 40000 字口径仍在（42000 未回魂）")
 try:
     skill = (SRC / "SKILL.md").read_text(encoding="utf-8")
 except Exception:  # noqa: BLE001

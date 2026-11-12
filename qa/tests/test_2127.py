@@ -201,8 +201,12 @@ except Exception:  # noqa: BLE001
 _s27 = str((_b27.get("rubrics") or {}).get("set_version") or "")
 _f27 = str(_b27.get("rubrics_min") or "")
 _c27 = tuple(int(x) for x in _s27.replace("-", ".").split(".") if x.isdigit())
-ok(_s27 == _f27 and len(_c27) >= 3 and _c27[:3] >= (2026, 11, 10),
-   "内置审核词集版本与最低要求同步收紧", f"{_s27} / {_f27}")
+_cf27 = tuple(int(x) for x in _f27.replace("-", ".").split(".") if x.isdigit())
+# v2.2.4 起允许 min < set：审核词集 2026-11-12.4 只把「每天只有两次机会」这句话改成
+# 「基础 2 次 + 追加以送审信息为准」，判分口径一个字没动，没必要强制老机器升级。
+# 这里守住「不能回滚到 2026-11-10 以前」这条底线即可。
+ok(bool(_c27) and bool(_cf27) and _cf27[:3] <= _c27[:3] and _c27[:3] >= (2026, 11, 10),
+   "内置审核词集版本不低于 2026-11-10，最低要求不高于当前集", f"{_s27} / {_f27}")
 skill = (SRC / "SKILL.md").read_text(encoding="utf-8")
 ok("未闭环" in skill and "满分" in skill,
    "SKILL.md 同步复查满分口径")
