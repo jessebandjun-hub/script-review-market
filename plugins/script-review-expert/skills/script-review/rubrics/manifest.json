@@ -1,7 +1,7 @@
 {
   "format": "script-review-rubrics/1",
-  "version": "2026-11-12",
-  "issued_at": "2026-11-12T10:44:14+08:00",
+  "version": "2026-11-12.2",
+  "issued_at": "2026-11-12T11:48:22+08:00",
   "issuer": "sandy",
   "files": {
     "_recheck.md": {
@@ -10,9 +10,9 @@
       "bytes": 14297
     },
     "_gates.md": {
-      "sha256": "d5127a537117b649cbfb9ccb64a00445d3c6c080f32cb8d6f9bfb11c03d2a59b",
+      "sha256": "b3d10095fb5a6a97674e004a37905e1bb27f31e2dd2661594c7b78f363b83f3e",
       "label": "关卡执行规则",
-      "bytes": 9151
+      "bytes": 9911
     },
     "overseas-topic.md": {
       "sha256": "90a5aa26eaabb5f9450eda14f2de87bf94fc9a0595b9aa4affc54f70299e9765",
@@ -30,9 +30,9 @@
       "bytes": 60406
     },
     "overseas-full.md": {
-      "sha256": "f11e55bf4d6f0e6f3fd44c3262b19bd28c655cc3f66654d6af931233921ff7f6",
+      "sha256": "869c9c72846dcc3b738086e60a4ab5f3807a35ae4e25a84843eb025f35222776",
       "label": "海外完本审核词",
-      "bytes": 85210
+      "bytes": 86815
     },
     "domestic-topic.md": {
       "sha256": "752b7d46cbf309bc4e94667cb6478a2e0a352afbb8261f47d91b1577e43a5148",
@@ -50,10 +50,10 @@
       "bytes": 60995
     },
     "domestic-full.md": {
-      "sha256": "872b8279d6bc3542f22771dfa0c3af1eea8c679d7084b18afe35906d55c7df15",
+      "sha256": "073b0b671f3e1077690c8b20d4ac57f7cbb67cf7a0692177a3f6f1dd5293280a",
       "label": "国内完本审核词",
-      "bytes": 88419
+      "bytes": 90024
     }
   },
-  "notes": "A+B：首次审核一次列全 + 复查新问题分级。八份审核词报告模板由「简要列出主要/关键问题」改为逐维度列全全部不达标事项；_gates.md 增第九节；_recheck.md 四、5 / 四、12 / 五、5 / 六第四块建立新问题分级；_gates.md 二同步放行判据。评分维度、权重、90 分通过线、额度、每关两次机会不变"
+  "notes": "v2.2.2：材料性待补核验不再拦放行。overseas-full.md 与 domestic-full.md 各追加三处限定条款（核心材料不足第 6 条、硬性条件 ⑭ 适用范围、⑨ 节基准稿已提供时的处理），_gates.md 二追加一条；原有条款一字未删。仅这三份审核词变更，其余七份 sha 与 2026-11-12 完全一致"
 }

@@ -126,18 +126,29 @@ ok("归为「仅提示」的新问题" in gt, "TC-COV-20 _gates.md 二同步放�
 
 print("== 3. TC-COV-21..28 版本登记与签名 ==")
 
-ok(str(man.get("version")) == "2026-11-12",
-   "TC-COV-21 审核词集签为 2026-11-12", man.get("version"))
-ok(str(b.get("version")) == "2.2.1",
-   "TC-COV-22 策略包版本升到 2.2.1", b.get("version"))
-ok(str(b.get("rubrics_min")) == "2026-11-12",
-   "TC-COV-23 rubrics_min 同步提到 2026-11-12", b.get("rubrics_min"))
-ok(str((b.get("rubrics") or {}).get("set_version")) == "2026-11-12",
-   "TC-COV-24 bundle 内置审核词集版本同步")
+
+def vtuple(v):
+    """v2.2.2 起统一单调比较：升版不必再逐版改这些基线断言。"""
+    nums = re.findall(r"\d+", str(v or ""))
+    return tuple(int(x) for x in nums[:4]) if nums else (0,)
+
+
+ok(vtuple(man.get("version")) >= vtuple("2026-11-12"),
+   "TC-COV-21 审核词集不低于 2026-11-12", man.get("version"))
+ok(vtuple(b.get("version")) >= vtuple("2.2.1"),
+   "TC-COV-22 策略包版本不低于 2.2.1", b.get("version"))
+ok(vtuple(b.get("rubrics_min")) >= vtuple("2026-11-12"),
+   "TC-COV-23 rubrics_min 不低于 2026-11-12", b.get("rubrics_min"))
+ok(vtuple((b.get("rubrics") or {}).get("set_version")) >= vtuple("2026-11-12"),
+   "TC-COV-24 bundle 内置审核词集版本不低于 2026-11-12")
 py = policy_yaml()
 if py:
-    ok("version: 2.2.1" in py, "TC-COV-25 policy.yaml 版本 2.2.1")
-    ok("min: 2026-11-12" in py, "TC-COV-26 policy.yaml rubrics.min 同步")
+    _mv = re.search(r"^version:\s*([0-9.]+)", py, re.M)
+    ok(_mv is not None and vtuple(_mv.group(1)) >= vtuple("2.2.1"),
+       "TC-COV-25 policy.yaml 版本不低于 2.2.1", py[:80])
+    _mm = re.search(r"^\s*min:\s*([0-9.\-]+)", py, re.M)
+    ok(_mm is not None and vtuple(_mm.group(1)) >= vtuple("2026-11-12"),
+       "TC-COV-26 policy.yaml rubrics.min 不低于 2026-11-12")
 else:
     ok(True, "TC-COV-25 分发包不含 policy.yaml（以 bundle 为准）")
     ok(True, "TC-COV-26 分发包不含 policy.yaml（以 bundle 为准）")

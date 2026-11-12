@@ -187,8 +187,8 @@ try:
 except Exception:  # noqa: BLE001
     man = {}
 _m27 = tuple(int(x) for x in str(man.get("version") or "").replace("-", ".").split(".") if x.isdigit())
-ok(len(_m27) == 3 and _m27 >= (2026, 11, 10),
-   "审核词集不低于 2026-11-10", man.get("version"))
+ok(len(_m27) >= 3 and _m27[:3] >= (2026, 11, 10),
+   "审核词集不低于 2026-11-10（允许 .2 等同日多版后缀）", man.get("version"))
 _p27 = next((l.split(":", 1)[1].strip() for l in pol.splitlines()
              if l.startswith("version:")), "")
 _n27 = tuple(int(x) for x in _p27.split(".") if x.isdigit())
@@ -200,8 +200,8 @@ except Exception:  # noqa: BLE001
     _b27 = {}
 _s27 = str((_b27.get("rubrics") or {}).get("set_version") or "")
 _f27 = str(_b27.get("rubrics_min") or "")
-ok(_s27 == _f27 and tuple(int(x) for x in _s27.replace("-", ".").split(".")
-                          if x.isdigit()) >= (2026, 11, 10),
+_c27 = tuple(int(x) for x in _s27.replace("-", ".").split(".") if x.isdigit())
+ok(_s27 == _f27 and len(_c27) >= 3 and _c27[:3] >= (2026, 11, 10),
    "内置审核词集版本与最低要求同步收紧", f"{_s27} / {_f27}")
 skill = (SRC / "SKILL.md").read_text(encoding="utf-8")
 ok("未闭环" in skill and "满分" in skill,
