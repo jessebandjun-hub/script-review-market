@@ -138,8 +138,8 @@ ok("system_prompt += material_rule_text(" in rv,
 
 print("== 2. TC-MAT-17..23 版本登记与签名 ==")
 
-ok(str(b.get("version")) == "2.2.2",
-   "TC-MAT-17 策略包版本升到 2.2.2", b.get("version"))
+ok(vtuple(b.get("version")) >= vtuple("2.2.2"),
+   "TC-MAT-17 策略包版本不低于 2.2.2（升版不必改基线）", b.get("version"))
 ok(str(man.get("version")) == "2026-11-12.3",
    "TC-MAT-18 审核词集签为 2026-11-12.3（2026-11-12.3 篇幅口径统一后）",
    man.get("version"))
@@ -150,7 +150,9 @@ ok(str((b.get("rubrics") or {}).get("set_version")) == str(man.get("version")),
 ok(vtuple(man.get("version")) > vtuple("2026-11-12"),
    ".3 后缀严格大于 2026-11-12（防旧包被当最新）")
 if py:
-    ok("version: 2.2.2" in py, "TC-MAT-22 policy.yaml 版本 2.2.2")
+    _vm = re.search(r"^\s*version:\s*(\d+\.\d+\.\d+)\s*$", py, re.M)
+    ok(bool(_vm) and vtuple(_vm.group(1)) >= vtuple("2.2.2"),
+       "TC-MAT-22 policy.yaml 代码版本不低于 2.2.2", _vm.group(1) if _vm else "")
     ok("min: 2026-11-12.3" in py, "TC-MAT-23 policy.yaml rubrics.min 同步")
 else:
     ok(True, "TC-MAT-22 分发包不含 policy.yaml（以 bundle 为准）")
