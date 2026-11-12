@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.2.0",
-  "issued_at": "2026-11-11T10:08:36+08:00",
+  "version": "2.2.1",
+  "issued_at": "2026-11-12T10:44:15+08:00",
   "issuer": "sandy",
-  "notes": "国内完本审核词篇幅口径更新，随代码大版本 v2.2.0 一起发布。2026-11-11 资料库《国内完本审核词》把本项目篇幅约定从「全本不少于42000字」改为「全本不少于40000字」，其余九份审核词（含 11-10 刚收紧的复查与关卡附录）一个字节未动；只按 --flow full_cn 单流程拉取，没有用 --all。审核词集签为 2026-11-11，rubrics.version 与 min 同步提到 2026-11-11 防回滚旧口径；代码包内置新审核词哈希快照并整体升到 v2.2.0，两个 Release 都发。审核维度、权重、90 分通过线、额度规则、复查评分口径全部不变，仅全本篇幅门槛下调 2000 字。",
+  "notes": "修「改一次冒一批新问题、当天两次机会不够」（A+B，额度不动）。11-11 微信反馈 + 11-12《她拿我的糗事涨粉百万，还要我谢谢她》国内选题复查实证：上次 87 分 → 本次 90 分已达线，却因「本轮修改引入的一处待闭环问题」判「修改后复审」，第 2 次机会用完、当天锁死。三处成因叠加：一、8 份审核词报告模板只要求「简要列出主要/关键问题」，是抽样口径，全库无「一次列全」；二、_recheck.md 四、5 / 五、5 / 六第四块允许新问题计入评分，写一句「本次改动引入」即可绕过「不得新挑毛病」软约束；三、_gates.md 二/三/五 + GATE_TRIES=2，必须修改项未闭环即「修改后复审」且第 2 次后当天锁死，送审信息只报次数、未声明「第 1 次是唯一一次全量审核」。本版按 A+B 修：A 首次全量覆盖（_gates.md 增第九节、8 份模板改为逐维度列全且不得留待下轮、system prompt 按首次/复查注入硬事实、报告头加客观「本轮性质」、首次报告写「全量覆盖声明」）；B 复查新问题分级（只有能定位到本次改动原文引入的实质硬伤或一票否决级才影响放行，漏报/次要/判不准只提示，不扣分、不列【必须修改】、不写「修改后复审」）。机器侧 coverage_verify 只做宽松提示，不进 format_verify / struct_bad，守 v2.1.21「别把没认出来变成不合格」。审核词集签为 2026-11-12，rubrics.version/min 与 bundle rubrics_min 同步提到 2026-11-12 防回滚，代码包与审核词包两个 Release 都发。审核维度、权重、90 分通过线、每关每天 2 次机会、额度规则、防规避、当天锁定全部不变；变的是「一次列全」与复查新问题分级口径，分数与历史报告不完全可比。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "f297d340a1c33523",
-      "token_hash": "f50c12e524f01c80cb4825b5494bcf22bb4a585c3c9f27780542278b05320aef"
+      "salt": "952769c5ce632305",
+      "token_hash": "94390759732204b8dcba2e558fe6ee9ab07161902438ef2fc7ef4c3fee52f520"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "fdcc7bf681df360411086eb60dbab7d5a4197f76821ee82ad402c791d5aa2df9",
+    "scripts/review.py": "0795bf5005f88286782e67cd6b5b8d67a4bb2fcb22055fca59c87731501b0f7e",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "2d9aa6b11fc993fa71b24c7e699660c1d9463403f255e5f102d8d7aca5554697",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,22 +41,22 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "21a17c7a11aec14072e1f4baf4641d751146b010e9bf9f54942f65087714d28d",
     "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
-    "SKILL.md": "f1189bf871a7083a5322cc348bd21a641854bc975adc6bfbd4d41ab7d52ca66b"
+    "SKILL.md": "4b1b5df517281a126e330def8f526eda040be73ed5b02fd0842be7d1645778d0"
   },
   "rubrics": {
-    "set_version": "2026-11-11",
+    "set_version": "2026-11-12",
     "sha": {
-      "_recheck.md": "79a0e0d5f66a0058f30c53bc0bdd1cca9651fdd579c5da5b658098eca0759de0",
-      "_gates.md": "aa738fa66f4240f4039b3ca6a03bdc0424908aa0d62176445381b566c5ed1ed5",
-      "overseas-topic.md": "7dc4889452fdc14aa3548744a652e45b8a1078808012596296c66bc52cb6bde4",
-      "overseas-card1.md": "30efa09b4d40dedd30d2ed007370d1407a946a356e7fa15451e42c41a603fe7e",
-      "overseas-card2.md": "563b478f21299d806caa7c3d095bb67a5ff33fc1911c08885a9df2291986c3cb",
-      "overseas-full.md": "58706934fa885c8e90115f66e14f704d326bda48b9c5b4828fcee30906028aac",
-      "domestic-topic.md": "12e8a826e0d39193f513aae63dd6e13e89cd27c23ca61cec5f05a48ca5c98ff3",
-      "domestic-card1.md": "98ee8197696716ae574f6afe5f19666279232cefb532b5f4a24e8eca29b03857",
-      "domestic-card2.md": "1f1e8fa16552dfe822ca20af18e66c8047ba1020205a0d94b47f420e7c8e5a60",
-      "domestic-full.md": "2787d8a051960b39316afb90646047d452c9ed3844f3adc37fc8e48e23583f2e"
+      "_recheck.md": "68faf8cacc6ce98a3b23d27dc219ef24e01ca502df41dcf6e5a3d1bb4b8b6083",
+      "_gates.md": "d5127a537117b649cbfb9ccb64a00445d3c6c080f32cb8d6f9bfb11c03d2a59b",
+      "overseas-topic.md": "90a5aa26eaabb5f9450eda14f2de87bf94fc9a0595b9aa4affc54f70299e9765",
+      "overseas-card1.md": "d376c94259aaca286a2b2c4aa18bc15fbb86ec0ae9e1955754ac067071850226",
+      "overseas-card2.md": "eff8bf5707de98f8ae617a4e6a99e19a44b710f085d9e2d6f9859b56b622a7b0",
+      "overseas-full.md": "f11e55bf4d6f0e6f3fd44c3262b19bd28c655cc3f66654d6af931233921ff7f6",
+      "domestic-topic.md": "752b7d46cbf309bc4e94667cb6478a2e0a352afbb8261f47d91b1577e43a5148",
+      "domestic-card1.md": "6683e6ca97961913e5b5cdb4507dad514bca0f3cf0a28f24c9bbdead2168ca65",
+      "domestic-card2.md": "b7ff138ce247e5bb980285a1b95434722d67f28dac1eb18443a243676dd52cfe",
+      "domestic-full.md": "872b8279d6bc3542f22771dfa0c3af1eea8c679d7084b18afe35906d55c7df15"
     }
   },
-  "rubrics_min": "2026-11-11"
+  "rubrics_min": "2026-11-12"
 }

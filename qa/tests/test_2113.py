@@ -13,6 +13,7 @@ import argparse
 import contextlib
 import tempfile
 import urllib.error
+from datetime import datetime, timedelta
 from pathlib import Path
 
 SRC = Path(os.environ.get("SR_TARGET") or Path(__file__).resolve().parents[2])
@@ -245,7 +246,11 @@ ok(not after.get("report_err"), "补传成功后失败标记清掉")
 R.netutil.open_url = R._netutil_open_backup
 
 print("== 11. TC-UPD-06 resend list：缺链接显示「缺」 ==")
-rec3 = {"id": "x2", "ts": "2026-11-04 11:00:00", "file": "b.txt", "mode": "live",
+# resend list --days 7 按「今天」算截止，写死 2026-11-04 会在 11-12 之后被
+# 时间过滤掉（「最近 7 天没有正式记录可重发」）。改成相对日期，用例不随日历过期。
+rec3 = {"id": "x2",
+        "ts": (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S"),
+        "file": "b.txt", "mode": "live",
         "score": 66, "synced": True, "report_url": "",
         "report_path": str(report)}
 (tmp / "records" / "x2.json").write_text(json.dumps(rec3, ensure_ascii=False), encoding="utf-8")

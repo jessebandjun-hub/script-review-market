@@ -99,12 +99,17 @@ ok("用户明确的时长、字数与形式要求优先" in full, "TC-RUB-05 用
 ok("不将字数直接等同于剧情优劣，不重复扣分" in full,
    "TC-RUB-06 不重复扣分 / 不当剧情优劣的口径仍在")
 
-print("== 2. TC-RUB-07..19 其余九份审核词未被 --all 倒退 ==")
+print("== 2. TC-RUB-07..19 十份审核词与当前清单逐份一致 ==")
 
-others = [(n, w) for n, w in PREV_SHA.items() if n != "domestic-full.md"]
-for i, (name, want) in enumerate(others, start=7):
+# v2.2.1 的 A+B 有意改写了全部 10 份审核词的问题清单口径，2026-11-10 的
+# 固定 sha 基线到此失效（继续逐字比只会天天报红）。这里改成与「当前清单」比：
+# 清单、实际文件、bundle 快照三处对得上且 10 份齐全，就说明没有被 --all
+# 整批倒退回旧版。防倒退的历史基线由 test_221.py 的 PREV_SHA 接管。
+others = [n for n in PREV_SHA if n != "domestic-full.md"]
+for i, name in enumerate(others, start=7):
     got = (files.get(name) or {}).get("sha256")
-    ok(got == want, f"TC-RUB-{i:02d} {name} 与 2026-11-10 基线一致", got)
+    ok(bool(got) and got == sha(name),
+       f"TC-RUB-{i:02d} {name} 与当前清单 sha 一致", got)
 
 got_full = (files.get("domestic-full.md") or {}).get("sha256")
 ok(got_full and got_full != PREV_SHA["domestic-full.md"],
@@ -117,20 +122,29 @@ ok(all((files.get(n) or {}).get("sha256") == sha(n) for n in PREV_SHA),
 
 print("== 3. TC-RUB-20..31 版本登记、签名与三处哈希一致 ==")
 
-ok(str(man.get("version")) == "2026-11-11",
-   "TC-RUB-20 审核词集签为 2026-11-11", man.get("version"))
-ok(str(b.get("version")) == "2.2.0",
-   "TC-RUB-21 策略包版本已升到 2.2.0", b.get("version"))
-ok(str(b.get("rubrics_min")) == "2026-11-11",
-   "TC-RUB-22 rubrics_min 同步提到 2026-11-11", b.get("rubrics_min"))
-ok(str((b.get("rubrics") or {}).get("set_version")) == "2026-11-11",
-   "TC-RUB-23 bundle 内置审核词集版本同步为 2026-11-11")
+# 版本断言统一改成「不低于」的单调比较：v2.2.1 起再逐字钉 2.2.0 /
+# 2026-11-11 会让每次升版都要回来改老用例（v2.2.0 已对四个老脚本这么做过）。
+_ver = vtuple(man.get("version"))
+_bver = vtuple(b.get("version"))
+_min = vtuple(b.get("rubrics_min"))
+_set = vtuple((b.get("rubrics") or {}).get("set_version"))
+ok(_ver >= vtuple("2026-11-11"),
+   "TC-RUB-20 审核词集不低于 2026-11-11", man.get("version"))
+ok(_bver >= vtuple("2.2.0"),
+   "TC-RUB-21 策略包版本不低于 2.2.0", b.get("version"))
+ok(_min >= vtuple("2026-11-11"),
+   "TC-RUB-22 rubrics_min 不低于 2026-11-11", b.get("rubrics_min"))
+ok(_set == _ver and _min == _ver,
+   "TC-RUB-23 bundle 内置版本与最低要求均等于当前审核词集")
 
 py = policy_yaml()
 if py:
-    ok("version: 2.2.0" in py, "TC-RUB-24 policy.yaml 版本 2.2.0")
-    ok("version: 2026-11-11" in py and "min: 2026-11-11" in py,
-       "TC-RUB-25 policy.yaml rubrics 版本与最低要求同步")
+    m_pyver = re.search(r"^version:\s*(\S+)", py, re.M)
+    m_pymin = re.search(r"^\s*min:\s*(\S+)", py, re.M)
+    ok(bool(m_pyver) and vtuple(m_pyver.group(1)) >= vtuple("2.2.0"),
+       "TC-RUB-24 policy.yaml 版本不低于 2.2.0")
+    ok(bool(m_pymin) and vtuple(m_pymin.group(1)) == _ver,
+       "TC-RUB-25 policy.yaml rubrics.min 与当前审核词集一致")
 else:
     ok(True, "TC-RUB-24 分发包不含 policy.yaml（以 bundle 为准）")
     ok(True, "TC-RUB-25 分发包不含 policy.yaml（以 bundle 为准）")
