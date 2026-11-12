@@ -5755,6 +5755,28 @@ def recheck_verify(prev_text, new_text, prev_score=None):
                 f"复查清单仍有 {_unclosed} 条部分修复／未修改，却给出各维度全满分"
                 f"（{math_ok['sum']:g}/{_full:g}）；按复查规则须按残留缺陷／原标准扣分，"
                 "请核对【主要扣分原因】并重新打分")
+        # 反过来的自相矛盾（v2.2.6）：各维度全满分、总分 100，结论却不是「直接通过」。
+        # 11-12 国内一卡实测：清单 3 条全判已修复、零新发现、8 个维度满分，唯一理由
+        # 写「逐集字符数尚未可靠统计，100 分为暂计结果」→ 关卡不放行，作者白耗一次
+        # 机会。只进 problems、不判 hard：结论该不该改由复核人定，机器不替它下结论。
+        _full2 = math_ok.get("full_sum") or 0
+        _unclosed2 = ((cnt.get("partial") or 0) + (cnt.get("unfixed") or 0)
+                      if cnt else 0)
+        # 有「部分修复／未修改」时，满分配「修改后复审」是对的（硬性条件未闭环），
+        # 由上面那条提示管；这里只管「清单全闭环、零新发现却仍拦」这一种。
+        if _full2 > 0 and math_ok["sum"] >= _full2 - 0.5 and _unclosed2 == 0:
+            _v = report_verdict(new_text)
+            if _v.get("verdict") not in ("pass", "unknown"):
+                _tot = math_ok["total"]
+                problems.append(
+                    f"各维度全满分（{math_ok['sum']:g}/{_full2:g}）"
+                    + (f"、总分 {_tot:g} 分" if _tot is not None else "")
+                    + "，【最终审核结论】却写成「"
+                    + _VERDICT_NAMES.get(_v.get("verdict"), "未写明最终结论")
+                    + "」——分数与结论自相矛盾：检查项未完成必须落到最直接对应的"
+                    "维度实扣，不得满分后另拦结论；清单已全部闭环、无影响放行的新问题时"
+                    "应写「直接通过」。篇幅字数由脚本精确统计随送审信息提供，"
+                    "不构成未完成事项")
         # 防压分校准（仅上次 85～90 分时生效）：全部修复却仍低于 90，
         # 除非报告说清了质量未达标的依据，否则就是惯性压分。
         if (prev_score is not None and 85 <= prev_score < 90
@@ -6892,6 +6914,140 @@ def material_rule_text(base_count, flow_key):
         "若待审正文确实含完整前文版本，仍按审核词原文逐字核对。")
 
 
+# 各流程的项目篇幅约定，与 rubrics/*.md 第一条同步——改口径必须同时改这里。
+# eps 为约定集数（None = 该关只约定单集区间，不限总集数）；
+# total 为全本区间（None = 该关不限全本字数）；ref=True 表示审核词里只作
+# 「常规参考」，不构成固定门槛（海外二卡的 700—800 就属这一种）。
+_FLOW_LENGTH = {
+    "card1_cn": {"eps": None, "lo": 700, "hi": 900, "total": None, "ref": False},
+    "card2_cn": {"eps": None, "lo": 700, "hi": 900, "total": None, "ref": False},
+    "full_cn": {"eps": 50, "lo": 700, "hi": 900, "total": (40000, 45000),
+                "ref": False},
+    "card2": {"eps": None, "lo": 700, "hi": 800, "total": None, "ref": True},
+    "full": {"eps": 60, "lo": 700, "hi": 800, "total": (42000, 50000),
+             "ref": False},
+}
+
+# 集标：第1集 / 第 12 集 / 第十二集。**只认这几种**；认不出就退化为只报
+# 全本总量，绝不因为「脚本没认出来」去提示判不合格（v2.1.21 的教训）。
+_EP_LABEL_RE = re.compile(r"第\s*(?:([0-9]{1,4})|([一二三四五六七八九十百零]{1,6}))\s*集")
+_CN_DIGIT = {"零": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+             "六": 6, "七": 7, "八": 8, "九": 9}
+
+
+def _cn_num(s):
+    """「十二」「二十」「一百零二」转整数；认不出返回 0。"""
+    total, cur = 0, 0
+    for ch in s or "":
+        if ch in _CN_DIGIT:
+            cur = _CN_DIGIT[ch]
+        elif ch == "十":
+            total += (cur or 1) * 10
+            cur = 0
+        elif ch == "百":
+            total += (cur or 1) * 100
+            cur = 0
+    return total + cur
+
+
+def _nonspace_len(text):
+    """篇幅统计口径：正文非空白字符（含标点），与审核词第一条一致。"""
+    return len(re.sub(r"\s+", "", text or ""))
+
+
+def _ep_spans(body):
+    """按集标切分正文，返回 [(集号, 该集正文)]；认不出给空列表。
+
+    三道过滤，全部是为了「认不出就少说，别硬说」：
+    1. 只认位于行首的集标——行中间的「承接第 3 集结尾」是引用，不是分集；
+    2. 只认集号严格递增的序列——防止引用先于真正的集标出现；
+    3. 段落中位长度不足 200 字判为目录/分集清单，整段弃用。
+    """
+    cand = []
+    for m in _EP_LABEL_RE.finditer(body):
+        line_start = body.rfind("\n", 0, m.start()) + 1
+        if body[line_start:m.start()].strip():
+            continue
+        num = int(m.group(1)) if m.group(1) else _cn_num(m.group(2))
+        if num > 0:
+            cand.append((num, m.start(), m.end()))
+    picked, last = [], 0
+    for num, start, end in cand:
+        if num > last:
+            picked.append((num, start, end))
+            last = num
+    if len(picked) < 2:
+        return []
+    spans = []
+    for i, (num, _start, end) in enumerate(picked):
+        stop = picked[i + 1][1] if i + 1 < len(picked) else len(body)
+        spans.append((num, body[end:stop]))
+    lens = sorted(_nonspace_len(t) for _n, t in spans)
+    if lens[len(lens) // 2] < 200:
+        return []
+    return spans
+
+
+def length_facts_text(body, flow_key):
+    """v2.2.6：把脚本精确统计的篇幅数字写进 prompt，模型不用再自己数。
+
+    11-12 实证：国内一卡 100 分、三条【必须修改】全判已修复、无新问题，结论
+    仍写「修改后复审」，唯一理由是「逐集字符数尚未可靠统计，100 分为暂计结果」。
+    语言模型没有字符计数器，也做不了 50 次精确累加——这活本来就不该它干；
+    正文就在脚本内存里，数字由脚本给，模型只判断偏差要不要处理。
+
+    纯追加：不认得的流程、空正文一律返回空串，选题与国外一卡 prompt 一个字不变。
+    """
+    spec = _FLOW_LENGTH.get(flow_key)
+    body = str(body or "")
+    if not spec or not body.strip():
+        return ""
+    total = _nonspace_len(body)
+    spans = _ep_spans(body)
+    eps_n = len(spans)
+
+    # 集数漂移时按实际集数折算上下限（v2.2.5 定的口径），否则照约定集数。
+    lo_eps, hi_eps = spec["lo"], spec["hi"]
+    t_lo, t_hi = spec["total"] if spec["total"] else (None, None)
+    drift = bool(spec["eps"] and eps_n and eps_n != spec["eps"])
+    if drift:
+        t_lo, t_hi = eps_n * lo_eps, eps_n * hi_eps
+
+    L = ["", "", "---", "", "【篇幅｜脚本已核验的事实】", ""]
+    L.append("下列数字由脚本对送审正文逐字统计，口径为「正文非空白字符（含标点，"
+             "不含标题与编剧备注）」。**不需要你再统计一遍**，也不要写"
+             "「字数尚未可靠统计」「暂计」「约」这类表述——你要判断的是下面的"
+             "偏差要不要处理，不是数字本身。")
+    L.append("")
+    L.append(f"- 全本正文：{total:,} 字")
+    L.append(f"- 本项目约定：每集 {lo_eps}—{hi_eps} 字"
+             + (f"，全本 {t_lo:,}—{t_hi:,} 字" if t_lo else "")
+             + ("（仅作常规参考，不作固定门槛）" if spec["ref"] else ""))
+    if eps_n >= 2:
+        widths = [_nonspace_len(t) for _n, t in spans]
+        avg = sum(widths) // len(widths)
+        L.append(f"- 识别到集标：{eps_n} 集（第 {spans[0][0]}—{spans[-1][0]} 集）"
+                 + (f"；本项目约定 {spec['eps']} 集" if spec["eps"] else ""))
+        L.append(f"- 逐集字数：{min(widths):,}—{max(widths):,} 字，均值 {avg:,} 字")
+        if drift:
+            L.append(f"- 集数与约定不符：全本上下限按实际集数折算为 "
+                     f"{t_lo:,}—{t_hi:,} 字；集数偏差本身不单独判不合格，如实说明即可")
+    else:
+        L.append("- 未识别到可用集标：本次只报全本总量，不报逐集。"
+                 "不得以「逐集字数未核对」为由判不合格或写「修改后复审」")
+    if t_lo:
+        if total < t_lo:
+            L.append(f"- 全本判定：低于下限 {t_lo - total:,} 字")
+        elif total > t_hi:
+            L.append(f"- 全本判定：超出上限 {total - t_hi:,} 字")
+        else:
+            L.append("- 全本判定：在约定区间内")
+    L.append("")
+    L.append("篇幅在区间内的正常浮动不判不合格；偏差只在最直接对应的交付/格式维度"
+             "处理，不对同一后果重复扣分。集数偏差本身不单独判不合格。")
+    return "\n".join(L)
+
+
 def coverage_verify(report, recheck=False):
     """全量覆盖声明的**宽松提示**，返回提示文本列表；永不判报告不合格。
 
@@ -7164,6 +7320,8 @@ def cmd_audit(args):
     system_prompt += coverage_rule_text(bool(recheck))
     # v2.2.2：完本关补一句「基稿不是完本稿前文」的客观事实，纯追加。
     system_prompt += material_rule_text(len(bases), key)
+    # v2.2.6：篇幅数字由脚本精确统计后注入，模型不再自己数（纯追加）。
+    system_prompt += length_facts_text(body, key)
 
     est_in = int((len(system_prompt) + len(user)) / 1.6)
     _default_model = (flows_mod.model_for(flow, cfg.get("_provider"),
