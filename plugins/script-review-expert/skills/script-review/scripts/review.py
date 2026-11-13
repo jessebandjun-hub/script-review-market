@@ -681,8 +681,62 @@ NUM_KEYS = {"scenes", "episodes", "chars", "score", "issues", "blockers", "token
             "prompt_tokens", "cached_tokens", "completion_tokens", "elapsed"}
 
 
-def _row_of(rec, fmap):
-    """把一条本地记录转成资料库 batch-add 的一行：{字段名: PropertyValue}。"""
+def _as_date_value(val):
+    """本地时间串 → 资料库 date 字段要的 ISO-8601（带本地偏移）。
+
+    为什么必须转：表里「审核时间」是 date 字段，写成 {"text": ...} 服务端**不报错、
+    直接丢**，整列空着谁都不知道。2026-11-13 实测同一批两条 add 都回 success，
+    text 那条读回来是 None，date 那条正常落库。值的形态必须跟字段类型对上。
+    """
+    s = str(val or "").strip()
+    if not s:
+        raise ValueError("empty")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, fmt).astimezone().isoformat(timespec="seconds")
+        except ValueError:
+            continue
+    if re.match(r"^\d{4}-\d{2}-\d{2}T", s):   # 已经是 ISO 串，交给服务端
+        return s
+    raise ValueError(s)
+
+
+# 目标表的真实字段类型，按 database id 缓存一次（一张表一天里不会改结构）
+_FIELD_TYPES = {}
+
+
+def _field_types(cfg, db_id):
+    """读目标表的真实字段类型 {字段名: type}；读不到给 {}（沿用 settings 里的声明）。
+
+    为什么要读：settings.json 是策略包下发的，表却可能在资料库里被人改过（建表时
+    类型也会偶尔退化）。两边一旦不一致，写进去的值就被服务端静默丢掉——「审核时间」
+    整列空白就是这么来的。「查不到 ≠ 没有」，读失败照旧按声明写，不能因此少写一列。
+    """
+    if not db_id:
+        return {}
+    hit = _FIELD_TYPES.get(db_id)
+    if hit is not None:
+        return hit
+    try:
+        d = space_call("space.database.get-database", {"databaseId": db_id},
+                       timeout=30, cfg=cfg)
+    except SpaceError:
+        # 读不到也记下，免得批量补报时每条都去等一次 30 秒超时；
+        # 只是本次进程内不重试，下次启动照旧重新读。
+        _FIELD_TYPES[db_id] = {}
+        return {}
+    out = {str(p.get("name") or ""): str(p.get("type") or "text")
+           for p in (d.get("properties") or []) if p.get("name")}
+    if out:
+        _FIELD_TYPES[db_id] = out
+    return out
+
+
+def _row_of(rec, fmap, types=None):
+    """把一条本地记录转成资料库 batch-add 的一行：{字段名: PropertyValue}。
+
+    types 是目标表的真实字段类型：有它就以表为准，settings.json 只当兜底。
+    """
     row = {}
     for key, spec in fmap.items():
         if isinstance(spec, str):
@@ -692,6 +746,8 @@ def _row_of(rec, fmap):
             typ = spec.get("type") or ("number" if key in NUM_KEYS else "text")
         if not name:
             continue
+        if types and types.get(name):
+            typ = types[name]
         val = rec.get(key)
         if val is None or val == "":
             continue
@@ -706,6 +762,8 @@ def _row_of(rec, fmap):
                 row[name] = {"select": str(val)}
             elif typ == "url":
                 row[name] = {"url": {"text": str(rec.get("file") or "报告")[:30], "link": str(val)}}
+            elif typ == "date":
+                row[name] = {"date": _as_date_value(val)}
             else:
                 row[name] = {"text": str(val)}
         except (TypeError, ValueError):
@@ -1452,7 +1510,7 @@ def push_record(cfg, rec, fmap, st, want_report=True, skip_row=False):
         # 这条已经写进表里了，本次只为补报告链接，别再写一行
         return True, rec.get("report_url") or ""
 
-    row = _row_of(rec, fmap)
+    row = _row_of(rec, fmap, types=_field_types(cfg, db_id))
     row = _blank_row(row, fmap)
     flow_field = (fmap.get("flow") or {}).get("name")
     if flow_field and flow:
@@ -2090,9 +2148,10 @@ def cmd_records(args):
         st = record_settings(cfg)
         fmap = st.get("fields") or {}
         need = [r for r in recs if not r.get("synced") and r.get("mode") == "live"]
+        types = _field_types(cfg, st.get("database_id", ""))
         out = []
         for r in need:
-            row = _row_of(r, fmap)
+            row = _row_of(r, fmap, types=types)
             if row:
                 out.append(row)
         # --wrap 时直接给出整个请求体，agent 侧可以原样传给 batch-add-records
@@ -4935,8 +4994,7 @@ def push_issue(cfg, rec):
         if key == "ts":
             # date 字段把不带时区的字符串当 UTC，显示会快 8 小时；必须带本地偏移
             try:
-                row[name] = {"date": datetime.strptime(
-                    str(val), "%Y-%m-%d %H:%M:%S").astimezone().isoformat(timespec="seconds")}
+                row[name] = {"date": _as_date_value(val)}
             except ValueError:
                 row[name] = {"date": str(val)}
         elif key == "kind":
