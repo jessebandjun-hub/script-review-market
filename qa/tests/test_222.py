@@ -93,8 +93,10 @@ skill = rd("SKILL.md")
 # 2026-11-12.3 篇幅口径统一又改 _recheck.md / overseas-card2.md /
 # domestic-card1.md / domestic-card2.md。
 # 2026-11-12.5（v2.2.4）口径分回两套：overseas-card2.md 的 900 回落到 800，
-# 与 v2.2.1 基线**逐字节相同**，因此它从「已改」移回「未改」。
-# 其余 4 份必须仍与 v2.2.1 逐字节一致。
+# 一度与 v2.2.1 基线逐字节相同，当时从「已改」移回「未改」。
+# 2026-11-12.6（v2.2.5）给海外二卡补上本项目自身的 700—800 参考区间，
+# 它重新进入「已改」；同时 overseas-full.md / domestic-full.md 增加集数折算条款。
+# 其余 3 份必须仍与 v2.2.1 逐字节一致。
 PREV_SHA = {
     "_recheck.md": "68faf8cacc6ce98a3b23d27dc219ef24e01ca502df41dcf6e5a3d1bb4b8b6083",
     "_gates.md": "d5127a537117b649cbfb9ccb64a00445d3c6c080f32cb8d6f9bfb11c03d2a59b",
@@ -108,7 +110,8 @@ PREV_SHA = {
     "domestic-full.md": "872b8279d6bc3542f22771dfa0c3af1eea8c679d7084b18afe35906d55c7df15",
 }
 CHANGED = {"_gates.md", "overseas-full.md", "domestic-full.md",
-           "_recheck.md", "domestic-card1.md", "domestic-card2.md"}
+           "_recheck.md", "domestic-card1.md", "domestic-card2.md",
+           "overseas-card2.md"}
 
 print("== 1. TC-MAT-01..16 新增限定条款（只新增，不删改原文） ==")
 
@@ -172,12 +175,12 @@ for i, (name, want) in enumerate(unchanged, start=24):
     ok(got == want, f"TC-MAT-{i:02d} {name} 与 v2.2.1 基线逐字节一致", got[:16])
 ok(all(bool((files.get(n) or {}).get("sha256"))
        and (files.get(n) or {}).get("sha256") != PREV_SHA[n] for n in CHANGED),
-   "TC-MAT-28 累计 6 份确为有意改写（v2.2.2 / .3 / .5）")
-ok(len(CHANGED) == 6 and "overseas-card2.md" not in CHANGED
-   and sha256("rubrics/overseas-card2.md") == PREV_SHA["overseas-card2.md"],
-   "TC-MAT-29 海外二卡 900 回落为 800，与 v2.2.1 基线逐字节一致（回滚干净）")
-ok(len(unchanged) == 4,
-   "TC-MAT-30 未改动的 4 份清单与断言数量一致", len(unchanged))
+   "TC-MAT-28 累计 7 份确为有意改写（v2.2.2 / .3 / .5 / .6）")
+ok(len(CHANGED) == 7 and "overseas-card2.md" in CHANGED
+   and sha256("rubrics/overseas-card2.md") != PREV_SHA["overseas-card2.md"],
+   "TC-MAT-29 海外二卡 v2.2.5 补回本项目 700—800 参考区间（有意改写）")
+ok(len(unchanged) == 3,
+   "TC-MAT-30 未改动的 3 份清单与断言数量一致", len(unchanged))
 
 print("== 4. TC-MAT-34..44 守护：原有条款逐字保留 ==")
 
