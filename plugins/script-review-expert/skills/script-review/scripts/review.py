@@ -4144,6 +4144,142 @@ def _open(req, timeout):
     return netutil.open_url(req, timeout=timeout)
 
 
+_GW_CAPS_CACHE = {}     # url -> (caps 集合, 取到时间)
+
+
+def gateway_caps(cfg, force=False):
+    """问网关支持哪些能力（/healthz 的 caps）。
+
+    为什么要问而不是看版本号：网关是常驻进程，装完新版本不重启还是旧代码。
+    客户端按能力决定走心跳模式还是老的阻塞模式，猜版本号会猜错。
+    取不到就当老网关（None），一切按老路走——探测失败不该把审核弄挂。
+    """
+    url = str((cfg.get("gateway") or {}).get("url") or "").rstrip("/")
+    if not url:
+        return None
+    now = time.time()
+    hit = _GW_CAPS_CACHE.get(url)
+    if hit and not force and now - hit[1] < 300:
+        return hit[0]
+    caps = None
+    try:
+        with _open(urllib.request.Request(url + "/healthz", method="GET"), timeout=3) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        caps = set(body.get("caps") or [])
+    except Exception:  # noqa: BLE001
+        caps = None
+    _GW_CAPS_CACHE[url] = (caps, now)
+    return caps
+
+
+def gateway_alive(cfg, timeout=2.0):
+    """重试前先花 2 秒确认网关还在。
+
+    以前是「上一次超时了，再原样等一次 15 分钟」。网关进程要是已经没了
+    （崩了、被卸载、端口被占），再等多久都不会有结果，只能白耗时间。
+    """
+    url = str((cfg.get("gateway") or {}).get("url") or "").rstrip("/")
+    if not url:
+        return False
+    try:
+        with _open(urllib.request.Request(url + "/healthz", method="GET"), timeout=timeout) as resp:
+            return 200 <= int(getattr(resp, "status", 200)) < 300
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def save_partial(cfg, payload, text, reason=""):
+    """把上游写到一半的正文落盘，返回路径。
+
+    吐了八千字才断的时候，这八千字比一片空白有用得多：至少知道它走到哪、
+    哪几段已经写完。文件名带 _partial-，既不会被账本当成正式成绩，
+    也不会被复查当基线捡走。
+    """
+    text = (text or "").strip()
+    if not text:
+        return None
+    try:
+        reports = cfg["_workspace"] / "reports"
+        reports.mkdir(parents=True, exist_ok=True)
+        stem = str(payload.get("flow") or "review")
+        rid = str(payload.get("request_id") or "")[:8]
+        out = reports / (f"_partial-{stem}-{datetime.now():%Y%m%d-%H%M%S}"
+                         f"{'-' + rid if rid else ''}.md")
+        head = (f"<!-- 上游生成中断{('：' + reason) if reason else ''}，"
+                f"以下是已收到的部分，共 {len(text)} 字，不是完整报告 -->\n\n")
+        out.write_text(head + text, encoding="utf-8")
+        return out
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _consume_sse(cfg, resp, payload, started):
+    """读网关发来的事件流：心跳打进度，最后一帧才是结果。
+
+    返回结构与普通 JSON 那条路完全一致，调用方不用关心走的是哪条。
+    心跳不只是给人看的——它同时证明「连接还是活的」，这也是这次改造
+    能把超时判据从「总时长」换成「多久没数据」的原因。
+    """
+    beats = 0
+    chars = 0
+    note = ""
+    last_beat = 0.0
+    result = None
+    err = None
+    for raw in resp:
+        line = raw.decode("utf-8", "ignore").rstrip("\r\n")
+        if not line:
+            continue
+        if line.startswith(":"):
+            beats += 1
+            try:
+                info = json.loads(line[1:].strip())
+            except json.JSONDecodeError:
+                continue
+            if info.get("chars"):
+                chars = int(info["chars"])
+            note = str(info.get("note") or note or "")
+            now = time.time()
+            # 第一条必打（证明网关受理了），之后每 30 秒一条，免得刷屏
+            if beats == 1 or now - last_beat >= 30:
+                last_beat = now
+                bits = [f"已等 {(now - started) / 60:.1f} 分"]
+                if chars:
+                    bits.append(f"已生成 {chars} 字")
+                if note:
+                    bits.append(note)
+                say("[网关] " + " · ".join(bits))
+        elif line.startswith("event:"):
+            if line.split(":", 1)[1].strip() == "error":
+                err = ""
+        elif line.startswith("data:"):
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                obj = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict) and "error" in obj:
+                err = obj
+            else:
+                result = obj
+    if err is not None:
+        obj = err if isinstance(err, dict) else {}
+        msg = obj.get("error") or "网关返回错误"
+        phase = str(obj.get("phase") or "")
+        partial = str(obj.get("partial") or "")
+        saved = save_partial(cfg, payload, partial, reason=phase or "error")
+        if saved:
+            say(f"[网关] 已生成的部分已留存：{saved}")
+        label = {"connect": "连不上上游", "first_token": "上游迟迟不吐字",
+                 "streaming": "生成中途断了", "total": "总时长超限"}.get(phase, "")
+        raise RuntimeError(f"{label + '：' if label else ''}{msg}")
+    if result is None:
+        raise RuntimeError("网关没有返回结果（事件流提前结束，可能是网关进程退出了）")
+    return result
+
+
 def call_gateway(cfg, payload):
     gw = cfg["gateway"]
     url = str(gw.get("url", "")).rstrip("/")
@@ -4151,18 +4287,36 @@ def call_gateway(cfg, payload):
         die("config.gateway.url 未配置")
     endpoint = url + "/v1/review"
     token = os.environ.get("SCRIPT_REVIEW_TOKEN") or gw.get("token") or ""
-    timeout = float(gw.get("timeout", 120))
+    # 网关能发心跳就用「多久没数据」判超时（180 秒），否则只能按总时长判（900 秒）。
+    # 这两个数量级的差别，就是「慢 3 倍也被误杀」和「慢 10 倍照样跑完」的差别。
+    caps = gateway_caps(cfg)
+    use_sse = "sse" in (caps or ())
+    timeout = float(gw.get("stall_timeout" if use_sse else "timeout",
+                           180 if use_sse else 900))
     retries = int(gw.get("retries", 3))
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    if use_sse:
+        headers["Accept"] = "text/event-stream"
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
     last = None
     for attempt in range(retries):
+        if attempt and not gateway_alive(cfg):
+            # 上一次已经超时/断连，先确认网关还活着再决定要不要再等一轮
+            die(f"网关已不可达（{url}），不再重试。\n"
+                "  执行 python3 review.py gateway restart 后再跑；"
+                "若反复起不来，看 "
+                f"{SKILL_DIR / 'gateway' / 'gateway.log'}")
+        started = time.time()
         req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
         try:
             with _open(req, timeout) as resp:
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if "event-stream" in ctype:
+                    return _consume_sse(cfg, resp, payload, started)
+                # 网关没走事件流（老进程，或者它判断这次没必）：照旧整体读
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             last = e
@@ -4177,10 +4331,18 @@ def call_gateway(cfg, payload):
             # 是一类问题：都不是使用者配错了，重试就可能好。以前只捕 URLError
             # 和 TimeoutError，这几类直接冒出去打一整屏 traceback。
             last = e
+            waited = time.time() - started
             if attempt < retries - 1:
-                say(f"[网关] 连接中断（{type(e).__name__}），第 {attempt + 2} 次重试…")
+                tip = "一直是这个状态" if isinstance(e, TimeoutError) else type(e).__name__
+                say(f"[网关] 第 {attempt + 1} 次失败（已等 {waited:.0f} 秒，{tip}），"
+                    f"第 {attempt + 2} 次重试…")
                 time.sleep(2 ** attempt)
                 continue
+            if isinstance(e, TimeoutError) and use_sse:
+                die(f"网关 {waited:.0f} 秒没有发来任何数据，连心跳都停了（{endpoint}）。\n"
+                    "  说明它自己卡住了，不是模型在慢慢写。先 restart 再跑；\n"
+                    "  反复如此看 "
+                    f"{SKILL_DIR / 'gateway' / 'gateway.log'}")
             die(f"网关连接中断（{endpoint}）：{type(e).__name__}: {e}\n"
                 "  模型服务在生成长回答时把连接关掉了，通常重跑一次就能过。\n"
                 "  连续失败请查网关日志："

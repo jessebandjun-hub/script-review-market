@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.2.6",
-  "issued_at": "2026-11-12T22:46:24+08:00",
+  "version": "2.2.7",
+  "issued_at": "2026-11-13T10:40:46+08:00",
   "issuer": "sandy",
-  "notes": "v2.2.6：修「满分却判修改后复审，关卡不放行」。11-12 国内一卡复查实证：8 个维度全满分、总分 100、上次 3 条【必须修改】全判已修复、零新发现，结论却写「修改后复审」，唯一理由是「逐集字符数尚未可靠统计，100 分为暂计结果」，关卡不放行、作者白耗一次当天机会。根因是架构错位：语言模型没有字符计数器，也做不了 50 次精确累加，而逐集字数这活本来就不该它干——正文就在脚本内存里。本版三件事。一、review.py 新增 length_facts_text()：脚本对送审正文逐字精确统计（口径「非空白字符含标点」，与审核词第一条一致）全本与逐集字数，按各流程约定判定后作为「脚本已核验的事实」注入 prompt，模型只判断偏差要不要处理、不再自己数；集数漂移时按实际集数折算上下限；认不出集标（或识别到的是目录）时只报全本总量，并明写「不得以逐集字数未核对为由判不合格」（守 v2.1.21：别把「我没认出来」变成「你不合格」）；选题与国外一卡等无篇幅约定的流程返回空串，prompt 一字不变。二、_recheck.md 第四、14 条补「分数与结论只能有一个口径」：检查项确实未完成时必须落到最直接对应维度实扣，不得一边给全满分一边把结论写成「修改后复审」；字数由脚本精确统计随送审信息提供，不得再以「字数尚未可靠统计」「无法可靠统计」「暂计」为由留空该项或拒绝放行；原文把「逐集字数统计」列为模型该做的检查，已改为「跨卡比对」。三、_gates.md 二把「不得为留点余地另找理由卡分」扩到「卡分或卡结论」，新增一段明确「清单全部已修复、无影响放行的新问题、各维度满分且总分 100 时结论只能写直接通过，满分加修改后复审属自相矛盾、按无效报告处理」；review.py 的 recheck_verify 同步新增一条客观矛盾提示（全维度满分而结论非通过），只进 problems 不判 hard。审核维度、权重、90 分通过线、硬性过稿条件、约定集数与单集区间、每关每天次数、额度、防规避、当天锁定、A+B、材料性待补核验条款全部未动；审核词集签为 2026-11-12.7，rubrics.min 同步提到 2026-11-12.7，老机器执行一次 rubrics update 即可。",
+  "notes": "v2.2.7：修「卡在上游超时，白等 45 分钟且无法归因」。11-12 有份稿子三次死在上游超时，查证不是上游坏了：实测团团中转 /models 1.1 秒、首字 2 秒、长输出 82 字/秒且不衰减，同一台机器另一次审核却只有 24 字/秒——通道是时段性变慢（3—4 倍）。而网关原来用非流式 resp.read() 一次读全 JSON，生成期间 socket 一个字节都没有，只能拿「总时长 900 秒」一刀切：慢过 15 分钟必挂，且和「真卡死」完全无法区分，重试 3 次等于白等 45 分钟，日志里只有一句 TimeoutError，说不出卡在哪一段。本版三件事。一、网关改 SSE 流式消费上游（stream:true，上游不认会自动降级回非流式读法；流式与 json_object 已实测可共存），超时拆四层：connect_timeout 20 秒（连不上）、first_token_timeout 120 秒（在排队）、idle_timeout 60 秒（吐到一半断了）、total_timeout 1800 秒（整体超限），分类抛出并记 audit 的 phase，以后看日志就能定位。二、客户端先读 /healthz 的 caps 再分流：有 sse 就发 Accept: text/event-stream，逐行收心跳、每周 30 秒打印「已等 X 分 · 已生成 N 字」，判死线从等满 900 秒降到 180 秒没有任何数据；没有 sse（网关进程仍是旧代码）照旧一次拿完整 JSON，两边版本不一致也不会坏。重试前先 2 秒探活，网关进程已退出就直接报错，不再白等一轮。三、上游写到一半断掉时，已生成的部分落 reports/_partial-*.md（下划线前缀，不会被账本或复查当正式报告），不再一无所获；客户端 gw.timeout 缺省值由 120 对齐到 900，消掉 11-09 记下的「客户端 120 秒先断、网关照旧等 900 秒」隐患。审核维度、权重、90 分通过线、硬性过稿条件、约定集数与单集区间、每关每天次数、额度、防规避、当天锁定、A+B、材料性待补核验条款全部未动；审核词集不变（仍 2026-11-12.7），本版只改代码。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "361cbb49d27c55a8",
-      "token_hash": "ae1f52ae3b27dec79520c4348cd7534afa9ab5d61d96cd0e421bb86b70172ba7"
+      "salt": "206a2caa1c4e69d9",
+      "token_hash": "7078cb5f020e80bd252ede0c156a754f530242ef5170f0876be8018c483e2470"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,16 +32,16 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "5bb741ae64cd7341a9800cc0c1f2017b5bd5f7dc2af938e7d65bce8aebc30aa1",
+    "scripts/review.py": "efe83f3d8ffcf39847b06188a73ca567ed01d813b091d501cbb5a5ea13cfdf82",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "2d9aa6b11fc993fa71b24c7e699660c1d9463403f255e5f102d8d7aca5554697",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "735d08d8b64825b2e156927af9c3dd002250a2feeb0f77af1afc3174282e53da",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
-    "gateway/server.py": "21a17c7a11aec14072e1f4baf4641d751146b010e9bf9f54942f65087714d28d",
-    "gateway/gateway.yaml": "2def11c12fd9ac6863b9153257d723eb8c4668062f9c146ebe5eb700ea2488d3",
-    "SKILL.md": "dac56c382665bfd57f7c9efd8e4bee7377f5dfa4cfe822cbd15d9b1142d62c46"
+    "gateway/server.py": "ef75a49544847f92af985c43e346eaa1e46fc144ff4806947f3ec5bd1f85f585",
+    "gateway/gateway.yaml": "e9e2b7c6d721704d9f9b1eed91c56ba8fa97df8ccf1dfeb70e979879fe08a63a",
+    "SKILL.md": "f9cc6e3573fab33f73ab21704970d20aed3e763e7cdcac5608bc29b0ffff557a"
   },
   "rubrics": {
     "set_version": "2026-11-12.7",

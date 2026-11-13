@@ -34,7 +34,15 @@ openai_base_url: https://api.openai.com/v1
 # 兜底模型：仅当请求里没带 model 时使用。实际模型由 scripts/flows.py 的
 # SUPPLIER_DEFAULT 统一指定（当前八个流程都是 gpt-6.1-terra），这里只是兜底。
 model: gpt-6.1-terra
-timeout: 900            # 整篇送审时模型要写完整报告；全本可能 10 分钟以上，留足
+# 超时拆成四层（v2.2.7）。以前只有一个 timeout，一个数判不了三种故障：
+# 连不上、在排队、吐到一半断了。上游现在按流式消费，生成期间持续有数据，
+# 「慢」不再等同于「死」——判据是「多久没收到新数据」，不是「总共等了多久」。
+connect_timeout: 20        # 连不上（网络/代理/key 错），该立刻失败
+first_token_timeout: 120   # 连上了但一个字没吐：多半在排队（terra 冷启动约 38 秒）
+idle_timeout: 60           # 正在吐字却突然停了：上游掐连接或自己卡住
+total_timeout: 1800        # 全程硬上限，防上游无限续写把进程挂住
+heartbeat_interval: 5      # 给客户端发 SSE 心跳的间隔（秒），客户端靠它判断连接是否活着
+timeout: 900               # 旧字段：仅给不认识四层超时的老客户端/老配置兜底
 retries: 3
 max_output_tokens: 16000  # 整篇送审的报告输出上限
 

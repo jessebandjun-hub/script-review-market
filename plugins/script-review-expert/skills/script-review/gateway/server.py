@@ -108,6 +108,19 @@ def load_settings():
     cfg.setdefault("retries", 3)
     cfg.setdefault("max_output_tokens", 8000)
     cfg.setdefault("prompt_cache_retention", "24h")
+    # v2.2.7：超时从一个数拆成四层，因为一个数判不了三种故障。
+    #   连接建不起来（网络/代理/key）——20 秒就该失败
+    #   连接建了但一个 token 都没吐（排队中）——120 秒，terra 冷启动约 38 秒
+    #   正在吐字但突然断了（上游掐连接）——60 秒没有新数据就认了
+    #   全程总时长——1800 秒，防上游无限续写挂住进程
+    # 留 timeout 是给老配置/旧客户端兜底，具体值由上面四层取代。
+    cfg.setdefault("connect_timeout", 20)
+    cfg.setdefault("first_token_timeout", 120)
+    cfg.setdefault("idle_timeout", 60)
+    cfg.setdefault("total_timeout", 1800)
+    # 给客户端发 SSE 心跳的间隔（秒）。心跳本身就是「还在干活」的证据，
+    # 客户端靠它判断连接是否活着，不再靠等满一整个超时。
+    cfg.setdefault("heartbeat_interval", 5)
     # 温度：默认 1。官方推理型模型（gpt-5 / o 系）只接受默认值，
     # 传 0.2 会直接 400 unsupported_value；中转则两种都认。
     # 想更稳可以写 0；写 default / off 则完全不下发该字段。
@@ -422,11 +435,239 @@ def build_messages(payload):
     ]
 
 
-def call_openai(payload):
-    """调用 Chat Completions，含 3 次退避重试。
+class UpstreamTimeout(RuntimeError):
+    """上游超时/断流。带「卡在哪一层」和已经收到的正文。
+
+    phase：connect（连不上）/ first_token（排队，一个 token 都没吐）/
+           streaming（正在吐但断了）/ total（整体超时）。
+    partial：上游写到一半才断时，这几千字比一片空白有用得多——至少能看出
+             它走到哪一段，也给了「救回大半」的可能。
+    """
+
+    def __init__(self, phase, detail, partial="", elapsed=0.0):
+        super().__init__(detail)
+        self.phase = phase
+        self.detail = detail
+        self.partial = partial or ""
+        self.elapsed = elapsed
+
+
+def _resp_socket(resp):
+    """取出底层 socket，用于首字之后把超时从「首字」换成「空闲」。
+
+    标准库没有公开接口，只能顺着 fp/raw/_sock 摸下去。摸不到就返回 None，
+    调用方保持原超时值——退化一点，但判定依然是对的。
+    """
+    for expr in ("fp.raw._sock", "fp.fp.raw._sock", "fp.raw", "fp"):
+        obj = resp
+        try:
+            for part in expr.split("."):
+                obj = getattr(obj, part)
+        except AttributeError:
+            continue
+        if hasattr(obj, "settimeout"):
+            return obj
+    return None
+
+
+class Heartbeat:
+    """给客户端发 SSE 心跳：节流写入，客户端断开不拖垮上游。
+
+    整套改造的核心就在这个类：客户端每读到一行就重置 socket 读超时，
+    所以只要这里还在吐，客户端就不会判超时；反过来 60 秒没动静，
+    客户端立刻就知道卡住了。判据从「多久没等到完整响应」变成
+    「多久没收到任何字节」——上游慢 3 倍、5 倍都不再误杀。
+
+    泵线程（start_pump）管的是另一段时间：上游还没吐第一个字的时候，
+    网关自己没有 chunk 可报，但客户端同样在等，同样会超时。
+    """
+
+    def __init__(self, wfile, interval=5.0):
+        self.wfile = wfile
+        self.interval = max(1.0, float(interval))
+        self.started = time.time()
+        self.last = 0.0
+        self.closed = False
+        self.done = False
+        self.chars = 0
+        self.note = ""
+        self.sent = 0
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+
+    def _write(self, text):
+        if self.closed:
+            return False
+        with self._lock:
+            try:
+                self.wfile.write(text.encode("utf-8"))
+                self.wfile.flush()
+                self.sent += 1
+                return True
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                # 客户端已经走了（关窗、Ctrl+C、超时放弃）。这不影响上游那次调用，
+                # 结果该写缓存照写——下次同样的稿子还能秒命中，钱没白花。
+                self.closed = True
+                return False
+
+    def tick(self, chars=0, note="", force=False):
+        """距上次心跳不足 interval 就不发，避免每个 chunk 都写一次。"""
+        now = time.time()
+        if not force and now - self.last < self.interval:
+            return
+        self.last = now
+        if chars:
+            self.chars = int(chars)
+        if note:
+            self.note = note
+        info = {"elapsed": round(now - self.started, 1)}
+        if self.chars:
+            info["chars"] = self.chars
+        if self.note:
+            info["note"] = self.note
+        self._write(": " + json.dumps(info, ensure_ascii=False) + "\n\n")
+
+    def start_pump(self):
+        """后台按固定节奏发心跳，专治「上游还没吐字」那段静默期。
+
+        没有它，网关在等上游响应头（最长 120 秒）时一个字节都不发，
+        客户端那 180 秒的判死线就悬了；有了它，这段等待也是可见的。
+        """
+        def _pump():
+            while not self.done and not self.closed:
+                if self._stop.wait(self.interval):
+                    break
+                # 有字了就说「生成中」，还没有就说「等待上游」，别让使用者
+                # 一直看到「已受理」却不知道到底在排队还是在写
+                self.tick(force=True, note="生成中" if self.chars else "等待上游首字")
+        self._stop = threading.Event()
+        threading.Thread(target=_pump, daemon=True).start()
+
+    def result(self, obj):
+        self.done = True
+        self._stop.set()
+        self._write("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n")
+        self._write("data: [DONE]\n\n")
+
+    def error(self, message, partial="", phase="", code=502):
+        self.done = True
+        self._stop.set()
+        obj = {"error": message, "http_status": code}
+        if phase:
+            obj["phase"] = phase
+        if partial:
+            obj["partial"] = partial
+        self._write("event: error\n"
+                    "data: " + json.dumps(obj, ensure_ascii=False) + "\n\n")
+        self._write("data: [DONE]\n\n")
+
+
+def _read_completion(resp, started, idle_t, total_t, on_progress=None):
+    """读完一次响应，返回 (正文, usage)。
+
+    上游走 SSE 就逐块解析；万一它忽略 stream 直接回整个 JSON，也照样读得动。
+    超时按「卡在哪一层」归类后抛 UpstreamTimeout，并把已收到的正文带上。
+    """
+    ctype = (resp.headers.get("Content-Type") or "").lower()
+    if "event-stream" not in ctype:
+        # 上游没按流式回（不认 stream 但也没报错）：整体读，超时就是真卡死
+        data = json.loads(resp.read().decode("utf-8"))
+        content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        return content, data.get("usage") or {}
+
+    sock = _resp_socket(resp)
+    buf = ""
+    usage = {}
+    saw_first = False
+    try:
+        for raw in resp:
+            now = time.time()
+            if now - started > total_t:
+                raise UpstreamTimeout("total",
+                                      f"生成总时长超过 {total_t:g} 秒（已生成 {len(buf)} 字）",
+                                      buf, now - started)
+            line = raw.decode("utf-8", "ignore").strip()
+            if not line or line.startswith(":") or not line.startswith("data:"):
+                continue
+            data_s = line[5:].strip()
+            if data_s == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data_s)
+            except json.JSONDecodeError:
+                continue
+            if chunk.get("usage"):
+                usage = chunk["usage"]
+            delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+            piece = delta.get("content")
+            if not piece:
+                continue
+            if not saw_first:
+                saw_first = True
+                # 首字到了，把「等首字」的超时换成「等下一个字」的超时。
+                # 前者要松（排队是常态），后者要紧（正在吐字还断 60 秒就是真断了）。
+                if sock is not None:
+                    try:
+                        sock.settimeout(idle_t)
+                    except OSError:
+                        pass
+            buf += piece
+            if on_progress:
+                on_progress(len(buf), now - started)
+    except UpstreamTimeout:
+        raise
+    except TimeoutError as e:
+        if saw_first:
+            raise UpstreamTimeout(
+                "streaming",
+                f"生成中断：{idle_t:g} 秒没有新数据（已生成 {len(buf)} 字）",
+                buf, time.time() - started) from e
+        raise UpstreamTimeout(
+            "first_token",
+            f"等首字超过 {SETTINGS.get('first_token_timeout', 120)} 秒（上游可能在排队）",
+            buf, time.time() - started) from e
+    except (urllib.error.URLError, ConnectionError, http.client.HTTPException) as e:
+        # 上游中途掐断：以前非流式下这一下就整次报废，现在至少把已收到的留下
+        if saw_first and buf:
+            raise UpstreamTimeout(
+                "streaming",
+                f"上游中途断开（已生成 {len(buf)} 字）：{type(e).__name__}",
+                buf, time.time() - started) from e
+        raise
+    return buf, usage
+
+
+def _fetch_completion(req, started, on_progress=None):
+    """发一次请求并读完。连接阶段的失败归到 connect，读阶段归到具体层。"""
+    first_t = float(SETTINGS.get("first_token_timeout", 120))
+    idle_t = float(SETTINGS.get("idle_timeout", 60))
+    total_t = float(SETTINGS.get("total_timeout", 1800))
+    try:
+        resp = get_opener().open(req, timeout=first_t)
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        # 超时和「连不上」是两件事：前者多半是上游排队还没轮到我们，
+        # 后者是网络/代理/密钥的问题。混成一个 phase 就没法归因了。
+        _msg = str(e).lower()
+        queued = isinstance(e, TimeoutError) or "timed out" in _msg or "timeout" in _msg
+        raise UpstreamTimeout(
+            "first_token" if queued else "connect",
+            (f"等响应头超过 {first_t:g} 秒（上游可能在排队）" if queued else
+             f"连不上上游：{type(e).__name__}: {e}"),
+            "", time.time() - started) from e
+    with resp:
+        return _read_completion(resp, started, idle_t, total_t, on_progress)
+
+
+def call_openai(payload, on_progress=None):
+    """调用 Chat Completions（SSE 流式），含重试。
 
     mode=prompt：返回 (报告文本, usage)
     其他：返回 (issues, usage)
+
+    v2.2.7 起改流式：以前一次性等完整 JSON，生成期间 socket 一个字节都没有，
+    只能用「总时长」一刀切（900 秒），而上游实测会慢 3—4 倍（24 字/秒 vs
+    67—82 字/秒），慢到 900 秒以上就必挂，且和真卡死完全无法区分。
+    现在每个 chunk 都是一次「还活着」的证据，四层超时各管一种故障。
     """
     key = SETTINGS["_api_key"]
     if not key:
@@ -437,6 +678,9 @@ def call_openai(payload):
     req_body = {
         "model": payload.get("model") or SETTINGS["model"],
         "messages": build_messages(payload),
+        # 流式：不是为了逐字显示，是为了让「还在生成」有可观测的证据。
+        # 上游不认 stream 会返回 400，下面有降级分支退回非流式。
+        "stream": True,
     }
     if _t is not None:
         req_body["temperature"] = _t
@@ -456,10 +700,13 @@ def call_openai(payload):
 
     def _new_req():
         body = json.dumps(req_body, ensure_ascii=False).encode("utf-8")
-        return urllib.request.Request(url, data=body, method="POST", headers={
+        headers = {
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
-        })
+        }
+        if req_body.get("stream"):
+            headers["Accept"] = "text/event-stream"
+        return urllib.request.Request(url, data=body, method="POST", headers=headers)
 
     req = _new_req()
     # 兼容层：中转/第三方兼容接口可能不认某些官方参数，遇到 400 就摘掉再试，最多两次
@@ -471,10 +718,7 @@ def call_openai(payload):
     for attempt in range(retries):
         started = time.time()
         try:
-            with get_opener().open(req, timeout=float(SETTINGS.get("timeout", 120))) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            content = data["choices"][0]["message"]["content"]
-            usage = data.get("usage", {})
+            content, usage = _fetch_completion(req, started, on_progress)
             # 缓存命中量：prompt_tokens_details.cached_tokens，用于算真实命中率
             _d = usage.get("prompt_tokens_details") or {}
             cached_n = int(_d.get("cached_tokens") or 0)
@@ -499,6 +743,18 @@ def call_openai(payload):
                    "tokens": usage.get("total_tokens"),
                    "seconds": round(time.time() - started, 1)})
             return issues, usage
+        except UpstreamTimeout as e:
+            # 四层超时各自独立记 phase：以后看日志就能说清是「连不上」
+            # 「在排队」「吐到一半断了」还是「整体超时」，不用再猜。
+            last = e
+            audit({"event": "openai.timeout", "phase": e.phase, "detail": e.detail,
+                   "chars": len(e.partial), "elapsed": round(e.elapsed, 1),
+                   "attempt": attempt + 1,
+                   "provider": SETTINGS.get("provider")})
+            if attempt < retries - 1:
+                time.sleep(2 ** attempt)
+                continue
+            raise
         except urllib.error.HTTPError as e:
             last = e
             detail = e.read().decode("utf-8", "ignore")[:300]
@@ -506,6 +762,16 @@ def call_openai(payload):
             audit({"event": "openai.http_error", "status": e.code, "detail": detail,
                    "attempt": attempt + 1})
             if e.code == 400 and degraded < _MAX_DEGRADE:
+                # 0) 上游不认 stream：退回非流式（读的时候按 Content-Type 自动分流，
+                #    所以这里只要把参数摘掉重建请求）。老中转站仍有这种。
+                if req_body.get("stream") and "stream" in low:
+                    req_body.pop("stream", None)
+                    degraded += 1
+                    retries += 1
+                    req = _new_req()
+                    audit({"event": "openai.stream_unsupported",
+                           "provider": SETTINGS.get("provider")})
+                    continue
                 # 0) 模型不吃温度参数：官方推理型只接受默认值，摘掉温度再试
                 if "temperature" in req_body and "temperature" in low:
                     req_body.pop("temperature", None)
@@ -599,6 +865,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _emit(self, hb, code, obj):
+        """统一出口：SSE 客户端走事件流，老客户端仍拿一份普通 JSON。
+
+        两条路返回的是同一个 obj，客户端解析逻辑不用分叉。
+        """
+        if hb is None:
+            return self._json(code, obj)
+        if code == 200:
+            hb.result(obj)
+        else:
+            hb.error(str(obj.get("error") or ""),
+                     partial=str(obj.get("partial") or ""),
+                     phase=str(obj.get("phase") or ""),
+                     code=code)
+        return None
+
     def _authed(self):
         expected = SETTINGS["_token"]
         if not expected:
@@ -640,7 +922,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 网关改完代码不会自动重启，使用者只跑 run 时进程还是老的，
                 # 拿不到 cache_ts 就只能写「时间未知」，所以这里显式报能力。
                 # temperature = 2.1.1 起温度由配置决定（默认 1），旧进程仍写死 0.2
-                "caps": ["cache_ts", "temperature", "cache_drop"],
+                "caps": ["cache_ts", "temperature", "cache_drop", "sse", "phase"],
                 "guard": current_guard_limits(),
                 "usage": usage_snapshot(),
             }
@@ -685,6 +967,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {
                 "error": f"正文 {len(text):,} 字符，超过硬上限 {cap:,}，拒绝处理"})
 
+        # 到这里才有必要开事件流：前面的校验错误仍按普通 JSON 回，
+        # 状态码对老客户端也更直观。
+        # 只有客户端显式要 text/event-stream 才走 SSE —— 老版本 review.py
+        # 不看 Accept，照旧一次拿完整 JSON，版本错配也不会坏。
+        hb = None
+        if "text/event-stream" in (self.headers.get("Accept") or ""):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            # 中间层（反向代理、公司网关）默认会攒着攒够一块才发，
+            # 心跳就失去意义了，明确关掉。
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            hb = Heartbeat(self.wfile, SETTINGS.get("heartbeat_interval", 5))
+            hb.tick(chars=0, note="已受理", force=True)
+            hb.start_pump()
+
         key = cache_key(payload)
         rid = payload.get("request_id")
         cached, hit, cache_ts = cache_get(key)
@@ -697,10 +996,11 @@ class Handler(BaseHTTPRequestHandler):
         if hit:
             origin = (cached or {}).get("origin_request_id")
             audit({"event": "cache.hit", "request_id": rid, "key": key[:12], "origin": origin})
-            return self._json(200, {"request_id": rid, "cached": True, "cache_origin": origin,
-                                    "cache_ts": cache_ts, "cache_key": key,
-                                    "text": cached.get("text"), "issues": cached.get("issues"),
-                                    "usage": cached.get("usage", {})})
+            return self._emit(hb, 200, {
+                "request_id": rid, "cached": True, "cache_origin": origin,
+                "cache_ts": cache_ts, "cache_key": key,
+                "text": cached.get("text"), "issues": cached.get("issues"),
+                "usage": cached.get("usage", {})})
 
         # 同一份内容已有请求在上游跑：等它的结果，别再花一次钱
         mine = threading.Event()
@@ -713,7 +1013,13 @@ class Handler(BaseHTTPRequestHandler):
                 leader = False
         if not leader:
             audit({"event": "cache.inflight_wait", "request_id": rid, "key": key[:12]})
-            other.wait(timeout=float(SETTINGS.get("timeout", 300)) + 60)
+            # 等待同内容请求时也要喂心跳：这段可能长达半小时，
+            # 客户端 60 秒收不到字节就会判卡住。没有 hb 的老客户端照旧一次 wait。
+            _wait_until = time.time() + float(SETTINGS.get("total_timeout", 1800)) + 60
+            while not other.is_set() and time.time() < _wait_until:
+                other.wait(5 if hb is not None else max(1.0, _wait_until - time.time()))
+                if hb is not None:
+                    hb.tick(note="同内容请求仍在生成，等它的结果")
             cached, hit, cache_ts = cache_get(key)
             if hit and is_prompt and not _report_has_score_section((cached or {}).get("text")):
                 cache_delete(key)
@@ -724,12 +1030,13 @@ class Handler(BaseHTTPRequestHandler):
                 origin = (cached or {}).get("origin_request_id")
                 audit({"event": "cache.hit", "request_id": rid, "key": key[:12],
                        "origin": origin, "after_wait": True})
-                return self._json(200, {"request_id": rid, "cached": True,
-                                        "cache_origin": origin, "cache_ts": cache_ts,
-                                        "cache_key": key,
-                                        "text": cached.get("text"),
-                                        "issues": cached.get("issues"),
-                                        "usage": cached.get("usage", {})})
+                return self._emit(hb, 200, {
+                    "request_id": rid, "cached": True,
+                    "cache_origin": origin, "cache_ts": cache_ts,
+                    "cache_key": key,
+                    "text": cached.get("text"),
+                    "issues": cached.get("issues"),
+                    "usage": cached.get("usage", {})})
             # 上游那次失败了，自己接手
             with _INFLIGHT_LOCK:
                 _INFLIGHT[key] = mine
@@ -740,13 +1047,25 @@ class Handler(BaseHTTPRequestHandler):
         if blocked:
             audit({"event": "guard.budget_blocked", "reason": why,
                    "request_id": payload.get("request_id")})
-            return self._json(429, {"error": f"网关熔断：{why}。已停止转发到 OpenAI，请联系分发者提额。"})
+            return self._emit(hb, 429, {"error": f"网关熔断：{why}。已停止转发到 OpenAI，请联系分发者提额。"})
+
+        def _tick(chars, secs):
+            # 只更新进度，真正发心跳交给泵线程（每 interval 一次）。
+            # 每个 chunk 都写一次会把连接塞满，也没人需要毫秒级的字数。
+            if hb is not None:
+                hb.chars = int(chars)
 
         try:
-            result, usage = call_openai(payload)
+            result, usage = call_openai(payload, on_progress=_tick if hb is not None else None)
+        except UpstreamTimeout as e:
+            audit({"event": "review.timeout", "request_id": rid, "phase": e.phase,
+                   "chars": len(e.partial), "elapsed": round(e.elapsed, 1),
+                   "detail": e.detail})
+            return self._emit(hb, 504, {"error": e.detail, "phase": e.phase,
+                                        "partial": e.partial})
         except RuntimeError as e:
             audit({"event": "review.failed", "request_id": rid, "error": str(e)})
-            return self._json(502, {"error": str(e)})
+            return self._emit(hb, 502, {"error": str(e)})
         finally:
             with _INFLIGHT_LOCK:
                 if _INFLIGHT.get(key) is mine:
@@ -762,13 +1081,13 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 audit({"event": "cache.skip_invalid_report", "request_id": rid,
                        "key": key[:12]})
-            return self._json(200, {"request_id": rid, "cached": False,
-                                    "cache_key": key,
-                                    "text": result, "usage": usage})
+            return self._emit(hb, 200, {"request_id": rid, "cached": False,
+                                        "cache_key": key,
+                                        "text": result, "usage": usage})
         cache_put(key, {"issues": result, "usage": usage, "origin_request_id": rid})
-        return self._json(200, {"request_id": rid,
-                                "cached": False, "cache_key": key,
-                                "issues": result, "usage": usage})
+        return self._emit(hb, 200, {"request_id": rid,
+                                    "cached": False, "cache_key": key,
+                                    "issues": result, "usage": usage})
 
 
 def main():
