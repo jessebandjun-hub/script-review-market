@@ -1271,11 +1271,33 @@ def _record_template(cfg, space_id, master_id=""):
                      "请联系发布方更新 records/settings.json 后跑 records push 补报")
 
 
+def _record_count(cfg, db_id):
+    """数一张表有多少行，用来在同名表里挑出真正在用的那张。
+
+    读不到返回 -1（当作最少）：选表只影响「写哪张」，绝不能让一次读失败
+    把整条上报拦下来——查不到 ≠ 没有。
+    """
+    if not db_id:
+        return -1
+    try:
+        out = space_call("space.database.query-database",
+                         {"databaseId": db_id, "pageSize": 200}, cfg=cfg, timeout=30)
+        rows = (out.get("data") or out).get("results") or []
+        return len(rows)
+    except SpaceError:
+        return -1
+
+
 def day_database(cfg, space_id, folder_id):
     """当天的审核记录表「审核记录-YYYY-MM-DD」：在日期文件夹里解析/建，返回 database id。
 
     字段结构照抄主表（主表失效时自动改用已有按天表）；建表时类型偶尔退化成
     text，末尾逐个比对自愈。
+
+    同名表不止一张时按行数取最多的那张。以前直接取列表第一个，服务端排序一变
+    （建表、改名、任何一次写入都会刷新 updatedAt）就换一张写，同一天的数据被劈成
+    两半，工作台只看得见其中一半——2026-11-15 实测就是这么丢的（9 行写 A 表、
+    1 行写 B 表，管理者打开 B 表只看到 1 行）。选完当场报出来，剩下的交人工合并。
     """
     master_id = (record_settings(cfg).get("database_id") or "").strip()
     title = datetime.now().strftime("审核记录-%Y-%m-%d")
@@ -1283,10 +1305,21 @@ def day_database(cfg, space_id, folder_id):
         data = space_call("space.workspace.list-nodes",
                           {"spaceId": space_id, "parentNodeId": folder_id,
                            "limit": 200}, cfg=cfg)
-        hit = next((n for n in data.get("nodes") or []
-                    if (n.get("title") or "").strip() == title), None)
-        if hit and hit.get("kind") == "database":
-            return hit.get("id") or ""
+        hits = [n for n in (data.get("nodes") or [])
+                if (n.get("title") or "").strip() == title
+                and n.get("kind") == "database"]
+        if len(hits) == 1:
+            return hits[0].get("id") or ""
+        if len(hits) > 1:
+            best, best_n = hits[0], -1
+            for h in hits:
+                cnt = _record_count(cfg, h.get("id"))
+                if cnt > best_n:
+                    best, best_n = h, cnt
+            others = len(hits) - 1
+            say(f"[资料库] 同一天有 {len(hits)} 张同名记录表「{title}」，"
+                f"已按行数选最多的那张（{best_n} 条），另 {others} 张请合并后改名作废")
+            return best.get("id") or ""
     except SpaceError:
         pass
     master = _record_template(cfg, space_id, master_id)
@@ -7884,53 +7917,10 @@ def cmd_audit(args):
     cost = 0.0 if args.mock else cost_cny(model, prompt_n, cached_n, out_n)
     tester = tester_name(cfg, getattr(args, "tester", None))
 
-    pushed = False
-    if struct_bad:
-        # 群里只发正式成绩。结构不合格的报告推出去，别人看到「78 分 · 通过」会
-        # 当成这一关过了，实际账本里什么都没有——宁可群里少一条，也不能发错一条。
-        say("[企业微信] 报告结构不合格，本次不推送（群里只发正式成绩）")
-    else:
-        summary = wecom_summary(
-            flow, script_path.name, score, verdict, report_path, missing,
-            tester=tester,
-            stats={"tokens": tokens, "cost": cost, "elapsed": elapsed,
-                   "chars": len(body), "episodes": count_episodes(body),
-                   # 复用了旧结果（内容没变），没重复花钱；用显式标记，别再靠 token==0 猜
-                   "cached": cache_reused,
-                   "cache_ts": cache_ts,
-                   "mode": "mock" if args.mock else "live",
-                   "recheck": recheck,
-                   "prev_score": prev["score"] if recheck else None,
-                   "recheck_count": (ver or {}).get("count") if recheck else None},
-            key=key)
-        # 演练（--mock）默认不进群：群里只发正式成绩。--mock 是给 agent 做链路
-        # 自检用的（SKILL.md 要求新机跑一次），它固定产出 0 分，而 0 分必然触发
-        # 「未达标 @全员」——每来一台新机器就惊动全组一次，群里还多一条 0 分假成绩。
-        # 要看渲染，本地预览就够；真要验 webhook 通路，显式加 --push-mock，
-        # 且不管什么情况都不 @ 人。
-        if args.mock and not getattr(args, "push_mock", False):
-            say("[企业微信] 演练模式，本次不推送（群里只发正式成绩；要验 webhook 加 --push-mock）")
-            say("[企业微信] 演练消息预览（未发送）：")
-            for ln in summary.splitlines()[1:]:
-                say(f"  {ln}")
-        elif not args.no_push:
-            ok, msg = push_wecom(cfg, summary,
-                                 at_all=wecom_should_at_all(
-                                     score, flows_mod.pass_score(flow), args.mock))
-            say(f"[企业微信] {'已推送到群' if ok else '未推送：' + msg}"
-                + (f"（{msg}）" if ok else ""))
-            if ok:
-                for ln in summary.splitlines()[1:5]:
-                    say(f"  {ln}")
-            pushed = ok
-
-    save_run(cfg, {
-        "content_hash": hashlib.sha256(body.encode("utf-8")).hexdigest(),
-        "file": script_path.name, "rulepack": key, "rulever": flow["rubric_ver"],
-        "model": model, "status": "done", "score": score if score is not None else -1,
-        "issues": 0, "blockers": 0, "report": str(report_path),
-        "request_id": request_id, "ts": ts,
-    })
+    # 先写记录、再推群。原来是反的：群里那句「已推送」只证明 webhook 通了，跟记录
+    # 有没有落账是两件事，于是使用者看到「100 分已推送」就以为交上了，管理者回头
+    # 翻表查无此人（2026-11-15 一姝那条 100 分就是这么消失的）。顺序倒过来之后，
+    # 写不进去就能把话写进推送正文里。
     if not args.mock:
         # 只记账不播报：额度与 token 消耗不再对外展示（关卡剩余次数见上方 [关卡] 行）
         #
@@ -7986,11 +7976,9 @@ def cmd_audit(args):
             elapsed=elapsed,
             note=_note,
             dedup_key="auto:审核异常" if not _ok else "")
-    if rec.get("cost_cny"):
-        hit = f"，缓存命中 {cached_n / prompt_n * 100:.0f}%" if prompt_n else ""
-        say(f"[费用] 本次约 ¥{rec['cost_cny']:.2f}"
-            f"（输入 {prompt_n:,} / 输出 {out_n:,} tok{hit}）")
-    say(f"[记录] {rec['id']}")
+
+    # 这条记录到底进没进资料库，只有真写完才知道；结果要带进下面那条推送。
+    db_ok, db_note = True, ""
     if not args.mock and not getattr(args, "no_records", False):
         try:
             ok_p, bad_p, detail = push_pending(
@@ -7999,11 +7987,68 @@ def cmd_audit(args):
             for line in detail:
                 say(f"[资料库] {line}")
             if bad_p:
+                db_ok = False
+                db_note = "记录没写进资料库"
                 say(f"[资料库] 这条没进资料库。报告还在本机：{report_path}")
                 say(f"[资料库] 补报：python3 {Path(__file__).name} records push"
                     f" --ids {rec['id']}")
         except Exception as e:  # 上报失败不影响审核结果，记录留本地等下次重推
+            db_ok = False
+            db_note = f"记录没写进资料库（{type(e).__name__}）"
             say(f"[资料库] 自动上报未完成（记录已留本地，可稍后 records push 重推）：{e}")
+    say(f"[记录] {rec['id']}")
+
+    pushed = False
+    if struct_bad:
+        # 群里只发正式成绩。结构不合格的报告推出去，别人看到「78 分 · 通过」会
+        # 当成这一关过了，实际账本里什么都没有——宁可群里少一条，也不能发错一条。
+        say("[企业微信] 报告结构不合格，本次不推送（群里只发正式成绩）")
+    else:
+        summary = wecom_summary(
+            flow, script_path.name, score, verdict, report_path, missing,
+            tester=tester,
+            stats={"tokens": tokens, "cost": cost, "elapsed": elapsed,
+                   "chars": len(body), "episodes": count_episodes(body),
+                   # 复用了旧结果（内容没变），没重复花钱；用显式标记，别再靠 token==0 猜
+                   "cached": cache_reused,
+                   "cache_ts": cache_ts,
+                   "mode": "mock" if args.mock else "live",
+                   "recheck": recheck,
+                   "prev_score": prev["score"] if recheck else None,
+                   "recheck_count": (ver or {}).get("count") if recheck else None},
+            key=key, db_note=("" if db_ok else db_note))
+        # 演练（--mock）默认不进群：群里只发正式成绩。--mock 是给 agent 做链路
+        # 自检用的（SKILL.md 要求新机跑一次），它固定产出 0 分，而 0 分必然触发
+        # 「未达标 @全员」——每来一台新机器就惊动全组一次，群里还多一条 0 分假成绩。
+        # 要看渲染，本地预览就够；真要验 webhook 通路，显式加 --push-mock，
+        # 且不管什么情况都不 @ 人。
+        if args.mock and not getattr(args, "push_mock", False):
+            say("[企业微信] 演练模式，本次不推送（群里只发正式成绩；要验 webhook 加 --push-mock）")
+            say("[企业微信] 演练消息预览（未发送）：")
+            for ln in summary.splitlines()[1:]:
+                say(f"  {ln}")
+        elif not args.no_push:
+            ok, msg = push_wecom(cfg, summary,
+                                 at_all=wecom_should_at_all(
+                                     score, flows_mod.pass_score(flow), args.mock))
+            say(f"[企业微信] {'已推送到群' if ok else '未推送：' + msg}"
+                + (f"（{msg}）" if ok else ""))
+            if ok:
+                for ln in summary.splitlines()[1:5]:
+                    say(f"  {ln}")
+            pushed = ok
+
+    save_run(cfg, {
+        "content_hash": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+        "file": script_path.name, "rulepack": key, "rulever": flow["rubric_ver"],
+        "model": model, "status": "done", "score": score if score is not None else -1,
+        "issues": 0, "blockers": 0, "report": str(report_path),
+        "request_id": request_id, "ts": ts,
+    })
+    if rec.get("cost_cny"):
+        hit = f"，缓存命中 {cached_n / prompt_n * 100:.0f}%" if prompt_n else ""
+        say(f"[费用] 本次约 ¥{rec['cost_cny']:.2f}"
+            f"（输入 {prompt_n:,} / 输出 {out_n:,} tok{hit}）")
     say(f"[完成] 耗时 {time.time() - t0:.1f}s")
     if struct_bad:
         say("[未计成绩] 报告未通过机器校验：已落盘，但不进关卡账本、不推企业微信、不占当天名额。")
@@ -8299,7 +8344,7 @@ def wecom_should_at_all(score, line, mock=False):
 
 
 def wecom_summary(flow, filename, score, verdict, report_path, missing,
-                  tester="", stats=None, key=""):
+                  tester="", stats=None, key="", db_note=""):
     """企业微信推送正文（markdown）。
 
     群里只看六件事：谁测的、测的哪份、走的哪个流程、用的哪套审核词、技能包版本、多少分。
@@ -8379,6 +8424,11 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
     # 按 11510 显示成「文档已删除」。这句必须跟着推送走，不然群里天天问"文件呢"。
     rows.append("> 外发：资料库里那条报告链接仅空间成员可打开（外部人看到「已删除」），"
                 "要外发请用本机 .html 或让对方在资料库点「分享」")
+    if db_note:
+        # 群里那句「已推送」只证明 webhook 通了，跟记录有没有落账是两件事。
+        # 不在这写清楚，使用者看到推送就以为交上了，管理者回头翻表却查无此人。
+        rows.append(f"**⚠ 记录未落账**：{db_note}。本次成绩没写进资料库，"
+                    "请在该机器执行 `records push` 补报")
     return scrub_external("\n".join(rows))
 
 
