@@ -1271,19 +1271,59 @@ def _record_template(cfg, space_id, master_id=""):
                      "请联系发布方更新 records/settings.json 后跑 records push 补报")
 
 
+# 服务端单页硬上限：pageSize 传 300 / 500 / 1000 都只回 200 行（2026-11-15 实测），
+# 多出来的静默丢掉，回包只给 hasMore=true，不告诉你少了什么。
+SPACE_PAGE_MAX = 200
+# 最多翻这么多页（1 万行）。到顶还 hasMore 说明这张表该拆了，再翻只是白烧时间。
+SPACE_PAGE_LIMIT = 50
+
+
+def space_query_all(cfg, db_id, page_size=SPACE_PAGE_MAX, keep_last=None, timeout=30):
+    """把一张表的**全部行**读回来（按 hasMore 翻页）。
+
+    2026-11-15 实测：单页硬上限 200，pageSize 写多大都没用。台账并成一张固定主表
+    之后，行数天天长，所有「一次读完再筛」的地方都会在第 201 行开始漏：额度对账
+    看不到今天的记录（已用次数恒为 0）、关卡账本读不到最新几次、补发查重漏行、
+    同名表比行数全算成 200。
+
+    读不到抛 SpaceError，由调用方决定当成「没有」还是「不知道」——这里不替它决定。
+    keep_last 给了就只留最后 N 行（给「只要最近 N 条」的场合，避免整表堆在内存里）。
+    """
+    if not db_id:
+        return []
+    size = max(1, min(int(page_size or SPACE_PAGE_MAX), SPACE_PAGE_MAX))
+    rows, cursor, seen = [], "", set()
+    for _ in range(SPACE_PAGE_LIMIT):
+        body = {"databaseId": db_id, "pageSize": size}
+        if cursor:
+            body["startCursor"] = cursor
+        out = space_call("space.database.query-database", body,
+                         timeout=timeout, cfg=cfg) or {}
+        rows.extend(out.get("results") or [])
+        nxt = str(out.get("nextCursor") or "")
+        # 光标不前进就停：宁可少读几行，也不能拿同一页把内存撑爆
+        if not out.get("hasMore") or not nxt or nxt in seen or nxt == cursor:
+            break
+        seen.add(nxt)
+        cursor = nxt
+    if keep_last and len(rows) > keep_last:
+        rows = rows[-keep_last:]
+    return rows
+
+
 def _record_count(cfg, db_id):
     """数一张表有多少行，用来在同名表里挑出真正在用的那张。
 
     读不到返回 -1（当作最少）：选表只影响「写哪张」，绝不能让一次读失败
     把整条上报拦下来——查不到 ≠ 没有。
+
+    v2.3.1：翻页数全。主表过 200 行后，只数首页会把每张同名表都数成 200，
+    比行数等于没比。
     """
     if not db_id:
         return -1
     try:
-        out = space_call("space.database.query-database",
-                         {"databaseId": db_id, "pageSize": 200}, cfg=cfg, timeout=30)
-        rows = (out.get("data") or out).get("results") or []
-        return len(rows)
+        return len(space_query_all(cfg, db_id, timeout=30))
     except SpaceError:
         return -1
 
@@ -1792,7 +1832,10 @@ def rebuild_wecom_text(cfg, rec):
 
 
 def _day_db_readonly(cfg, space_id, day):
-    """只找不建：某天日期文件夹里的「审核记录-那天」表。没有就返回空串。"""
+    """只找不建：某天日期文件夹里的「审核记录-那天」表。没有就返回空串。
+
+    只在固定主表读不到时当兜底用；日常读写都走 _record_db_for_day。
+    """
     day = str(day or "").strip()
     if not day:
         return ""
@@ -1815,6 +1858,65 @@ def _day_db_readonly(cfg, space_id, day):
         return ""
 
 
+def _record_db_for_day(cfg, space_id, day):
+    """读侧定位：这条记录该去**哪张表**里找。返回 (表 id, 是不是固定主表)。
+
+    v2.3.0 把写入统一到固定主表，读侧却还在按日期文件夹找「审核记录-那天」——
+    于是补发时不查重（表找不到 → 当成「这条肯定没写进去」）、报告链接不回写、
+    额度对账恒为 0。v2.3.1 让读侧也先认主表：主表读得到就用它，读不到
+    （11510 / 12607）才退回按天表兜底，保持老机器还能读出历史。
+    """
+    master = str(record_settings(cfg).get("database_id") or "").strip()
+    if master:
+        try:
+            d = space_call("space.database.get-database",
+                           {"databaseId": master}, timeout=30, cfg=cfg)
+            if d.get("properties"):
+                return master, True
+        except SpaceError:
+            pass
+    return _day_db_readonly(cfg, space_id, str(day or "").strip()), False
+
+
+def _row_day(value):
+    """记录行属于哪一天（**本地**日期）。
+
+    「审核时间」落库是 UTC 的 ISO 串（2026-11-15 实测：本地 14:29 的探针读回来是
+    `2026-11-15T06:29:34Z`），直接取前 10 位会把本地 0—8 点审的记录归到前一天：
+    额度对账会漏算、补发查重会漏查。带 Z 或带偏移的串一律先转本地日期；
+    纯 `YYYY-MM-DD HH:MM:SS` 是老文本列，本来就是本地时间，照取前 10 位。
+    """
+    if isinstance(value, dict):
+        value = value.get("date") or value.get("text") or ""
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    if "T" in s or s.endswith("Z"):
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if dt.tzinfo is not None:
+                return dt.astimezone().strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    return s[:10]
+
+
+def _day_rows(cfg, db_id, day, is_master):
+    """某天的记录行。主表里压着所有日期，按「审核时间」筛出当天。
+
+    时间列空着的老行（v2.2.8 之前写丢的 210 行）归不到任何一天，一律不参与
+    当天判断：宁可多写一次，也不能因为「查不清是哪天」把今天的记录当成已上报
+    吞掉。
+    """
+    rows = space_query_all(cfg, db_id, timeout=30)
+    if not is_master:
+        return rows
+    fmap = (record_settings(cfg).get("fields") or {})
+    field = _field_name(fmap, "ts", "审核时间")
+    want = str(day or "").strip()
+    return [r for r in rows if _row_day(r.get(field)) == want]
+
+
 def table_has_record(cfg, rec):
     """这条记录在资料库当天表里到底有没有。返回 (True/False/None, 说明)。
 
@@ -1832,13 +1934,11 @@ def table_has_record(cfg, rec):
     if not space_preflight(cfg)[0]:
         return None, "上报链路当前不可用（`records where` 看原因）"
     day = str(rec.get("ts") or "")[:10]
-    db = _day_db_readonly(cfg, sid, day)
+    db, is_master = _record_db_for_day(cfg, sid, day)
     if not db:
         return False, f"资料库里没有 {day} 的当天表，这条肯定没写进去"
     try:
-        rows = space_call("space.database.query-database",
-                          {"databaseId": db, "pageSize": 500},
-                          timeout=30, cfg=cfg).get("results") or []
+        rows = _day_rows(cfg, db, day, is_master)
     except SpaceError as e:
         return None, f"查不了当天表：{e}"
     fp_field = _field_name(fmap, "fingerprint", "文件指纹")
@@ -1859,13 +1959,11 @@ def _patch_report_link(cfg, rec, url):
     if not sid or not fp or not space_preflight(cfg)[0]:
         return "；表行定位不了，链接只在本地"
     day = str(rec.get("ts") or "")[:10]
-    db = _day_db_readonly(cfg, sid, day)
+    db, is_master = _record_db_for_day(cfg, sid, day)
     if not db:
         return "；找不到当天的表，链接只在本地"
     try:
-        rows = space_call("space.database.query-database",
-                          {"databaseId": db, "pageSize": 500},
-                          timeout=30, cfg=cfg).get("results") or []
+        rows = _day_rows(cfg, db, day, is_master)
     except SpaceError:
         return "；当天表查不了，链接只在本地"
     fp_field = _field_name(fmap, "fingerprint", "文件指纹")
@@ -2037,13 +2135,13 @@ def _records_verify(cfg, args):
     sid = str(st.get("space_id") or "").strip()
     if not sid:
         die("没配 space_id，无法核对云端记录表")
-    db = _day_db_readonly(cfg, sid, day)
+    db, is_master = _record_db_for_day(cfg, sid, day)
     if not db:
         say(f"{day} 没有「审核记录-{day}」表，或读不到；无需核对")
         return 0
-    out = space_call("space.database.query-database",
-                     {"databaseId": db, "pageSize": 300}, cfg=cfg)
-    rows = out.get("results") or []
+    rows = _day_rows(cfg, db, day, is_master)
+    if is_master:
+        say(f"核对固定主表里 {day} 的记录（时间列空白的老行归不到具体日期，不参与核对）")
     ledger_ok = True
     try:
         ledger = ledger_load(cfg)
@@ -2538,29 +2636,6 @@ def quota_identity(cfg):
 _DAY_SCRIPTS_MEM = {}
 
 
-def _day_db_id(cfg, sid, day):
-    """只读地找当天那张「审核记录-YYYY-MM-DD」表，找不到返回空串。
-
-    不能复用 date_folder／day_database：那两个「找不到就建」，对账只是查一下，
-    不该在空间里留下空文件夹。
-    """
-    nodes = space_call("space.workspace.list-nodes",
-                       {"spaceId": sid, "limit": 200}, timeout=30,
-                       cfg=cfg).get("nodes") or []
-    folder = next((n for n in nodes
-                   if str(n.get("title") or "").strip() == day
-                   and str(n.get("kind") or "") == "folder"), None)
-    if not folder:
-        return ""
-    sub = space_call("space.workspace.list-nodes",
-                     {"spaceId": sid, "parentNodeId": folder.get("id"), "limit": 200},
-                     timeout=30, cfg=cfg).get("nodes") or []
-    hit = next((n for n in sub
-                if str(n.get("title") or "").strip() == f"审核记录-{day}"
-                and str(n.get("kind") or "") == "database"), None)
-    return str((hit or {}).get("id") or "")
-
-
 def remote_day_scripts(cfg=None, uid=None, day=None):
     """远端：这个账号今天审过的剧本标识集合。
 
@@ -2582,12 +2657,9 @@ def remote_day_scripts(cfg=None, uid=None, day=None):
         return None
     out = set()
     try:
-        db = _day_db_id(cfg, sid, day)
+        db, is_master = _record_db_for_day(cfg, sid, day)
         if db:
-            rows = space_call("space.database.query-database",
-                              {"databaseId": db, "pageSize": 500},
-                              timeout=30, cfg=cfg).get("results") or []
-            for r in rows:
+            for r in _day_rows(cfg, db, day, is_master):
                 # 老记录没有这一列，一律跳过：宁可少算，也不把别人的额度算到头上
                 if str(r.get("账号UID") or "").strip() != tag:
                     continue
@@ -4978,12 +5050,10 @@ def _issue_cloud_row(cfg, db_id, rec):
         return None
     marker = f"[去重键] {dk}"
     try:
-        out = space_call("space.database.query-database",
-                         {"databaseId": db_id, "pageSize": 300},
-                         timeout=30, cfg=cfg)
+        rows = space_query_all(cfg, db_id, timeout=30)
     except SpaceError:
         return None
-    for r in out.get("results") or []:
+    for r in rows:
         if str(r.get("使用者") or "").strip() != str(rec.get("user") or ""):
             continue
         if str(r.get("日期") or "").strip() != str(rec.get("date") or ""):
@@ -6617,8 +6687,10 @@ def gate_ledger_db(cfg=None):
 def gate_remote_rows(cfg=None):
     """远端账本全部行，转成与本地 entries 同构的结构。失败返回空列表。
 
-    只取最近 500 条（约一个月）：一个剧本从选题走到三卡最多几天，
+    只留最近 500 条（约一个月）：一个剧本从选题走到三卡最多几天，
     再老的记录对「今天还剩几次」「这一关过没过」没有影响。
+    要「最近」就得先翻页读全再截尾——只读首页拿到的是最早 200 条，
+    今天的记录全在后面（v2.3.1 修）。
     """
     global _GATE_ROWS
     if _GATE_ROWS is not None:
@@ -6628,9 +6700,7 @@ def gate_remote_rows(cfg=None):
     db = gate_ledger_db(cfg) if cfg else ""
     if db:
         try:
-            d = space_call("space.database.query-database",
-                           {"databaseId": db, "pageSize": 500}, timeout=30, cfg=cfg)
-            raw = d.get("results") or []
+            raw = space_query_all(cfg, db, keep_last=500, timeout=30)
         except SpaceError as e:
             account_log(f"关卡账本读取失败：{e}")
             raw = []
@@ -9277,9 +9347,7 @@ def remote_issues(cfg):
     db_id = (st.get("issues_database_id") or "").strip()
     if not db_id:
         die("策略包没下发问题表 id（issues_database_id），拉不到云端问题表")
-    out = space_call("space.database.query-database",
-                     {"databaseId": db_id, "pageSize": 300}, cfg=cfg)
-    rows = out.get("results") or []
+    rows = space_query_all(cfg, db_id, timeout=30)
     rows.sort(key=lambda r: str(r.get("时间") or ""))
     return rows
 
