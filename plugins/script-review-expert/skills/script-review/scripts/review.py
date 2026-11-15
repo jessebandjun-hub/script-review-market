@@ -1289,17 +1289,29 @@ def _record_count(cfg, db_id):
 
 
 def day_database(cfg, space_id, folder_id):
-    """当天的审核记录表「审核记录-YYYY-MM-DD」：在日期文件夹里解析/建，返回 database id。
+    """审核记录写哪张表：**固定主表优先**，主表不可用才退回按天表。
 
-    字段结构照抄主表（主表失效时自动改用已有按天表）；建表时类型偶尔退化成
-    text，末尾逐个比对自愈。
+    2026-11-15 恢复固定主表。主表节点 11-07 被删后，代码改成每天在日期文件夹里
+    新建「审核记录-YYYY-MM-DD」，于是台账位置天天漂移：管理者手里记的链接过一天
+    就对不上，同一天还可能建出两张同名表把数据劈成两半（11-15 实测 9 行写 A 表、
+    1 行写 B 表，打开 B 表只看到 1 行）。现在只认空间根目录那一张「审核记录」，
+    所有人、所有日期都写它。
 
-    同名表不止一张时按行数取最多的那张。以前直接取列表第一个，服务端排序一变
-    （建表、改名、任何一次写入都会刷新 updatedAt）就换一张写，同一天的数据被劈成
-    两半，工作台只看得见其中一半——2026-11-15 实测就是这么丢的（9 行写 A 表、
-    1 行写 B 表，管理者打开 B 表只看到 1 行）。选完当场报出来，剩下的交人工合并。
+    主表读不到（11510 节点不存在 / 12607 没权限）时才退回按天表——记录不能丢，
+    但会在终端说明，交人工去修主表。按天表的自愈逻辑保留：字段类型建表时退化
+    的情况仍可能出现。同名表不止一张时按行数取最多的那张，选完当场报出来。
     """
     master_id = (record_settings(cfg).get("database_id") or "").strip()
+    if master_id:
+        try:
+            d = space_call("space.database.get-database",
+                           {"databaseId": master_id}, timeout=30, cfg=cfg)
+            if d.get("properties"):
+                return master_id
+            say("[资料库] 固定主表一个字段都没有，本次退回按天表；请检查主表结构")
+        except SpaceError as e:
+            say(f"[资料库] 固定主表不可用（{e}），本次退回按天表，记录不会丢；"
+                f"请把主表修好（id {master_id}）")
     title = datetime.now().strftime("审核记录-%Y-%m-%d")
     try:
         data = space_call("space.workspace.list-nodes",

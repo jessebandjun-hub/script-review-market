@@ -48,18 +48,29 @@ def _say(msg):
 
 
 class Space:
-    """nodes 决定 list-nodes；counts 决定每张表的行数；fail_count 模拟读表被拒。"""
+    """nodes 决定 list-nodes；counts 决定每张表的行数；fail_count 模拟读表被拒。
 
-    def __init__(self, nodes=None, counts=None, fail_count=False):
+    v2.3.0 起 day_database() 会先试固定主表。本文件测的是「主表失效 → 退回按天表」
+    这条容灾路径，所以 master_ok 默认 False：get-database 对主表 id 抛 11510。
+    主表可用时不该走按天逻辑，那是 test_230.py 的范围。
+    """
+
+    def __init__(self, nodes=None, counts=None, fail_count=False, master_ok=False):
         self.calls = []
         self.nodes = nodes or []
         self.counts = counts or {}
         self.fail_count = fail_count
+        self.master_ok = master_ok
+        self.master = ""
+        self.children = {}
         self.created = []
 
     def __call__(self, api, body=None, timeout=0, cfg=None, **kw):
         self.calls.append((api, dict(body or {})))
         if api == "space.workspace.list-nodes":
+            pid = (body or {}).get("parentNodeId")
+            if pid and pid in self.children:
+                return {"nodes": [dict(n) for n in self.children[pid]]}
             return {"nodes": [dict(n) for n in self.nodes]}
         if api == "space.database.query-database":
             if self.fail_count:
@@ -68,6 +79,8 @@ class Space:
             n = self.counts.get(db, 0)
             return {"results": [{"_id": f"row{i}"} for i in range(n)]}
         if api == "space.database.get-database":
+            if (body or {}).get("databaseId") == self.master and not self.master_ok:
+                raise R.SpaceError("api_error", "11510 node not found")
             return {"properties": [{"name": "使用者", "type": "text"},
                                    {"name": "得分", "type": "number"}]}
         if api == "space.database.create-database":
@@ -89,6 +102,7 @@ def db_node(nid):
 
 
 def setup(space, master="MASTER"):
+    space.master = master
     R.space_call = space
     R.record_settings = lambda c=None: {"database_id": master}
     R.say = _say
@@ -147,11 +161,15 @@ ok(db == "A", "同名文档节点不参与选表", db)
 ok(sp.n("space.database.query-database") == 0, "只有一张真表，不查行数")
 
 # ---------------------------------------------------------------- 6. 建表
-print("== 6. TC-REC-DUP-13 没有表时照旧现场建（升级不能把建表弄丢）==")
-sp = setup(Space(nodes=[]))
+print("== 6. TC-REC-DUP-13 主表失效且当天没表时照旧现场建（容灾不能把建表弄丢）==")
+FOLDER = {"title": "2026-11-15", "kind": "folder", "id": "D1"}
+OLD = {"title": "审核记录-2026-11-14", "kind": "database", "id": "Y1"}
+sp = setup(Space(nodes=[FOLDER]))
+sp.children["D1"] = [OLD]      # 主表读不到时靠它当字段模板，否则建表会抛 no_template
 db = R.day_database(cfg, "SP", "FOLDER")
 ok(db == "NEWDB", "没表时建表并返回新 id", db)
 ok(sp.created and sp.created[0] == TITLE, "建出来的表名是当天日期", sp.created)
+ok(any("固定主表不可用" in s for s in SAID), "退回按天表时明确报出来，不静默降级", SAID)
 
 # ---------------------------------------------------------------- 7. 推送文案
 print("== 7. TC-WECOM-DB-01..05 记录没落账时推送正文要明说 ==")
