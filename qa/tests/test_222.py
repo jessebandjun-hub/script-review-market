@@ -226,7 +226,10 @@ if py:
        "TC-MAT-47 额度三阀门常量未动")
 else:
     q = b.get("policy", {}).get("quota", {})
-    ok(int(q.get("daily_scripts") or 0) == 2 and int(q.get("total") or -1) == 0,
+    # total=0 表示「不限」，不能写成 q.get("total") or -1（0 会被当成假值变成 -1）
+    _ds = q.get("daily_scripts")
+    _tt = q.get("total")
+    ok(int(_ds) == 2 and (_tt is not None and int(_tt) == 0),
        "TC-MAT-47 额度三阀门常量未动（分发包从 bundle 读）", str(q)[:80])
 ok(("全本40000—45000字" in dm or "不低于四万字" in dm)
    and "42000" not in dm and "四万两千" not in dm,

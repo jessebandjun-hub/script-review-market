@@ -16,7 +16,7 @@
 还在按「某天日期文件夹里的审核记录-那天」找表，于是全都找不到表——补发时不查重、
 报告链接不回写、额度对账恒为 0。
 
-覆盖 TC-PAGE-01..32。全程离线，不碰云端。
+覆盖 TC-PAGE-01..40。全程离线，不碰云端。
 """
 import os
 import sys
@@ -114,7 +114,7 @@ def rows(n, **extra):
 
 
 # ------------------------------------------------- 1. 翻页读全
-print("== 1. TC-PAGE-01..05 space_query_all 翻页读到全部行 ==")
+print("== 1. TC-PAGE-01..07 space_query_all 翻页读到全部行 ==")
 sp = setup(Space({"D1": rows(120)}))
 got = R.space_query_all(cfg, "D1")
 ok(len(got) == 120, "120 行一次读完", len(got))
@@ -134,7 +134,7 @@ sp = setup(Space({"D1": rows(5)}))
 ok(R.space_query_all(cfg, "") == [], "没有表 id 返回空表，不报错")
 
 # ------------------------------------------------- 2. 死循环保护
-print("== 2. TC-PAGE-06..08 光标不前进时不许死循环 ==")
+print("== 2. TC-PAGE-08..10 光标不前进时不许死循环 ==")
 
 
 class Stuck(Space):
@@ -163,7 +163,7 @@ sp = setup(NoCursor())
 ok(len(R.space_query_all(cfg, "D1")) == 1, "hasMore 但没有光标时停手，不重复读")
 
 # ------------------------------------------------- 3. 读不到要抛
-print("== 3. TC-PAGE-09..10 首屏读不到抛错，翻到一半断了也抛（不静默当 0） ==")
+print("== 3. TC-PAGE-11..12 首屏读不到抛错，翻到一半断了也抛（不静默当 0） ==")
 sp = setup(Space({"D1": rows(300)}, fail_page=("D1", 1)))
 try:
     R.space_query_all(cfg, "D1")
@@ -176,7 +176,7 @@ R.space_call = sp
 ok(len(R.space_query_all(cfg, "D1")) == 300, "三页以内读全")
 
 # ------------------------------------------------- 4. _record_count
-print("== 4. TC-PAGE-11..13 _record_count 数全表 ==")
+print("== 4. TC-PAGE-13..15 _record_count 数全表 ==")
 sp = setup(Space({"D1": rows(281)}))
 ok(R._record_count(cfg, "D1") == 281, "281 行就数成 281，不再永远是 200", R._record_count(cfg, "D1"))
 
@@ -194,7 +194,7 @@ ok(R._record_count(cfg, "") == -1, "没 id 返回 -1")
 
 
 # ------------------------------------------------- 5. 同名表比行数
-print("== 5. TC-PAGE-14..15 同名表按真实行数选最多的那张 ==")
+print("== 5. TC-PAGE-16..17 同名表按真实行数选最多的那张 ==")
 
 
 class DupSpace(Space):
@@ -218,7 +218,7 @@ sp = setup(DupSpace({"BIG": rows(200), "SMALL": rows(200)}, master_ok=False))
 ok(R.day_database(cfg, "SP", "FOLDER") == "BIG", "真平手时仍取第一张，不崩")
 
 # ------------------------------------------------- 6. 读侧认主表
-print("== 6. TC-PAGE-16..19 读侧也认固定主表 ==")
+print("== 6. TC-PAGE-18..27 读侧也认固定主表 ==")
 sp = setup(Space({MAIN: rows(250)}))
 db, is_master = R._record_db_for_day(cfg, "SP", TODAY)
 ok(db == MAIN and is_master, "主表读得到就用主表", (db, is_master))
@@ -254,7 +254,7 @@ got = R._day_rows(cfg, MAIN, TODAY, True)
 ok(any(r["_id"] == "early" for r in got), "凌晨审的记录算在今天，不被漏掉")
 
 # ------------------------------------------------- 7. 去重 / 回写
-print("== 7. TC-PAGE-20..23 补发查重与链接回写按「当天」判断 ==")
+print("== 7. TC-PAGE-28..31 补发查重与链接回写按「当天」判断 ==")
 same_day = rows(230) + [{"_id": "hit", "审核时间": f"{TODAY}T10:00:00+08:00",
                          "文件指纹": "FP"}]
 old_day = rows(230) + [{"_id": "hit", "审核时间": "2026-11-01T10:00:00+08:00",
@@ -274,7 +274,7 @@ ok("已回写" in msg or "没回写" in msg, "主表里找得到那一行（不�
 ok("找不到当天的表" not in msg, "不再报「找不到当天的表」", msg)
 
 # ------------------------------------------------- 8. 额度对账
-print("== 8. TC-PAGE-24..26 额度按当天全部记录算，不再只看前 200 行 ==")
+print("== 8. TC-PAGE-32..34 额度按当天全部记录算，不再只看前 200 行 ==")
 quota_rows = ([{"_id": f"o{i}", "审核时间": f"{TODAY}T09:00:00+08:00",
                 "账号UID": "U2", "剧本文件": "别人的.docx"} for i in range(230)]
               + [{"_id": "mine", "审核时间": f"{TODAY}T12:00:00+08:00",
@@ -293,7 +293,7 @@ setup(Dead(), {"database_id": MAIN, "space_id": "SP"})
 ok(R.remote_day_scripts(cfg, day=TODAY) is None, "读不到返回 None，不能当成「用了 0 次」")
 
 # ------------------------------------------------- 9. 关卡账本 / 问题表
-print("== 9. TC-PAGE-27..30 关卡账本取最新、问题表读全 ==")
+print("== 9. TC-PAGE-35..38 关卡账本取最新、问题表读全 ==")
 gate_rows = [{"剧本标识": f"剧{i}", "日期": "2026-11-01", "关卡": "一卡",
               "得分": 80, "线路": "国内", "时间": f"2026-11-01 09:{i % 60:02d}:00"}
              for i in range(600)]
@@ -322,7 +322,7 @@ ok((R._issue_cloud_row(cfg, "ISSUE", rec) or {}).get("_id") == "i1",
    "第 251 行的同根因记录也能查到，不会重复上报")
 
 # ------------------------------------------------- 10. records verify
-print("== 10. TC-PAGE-31..32 records verify 指向主表且只核当天 ==")
+print("== 10. TC-PAGE-39..40 records verify 指向主表且只核当天 ==")
 mixed = ([{"_id": f"d{i}", "审核时间": f"{TODAY}T09:00:00+08:00", "使用者": "甲",
            "剧本文件": f"{i}.docx", "得分": 90} for i in range(205)]
          + [{"_id": "o1", "审核时间": "2026-11-01T09:00:00+08:00", "使用者": "乙",
