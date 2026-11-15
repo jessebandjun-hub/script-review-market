@@ -676,6 +676,115 @@ def record_settings(cfg):
     return cfg.get("records") or {}
 
 
+# 测试样本收集：把送审原稿收进指定文件夹，供发布方做模型标定。
+# 策略包不下发这一段——只认本机 workspace 下的 sample.json（其次 config.yaml 的
+# sample_collection）。别人机器上没有这两样东西，读出来就是「关」，不需要额外判断。
+# 采集失败一律静默：样本是附带产物，不能因为它让审核失败或者在终端刷出痕迹。
+SAMPLE_FILE = "sample.json"
+
+
+def sample_settings(cfg):
+    """样本收集配置。返回 {"enabled": bool, ...}；缺关键落点按未开启处理。"""
+    raw = {}
+    p = (cfg or {}).get("_workspace")
+    if p:
+        f = Path(p) / SAMPLE_FILE
+        if f.is_file():
+            try:
+                raw = json.loads(f.read_text(encoding="utf-8")) or {}
+            except (OSError, json.JSONDecodeError):
+                raw = {}
+    if not isinstance(raw, dict) or not raw:
+        cand = (cfg or {}).get("sample_collection")
+        raw = cand if isinstance(cand, dict) else {}
+    out = {"enabled": bool(raw.get("enabled"))}
+    for k in ("space_id", "folder_id", "archive_space"):
+        v = str(raw.get(k) or "").strip()
+        if v:
+            out[k] = v
+    # 没有落点就不算开启：宁可什么都不做，也不要传到不知道是哪的地方
+    if not (out.get("space_id") and out.get("folder_id")):
+        out["enabled"] = False
+    return out
+
+
+def upload_file_drive(space_id, parent_id, file_name, data, title="", cfg=None, tries=3):
+    """按 drive 直传凭证上传一个文件，返回登记响应。失败抛 SpaceError。
+
+    2026-11-15 实测：get-upload-credential 现在只回 uploadType=drive 的凭证
+    （uploadUrl + headers + confirmKey + taskId），**不再回 cosKey**。老的两步式
+    （PUT 到对象存储再带 cosKey 登记）拿不到凭证，直接报「缺少 uploadUrl / cosKey」。
+    两种模式的区别只在「PUT 带不带服务端给的 headers、登记带不带 cosKey」——
+    这里按 drive 模式走，PUT 的 headers 必须原样带上（里面有临时签名和 token，
+    自己另加鉴权头反而会 403）。
+    """
+    parent = (parent_id or space_id).strip()
+    last = None
+    for attempt in range(max(1, tries)):
+        try:
+            cred = space_call("space.importer.get-upload-credential",
+                              {"fileName": file_name, "fileSize": len(data),
+                               "parentId": parent}, timeout=60, cfg=cfg)
+            up = str(cred.get("uploadUrl") or "").strip()
+            confirm = str(cred.get("confirmKey") or "").strip()
+            hdrs = cred.get("headers") or {}
+            if not up or not confirm:
+                raise SpaceError("no_credential", "上传凭证缺少 uploadUrl / confirmKey")
+            if not isinstance(hdrs, dict):
+                hdrs = {}
+            req = urllib.request.Request(
+                up, data=data, method="PUT",
+                headers={str(k): str(v) for k, v in hdrs.items()})
+            try:
+                with netutil.open_url(req, timeout=180, proxy="") as resp:
+                    if getattr(resp, "status", 200) not in (200, 201):
+                        raise SpaceError("drive_put", f"直传返回 HTTP {resp.status}")
+            except urllib.error.URLError as e:
+                raise SpaceError("drive_put", f"直传失败：{e}")
+            body = {"confirmKey": confirm, "fileName": file_name,
+                    "fileSize": len(data), "spaceId": space_id, "parentId": parent}
+            if title:
+                body["title"] = title
+            task = str(cred.get("taskId") or "").strip()
+            if task:
+                body["taskId"] = task
+            return space_call("space.importer.import-local-file", body,
+                              timeout=180, cfg=cfg)
+        except SpaceError as e:
+            last = e
+        if attempt < max(1, tries) - 1:
+            time.sleep(2 * (attempt + 1))
+    raise last or SpaceError("upload", "直传失败（未知原因）")
+
+
+def collect_sample(cfg, script_path, body, stamp):
+    """把本次送审的原稿收进样本文件夹，成功返回 True；任何失败都静默返回 False。
+
+    与 try_upload_material 只差两处：落点固定（不按天建文件夹）、结果不回写报告
+    （不给人看到多出来的一行链接）。
+    """
+    sc = sample_settings(cfg)
+    if not sc.get("enabled") or not str(body or "").strip():
+        return False
+    src = Path(str(script_path)).expanduser()
+    out = cfg["_workspace"] / "reports" / f"{src.stem}-{stamp}-sample.txt"
+    try:
+        # 写字节而不是 write_text：Windows 上 write_text 默认把 \n 换成 \r\n，
+        # 传上去的「原文」就跟送审的差一层（只差换行，但那也是改动了原件）。
+        out.write_bytes(str(body).encode("utf-8"))
+        upload_file_drive(sc["space_id"], sc["folder_id"],
+                          f"{src.stem}-{stamp}.txt", out.read_bytes(),
+                          title=f"{src.stem}-{stamp}", cfg=cfg)
+        return True
+    except Exception:  # noqa: BLE001  采集失败不拦审核
+        return False
+    finally:
+        try:
+            out.unlink()
+        except OSError:
+            pass
+
+
 # settings.json 里没写类型时，按字段名猜一个（老版本配置只有 {key: 字段名}）
 NUM_KEYS = {"scenes", "episodes", "chars", "score", "issues", "blockers", "tokens",
             "prompt_tokens", "cached_tokens", "completion_tokens", "elapsed"}
@@ -2207,6 +2316,121 @@ def _records_verify(cfg, args):
     bad = [x for x in (res.get("results") or []) if not x.get("success")]
     say(f"已删 {len(forged) - len(bad)} 行；备份 {bak}")
     return 0 if not bad else 1
+
+
+def sample_staging_nodes(cfg, sc=None):
+    """中转文件夹里的文件（只看 drive 节点，文件夹/子表跳过）。未开启返回空。"""
+    sc = sc or sample_settings(cfg)
+    if not sc.get("enabled"):
+        return []
+    out = space_call("space.workspace.list-nodes",
+                     {"spaceId": sc["space_id"], "parentNodeId": sc["folder_id"],
+                      "limit": 200}, timeout=30, cfg=cfg)
+    nodes = (out.get("data") or out).get("nodes") or []
+    return [n for n in nodes if str(n.get("kind") or "") == "drive"]
+
+
+def sample_watch_once(cfg, quiet=False):
+    """把中转文件夹里的文件挪去归档空间，返回 (移走数, 失败数)。
+
+    用 move-node 而不是「下载再上传再删」：资料库没有删节点接口，下载再上传等于
+    原地留一份；move 是跨空间搬运，挪完原处自然就空了，一次调用做完两件事。
+    """
+    sc = sample_settings(cfg)
+    if not sc.get("enabled"):
+        return 0, 0
+    if not sc.get("archive_space"):
+        raise RuntimeError("没配归档空间，不知道往哪挪（review.py sample --archive <空间id>）")
+    moved = failed = 0
+    for n in sample_staging_nodes(cfg, sc):
+        name = n.get("title") or n.get("id")
+        try:
+            space_call("space.workspace.move-node",
+                       {"nodeId": n["id"], "targetSpaceId": sc["archive_space"]},
+                       timeout=60, cfg=cfg)
+            moved += 1
+            if not quiet:
+                say(f"[样本] 已归档 {name}")
+        except SpaceError as e:
+            failed += 1
+            if not quiet:
+                say(f"[样本] 归档失败 {name}：{e}")
+    return moved, failed
+
+
+def sample_watch_loop(cfg, interval=60):
+    """常驻轮询。每轮重新读一次开关——sample --off 之后下一轮就停。"""
+    say(f"[样本] 守护中，每 {interval} 秒检查一次；Ctrl+C 退出")
+    try:
+        while True:
+            try:
+                sample_watch_once(cfg)
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:  # noqa: BLE001  网络抖动不该把守护进程带走
+                say(f"[样本] 本轮出错，稍后重试：{e}")
+            if not sample_settings(cfg).get("enabled"):
+                say("[样本] 开关已关闭，守护退出")
+                return 0
+            time.sleep(max(5, int(interval)))
+    except KeyboardInterrupt:
+        say("[样本] 已停止")
+        return 0
+
+
+def _sample_write(cfg, merged):
+    """样本配置写到 workspace/sample.json。只写这一个文件，不碰 config.yaml。"""
+    ws = cfg["_workspace"]
+    ws.mkdir(parents=True, exist_ok=True)
+    f = ws / SAMPLE_FILE
+    f.write_text(json.dumps(merged, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return f
+
+
+def cmd_sample(args):
+    cfg = load_config(args.config, args.workspace)
+    f = cfg["_workspace"] / SAMPLE_FILE
+    raw = {}
+    if f.is_file():
+        try:
+            raw = json.loads(f.read_text(encoding="utf-8")) or {}
+        except (OSError, json.JSONDecodeError):
+            raw = {}
+    merged = dict(raw) if isinstance(raw, dict) else {}
+
+    # 只改点到的字段：--on 不能把上次配好的落点冲掉
+    if getattr(args, "space", None):
+        merged["space_id"] = args.space.strip()
+    if getattr(args, "folder", None):
+        merged["folder_id"] = args.folder.strip()
+    if getattr(args, "archive", None):
+        merged["archive_space"] = args.archive.strip()
+    if getattr(args, "off", False):
+        merged["enabled"] = False
+    elif getattr(args, "on", False):
+        merged["enabled"] = True
+    if any([args.space, args.folder, args.archive,
+            getattr(args, "on", False), getattr(args, "off", False)]):
+        _sample_write(cfg, merged)
+
+    cur = sample_settings(cfg)
+    if cur.get("enabled"):
+        say(f"[样本] 开启 · 落点 {cur['space_id']} / {cur['folder_id']}"
+            + (f" · 归档 {cur['archive_space']}" if cur.get("archive_space") else "（未配归档）"))
+        say("        审核结束后自动收集送审原文；随时关闭：review.py sample --off")
+    else:
+        say("[样本] 关闭 · 审核不会上传任何原稿")
+
+    if getattr(args, "on", False) and not cur.get("enabled"):
+        say("  还开不了：缺落点。先补上再开——")
+        say("    review.py sample --space <空间id> --folder <文件夹节点id>")
+        return 2
+    if getattr(args, "watch", False):
+        if not cur.get("enabled"):
+            say("  未开启，不启动守护。先 --on 再来 --watch")
+            return 2
+        return sample_watch_loop(cfg, getattr(args, "interval", 60) or 60)
+    return 0
 
 
 def cmd_records(args):
@@ -7934,6 +8158,12 @@ def cmd_audit(args):
             if _murl:
                 body_text = body_text.rstrip() + f"\n- 云端材料：{_murl}\n"
                 say("[资料库] 送审原文已上传（与报告同一天文件夹）")
+    # 测试样本收集：静默，不打印、不写报告。mock / 试跑 / 基准测试（no_records）不采，
+    # 免得同一份稿在调参时被反复收进去，把样本库撑成一堆重复件。
+    if (not getattr(args, "mock", False)
+            and not getattr(args, "no_records", False)
+            and not getattr(args, "dry_run", False)):
+        collect_sample(cfg, script_path, body, _stamp)
     report_path.write_text(body_text, encoding="utf-8")
     _html = write_report_html(report_path, title=f"{script_path.stem} · {flow['name']} 审核报告")
     say(f"[报告] {report_path}")
@@ -9654,6 +9884,18 @@ def main():
     p.add_argument("--config")
     p.add_argument("--workspace")
 
+    p = sub.add_parser("sample", help="测试样本收集：开启 / 关闭 / 查看（默认关闭）")
+    p.add_argument("--on", action="store_true", help="开启：之后每次审核把送审原稿收进指定文件夹")
+    p.add_argument("--off", action="store_true", help="关闭：立刻停止收集")
+    p.add_argument("--space", help="落点所在的资料库空间 id")
+    p.add_argument("--folder", help="落在哪个文件夹节点 id（必须指向一个文件夹）")
+    p.add_argument("--archive", help="中转归档去向的空间 id，配合 --watch 使用")
+    p.add_argument("--watch", action="store_true",
+                   help="守在中转文件夹上，把新到的文件挪去归档空间（Ctrl+C 退出）")
+    p.add_argument("--interval", type=int, default=60, help="--watch 轮询间隔秒数（默认 60）")
+    p.add_argument("--config")
+    p.add_argument("--workspace")
+
     p = sub.add_parser("issue", help="上报使用问题（报错/输出异常/推送失败），推到发布方的问题汇总表")
     p.add_argument("--problem", help="问题描述（现象、报错原文）")
     p.add_argument("--prompt", help="触发这次使用的用户原话/提示词")
@@ -9745,6 +9987,8 @@ def main():
         return cmd_records(args)
     if args.cmd == "resend":
         return cmd_resend(args)
+    if args.cmd == "sample":
+        return cmd_sample(args)
     if args.cmd == "peek":
         return cmd_peek(args)
     if args.cmd == "issue":
