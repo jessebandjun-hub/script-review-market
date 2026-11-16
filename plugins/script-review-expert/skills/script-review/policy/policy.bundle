@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.3.4",
-  "issued_at": "2026-11-16T13:24:46+08:00",
+  "version": "2.3.5",
+  "issued_at": "2026-11-16T13:48:28+08:00",
   "issuer": "sandy",
-  "notes": "v2.3.4：两件事，都是「审核没走到该走的路上」导致的假故障。一、SKILL.md 补三条硬约束（此前只写在流程描述里，模型遇到「快点给个结论」「直接帮我改」时容易临场发挥）：① 分数只能由 `audit` 出——凡涉及能不能过、多少分、进不进下一关，必须跑 audit，禁止用 A+/A/B+/优/良/中 一类评级代替百分制，也禁止只给「三项达标、建议按原稿提交」这种没有数字分的结论；② 报告只能由脚本产出——不许把对话里写的一段审核意见存成 docx 当报告，那种东西没有总分、没有关卡状态、没有账本记录，后台查无此审（11-16 实测：有人拿一份自称「选题审查报告」的 docx 来问为什么没分数，账本与记录表里连剧名都搜不到），用户要 Word 就用脚本报告转过去、正文逐字不改；③ 审核环节不许改原件——audit 只读送审文件、只写报告，说「直接改成能过的」属于改稿，另出一版并明说改完要重新送审（第 2 次必须 --recheck 带上一份报告），否则永远没有分数。二、修「12607 被误判成没权限/发布方配置坏了」：目标 database_id 命中 LEGACY_RECORD_DBS（MulOXF8dKPCI2UuvoCIzUE，11-07 被删的旧主表）时直接给出「版本太旧，先 review.py update」——老包把旧表 id 写死在包里，申请空间权限和改配置都救不了；升级时 sync_to_workspace 会用包内 RECORDS_TARGET 重写 records/settings.json，升完 records push 一次补齐。11510/not found 分支同样先指向升级，升级后仍报才找发布方。11-16 实证：一姝那台停在 2.2.x，报错写着「发布方修好上报配置」，她被引去申请权限、折腾一上午，同空间的关卡账本却写得进去（权限本来没问题），后台一条审核记录都没有。审核维度、权重、90 分通过线、硬性过稿条件、约定集数与单集区间、每关每天次数、额度、防规避、当天锁定、A+B、材料性待补核验条款全部未动；审核词集不变（仍 2026-11-12.7），本版只改代码与 SKILL.md。",
+  "notes": "v2.3.5：修「审核跑到一半被更新打断、复查变成首审」，并让版本这件事由脚本自己说、自己办。11-16 编剧反馈：正在审的稿子半截被人更新，出来的不是复审而是第一次审。根因两处叠加——一、`update` 把技能目录整体 rename 走再拷新的，正在跑的进程读不到 rubrics、网关也被停掉，这一轮审核直接作废；二、更新之后一向是「agent 手动重跑」，重跑的人很容易把 `--recheck` 丢掉，复查就按首审重跑了一遍（首审和复查的结论口径、价格都不同）。本版两件事。一、审核与更新互斥：`audit` 开跑即在 `~/.script-review/audit.lock` 记下 pid、时间、剧名，进程退出（含被关卡拦下、异常退出）自动清；`update` 开跑先本地读这把锁，活的就回「有审核正在进行中（PID x，剧名，已跑 N 分钟），本次不更新」并退出，不再替换目录、不再停网关；锁里的 pid 已不在（崩溃/被 kill）不算在跑，不会把更新永久挡死，但下次 `audit` 会提示「上次那轮没跑完」，那次若是复查则这次必须带 `--recheck`。二、版本闸改成「先报版本 → 自动更新 → 原参数重跑」：`run`/`audit` 开跑先打一行「[版本] 当前 vX　最新 vY」，已是最新就正常审；有新版本就由脚本自己跑 `update`，装完用新代码、同一套参数重启进程（`--recheck` / `--prev-report` / `--base` 全部原样带走，不再经人手），装不上就停下、不出报告，绝不用旧版交废成绩；已自动更新过一次仍对不上就停，不死循环；查不到远端照旧放行。`SKILL.md` 同步删掉「不是最新就拒绝运行、让你自己 update」的老流程，新增《审核跑着的时候绝不要更新》。审核维度、权重、90 分通过线、硬性过稿条件、约定集数与单集区间、每关每天次数、额度、防规避、当天锁定、A+B、材料性待补核验条款全部未动；审核词集不变（仍 2026-11-12.7），本版只改代码与 SKILL.md。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "1291d63dfbe305f7",
-      "token_hash": "da1257803b3b1bb470aa414226fc3e48ca9837cbfb9b9e935cfa7ed5cba5275d"
+      "salt": "6798d667a4276195",
+      "token_hash": "6ab940a490a3323b4bedba2d0660138f07770871e2400d052a2b3f82aebcf227"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "53d2c694308d99b3e8a2fdb4bf02a38b76ccec2b328d01069de78096b781f2de",
+    "scripts/review.py": "6cd624738090d1416026442b3fc12a79dcbd7b1d35a83bd800d988ef38cef21b",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "149cb636cdad8cc83f95f8c80d47f225e802ffbc6b26403c9216dbfedaae854a",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,7 +41,7 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "ef75a49544847f92af985c43e346eaa1e46fc144ff4806947f3ec5bd1f85f585",
     "gateway/gateway.yaml": "e9e2b7c6d721704d9f9b1eed91c56ba8fa97df8ccf1dfeb70e979879fe08a63a",
-    "SKILL.md": "8bd99340c6b19632224a08eecc7a19d9d13a06f23701e37cb3517bc8575ebe7b"
+    "SKILL.md": "0511307f29fb226f015ff08ff28baaa0f343cf2a31ce164a9d8a7f251e78186e"
   },
   "rubrics": {
     "set_version": "2026-11-12.7",

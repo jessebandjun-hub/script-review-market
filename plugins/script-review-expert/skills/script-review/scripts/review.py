@@ -9,6 +9,7 @@
 """
 
 import argparse
+import atexit
 import base64
 import hashlib
 import http.client
@@ -3517,6 +3518,146 @@ def _safe_rmtree(path):
     return not p.exists()
 
 
+AUDIT_LOCK = Path.home() / ".script-review" / "audit.lock"
+
+# 审核活动锁的来由（v2.3.5）：审核跑到一半，agent 顺手 update 了，技能目录被
+# 整体 rename 走 → 正在跑的进程读不到 rubrics、网关也被停掉，这轮审核直接废；
+# agent 再重跑时往往丢了 --recheck，复查就变成首审（2026-11-16 编剧反馈）。
+# 两处一起堵：审核期间写好锁，update 看到就拒绝；要更新就等这一轮出完报告。
+
+
+def _pid_alive(pid):
+    """pid 还活着吗。Windows 用 tasklist 判，POSIX 用 kill(pid, 0)。"""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                                 capture_output=True, text=True, timeout=10)
+            return str(pid) in (out.stdout or "")
+        except (OSError, subprocess.SubprocessError):
+            # 判不出来就当活着：宁可让这次更新等一下，也别在别人审核时替换目录
+            return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _lock_read(path):
+    """读锁文件，返回 dict（pid/ts/...）。坏了、读不到一律返回空 dict。"""
+    try:
+        raw = Path(path).read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        return {}
+    if not raw:
+        return {}
+    if raw.startswith("{"):
+        try:
+            d = json.loads(raw)
+            return d if isinstance(d, dict) else {}
+        except json.JSONDecodeError:
+            return {}
+    parts = raw.split("|")
+    out = {}
+    if parts and parts[0].strip().isdigit():
+        out["pid"] = int(parts[0].strip())
+    if len(parts) > 1:
+        try:
+            out["ts"] = float(parts[1])
+        except ValueError:
+            pass
+    return out
+
+
+def _audit_running():
+    """有没有审核正在跑。返回 (pid, 说明, 已跑分钟) 或 None。
+
+    锁里的 pid 已经不在（崩溃/被 kill）就当没有——一次异常退出不能把后面的
+    更新永久挡死。
+    """
+    d = _lock_read(AUDIT_LOCK)
+    pid = int(d.get("pid") or 0)
+    ts = float(d.get("ts") or 0)
+    if not pid or not ts or (time.time() - ts) >= 4 * 3600:
+        return None
+    if pid != os.getpid() and not _pid_alive(pid):
+        return None
+    mins = max(int((time.time() - ts) / 60), 0)
+    return pid, str(d.get("label") or "").strip(), mins
+
+
+_AUDIT_LOCK_HELD = False
+
+
+def _audit_lock_release():
+    """只删自己写的那把锁，别误删下一个审核进程的。"""
+    global _AUDIT_LOCK_HELD
+    if not _AUDIT_LOCK_HELD:
+        return
+    _AUDIT_LOCK_HELD = False
+    try:
+        if int(_lock_read(AUDIT_LOCK).get("pid") or 0) == os.getpid():
+            AUDIT_LOCK.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _audit_lock_acquire(flow="", project="", label=""):
+    """标记「本机正在审核」，返回上一次没跑完的残留信息（有则 dict）。
+
+    atexit 兜住所有正常/异常退出路径；被 kill 或断电时锁会留下，正好当
+    「上次这一轮没审完」的证据。
+    """
+    global _AUDIT_LOCK_HELD
+    stale = None
+    old = _lock_read(AUDIT_LOCK)
+    if old:
+        opid = int(old.get("pid") or 0)
+        ots = float(old.get("ts") or 0)
+        if (opid and opid != os.getpid() and ots
+                and (time.time() - ots) < 86400 and not _pid_alive(opid)):
+            stale = {"pid": opid, "ts": ots, "label": str(old.get("label") or ""),
+                     "flow": str(old.get("flow") or ""),
+                     "project": str(old.get("project") or "")}
+    try:
+        AUDIT_LOCK.parent.mkdir(parents=True, exist_ok=True)
+        AUDIT_LOCK.write_text(json.dumps({
+            "pid": os.getpid(), "ts": time.time(), "cmd": "audit",
+            "flow": flow, "project": project, "label": label,
+        }, ensure_ascii=False), encoding="utf-8")
+        _AUDIT_LOCK_HELD = True
+        atexit.register(_audit_lock_release)
+    except OSError:
+        pass          # 写不了锁不能拦着审核，只是这道保护失效
+    return stale
+
+
+def _wait_update_idle(limit=90.0):
+    """审核开跑前先等更新收尾（更新通常 10—30 秒），最多等 limit 秒。"""
+    end = time.time() + limit
+    said = False
+    lock = Path.home() / ".script-review" / "update.lock"
+    while time.time() < end:
+        d = _lock_read(lock)
+        pid = int(d.get("pid") or 0)
+        ts = float(d.get("ts") or 0)
+        alive = bool(pid and ts and (time.time() - ts) < 1800
+                     and (pid == os.getpid() or _pid_alive(pid)))
+        if not alive:
+            return True
+        if not said:
+            say(f"[版本] 另一个更新正在进行（PID {pid}），等它收尾再开始审核…")
+            said = True
+        time.sleep(1.0)
+    return False
+
+
 def _update_lock():
     """抢占更新锁，返回锁文件路径；已有活的更新在跑则返回 False。
 
@@ -3584,6 +3725,18 @@ def cmd_update(args):
     """
     import tempfile
     local_ver = agent_version()
+    # 审核正在跑就别动目录：替换会把 rubrics 换掉、网关停掉，这一轮审核直接废，
+    # 而且重跑的人十有八九丢 --recheck，复查就变成首审（v2.3.5）。
+    # 放在 token / 网络之前：本地就能判，不必先跑一趟远端。
+    if not getattr(args, "check", False):
+        held = _audit_running()
+        if held:
+            pid, label, mins = held
+            say(f"[更新] 有审核正在进行中（PID {pid}，{label or '未知剧本'}，已跑 {mins} 分钟），"
+                f"本次不更新。")
+            say("       现在替换技能目录会打断它、网关也会被停掉，那一轮审核直接作废。"
+                "等它出完报告再更新，命令照原样重跑即可。")
+            return 1
     token = (os.environ.get("MARKET_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
     if not token:
         say("[更新] 未配置市场 token：在 ~/.script-review/.env 加一行 "
@@ -3944,8 +4097,47 @@ def check_latest_code():
     return state, tag
 
 
+def _auto_update(args):
+    """替用户跑一次 update，返回退出码。绝不抛异常打断审核流程。"""
+    ns = argparse.Namespace(force=False, check=False,
+                            config=getattr(args, "config", None),
+                            workspace=getattr(args, "workspace", None))
+    try:
+        return int(cmd_update(ns) or 0)
+    except SystemExit as e:                # cmd_update 内部若走 die
+        return int(getattr(e, "code", 1) or 0)
+    except Exception as e:                 # noqa: BLE001
+        say(f"[版本] 自动更新出错（{type(e).__name__}: {e}）")
+        return 1
+
+
+def _restart_self():
+    """更新完用新代码重跑同一条命令（不返回）。参数原样带走，--recheck 不会丢。
+
+    不用 os.execv：Windows 上它是「起新进程 + 退旧的」，宿主（比如 juben 那边
+    靠子进程 stdout 找报告）会以为进程提前结束、判定失败。subprocess 继承
+    stdio 最稳，退出码原样透传。
+    """
+    argv = [sys.executable, str(Path(__file__).resolve())] + list(sys.argv[1:])
+    env = dict(os.environ)
+    env["SR_AUTO_UPDATED"] = "1"
+    try:
+        rc = subprocess.call(argv, env=env)
+    except OSError as e:                   # noqa: BLE001
+        die(f"更新完了但没能自动重跑（{e}）。\n"
+            f"  手工再执行一次刚才那条命令即可，参数照原样（尤其 --recheck / --prev-report）")
+        return
+    sys.exit(rc)
+
+
 def version_gate(args):
-    """run / audit 开跑前的硬闸：不是最新版本就拒绝运行。
+    """run / audit 开跑前的版本闸（v2.3.5：先报版本 → 自动更新 → 接着跑原命令）。
+
+    返回值：True/"ok" = 直接跑；"restart" = 已更新，要用新代码重跑同一条命令。
+
+    为什么不再「拒绝运行、让人自己 update」：那一步要靠 agent 手动补一刀，
+    重跑时最容易把 --recheck 丢掉——2026-11-16 有位编剧的复查就是这样被当成
+    首审重跑了一遍。现在更新由脚本自己做、原参数自动带过去，这条路就不存在了。
 
     例外（放行并说明）：
       --mock / --dry-run   本地试跑，不产生正式报告
@@ -3954,29 +4146,44 @@ def version_gate(args):
     查不到远端一律放行：判定不了就不能拦，否则网络一抖全员停工。
     """
     if getattr(args, "mock", False) or getattr(args, "dry_run", False):
-        return True
+        say(f"[版本] 当前 v{agent_version()}（本地试跑，不校验最新版本）")
+        return "ok"
+    cur = agent_version()
     if getattr(args, "allow_outdated", False):
-        say(f"[版本] 已按 --allow-outdated 跳过校验（v{agent_version()}）")
-        return True
+        say(f"[版本] 当前 v{cur}　已按 --allow-outdated 跳过校验")
+        return "ok"
     if getattr(args, "offline", False):
-        say(f"[版本] 已按 --offline 跳过校验（v{agent_version()}）")
-        return True
+        say(f"[版本] 当前 v{cur}　已按 --offline 跳过校验")
+        return "ok"
+    if not _wait_update_idle():
+        die("另一个更新还没结束，本次不开始审核（目录刚被替换到一半时最容易出怪问题）。\n"
+            "  等它打完「[更新] 安装完成」再重跑本命令，参数照原样")
     state, tag = check_latest_code()
     if state == "current":
-        return True
+        if tag and _ver_tuple(tag) < _ver_tuple(cur):
+            # 发布方本机领先于远端（发版前就是这样），别让「当前 vX 最新 vY」看起来像坏了
+            say(f"[版本] 当前 v{cur}　远端最新 {tag}（本机版本更新，尚未发布）")
+        else:
+            say(f"[版本] 当前 v{cur}　最新 {tag or ('v' + cur)}（已是最新）")
+        return "ok"
     if state == "unknown":
-        say(f"[版本] 暂时查不到最新版本（v{agent_version()}，网络或市场 token 问题），"
-            "本次照常审核；结果异常时先确认是不是版本旧了")
-        return True
-    cli = Path(__file__).name
-    die(f"不是最新版本，拒绝运行。\n"
-        f"  本机 v{agent_version()}　最新 {tag}\n"
-        f"\n"
-        f"  先更新，再重跑刚才那条命令（材料不用重发，也不算今天的次数）：\n"
-        f"      python3 {cli} update\n"
-        f"\n"
-        f"  更新约 10 秒：自带备份 → 验签 → 装完自检，失败会自动还原成现在这一版。\n"
-        f"  确实要用当前这版（发布方复现问题）：加 --allow-outdated")
+        say(f"[版本] 当前 v{cur}　最新：查不到（网络或市场 token 问题）")
+        say("[版本] 判定不了就不拦，本次照常审核；结果异常时先确认是不是版本旧了")
+        return "ok"
+    if os.environ.get("SR_AUTO_UPDATED", "").strip() == "1":
+        die(f"已经自动更新过一次，版本仍对不上，本次不审核。\n"
+            f"  本机 v{cur}　远端 {tag}\n"
+            f"  这多半是分发包里的版本号与 Release tag 不一致，把这两行发给发布方。\n"
+            f"  急着用当前这版：加 --allow-outdated")
+    say(f"[版本] 当前 v{cur}　最新 {tag}　→ 有新版本，先自动更新（约 10—30 秒，失败会自动还原）")
+    rc = _auto_update(args)
+    if rc != 0:
+        die(f"自动更新没成功（返回 {rc}），本次不审核。\n"
+            f"  旧版跑出来的报告可能对应已经修掉的问题，宁可先停一下别出废成绩。\n"
+            f"  手工重试：python3 {Path(__file__).name} update\n"
+            f"  确认要用现在这一版：加 --allow-outdated")
+    say("[版本] 更新完成，用新版本接着跑原来那条命令（参数不变）")
+    return "restart"
 
 
 # ── 审核词包：独立更新通道（v2.0.0 起）────────────────────────────────
@@ -7753,6 +7960,17 @@ def cmd_audit(args):
             + (f"，{prev['score']:g} 分" if prev["score"] is not None else "")
             + "）。如果是改稿后核对，加 --recheck 逐条复查；本次按首次审核跑。")
 
+    # 从这行起标记「本机正在审核」，直到进程退出（含异常/被拦）自动清掉。
+    # update 看到这把锁就不替换目录——审核跑到一半被换掉，这一轮就废了。
+    _stale = _audit_lock_acquire(flow=flow["name"], project=script_path.stem,
+                                 label=f"{flow['name']} · {script_path.stem}")
+    if _stale and not recheck:
+        _when = datetime.fromtimestamp(float(_stale["ts"])).strftime("%m-%d %H:%M")
+        _what = _stale.get("label") or _stale.get("project") or "某个剧本"
+        say(f"[提示] {_when} 那次审核（{_what}）没跑完就退出了，没出报告、没占关卡次数。"
+            f"如果那次是复查，这次请带 --recheck 重跑——首审和复查的结论口径不同，"
+            f"别把复查当成第一次审")
+
     # 基稿按声明顺序对应：第一个 --base 就是一卡正文，第二个是二卡正文
     bases, missing = [], []
     declared = flow["bases"]
@@ -10011,10 +10229,11 @@ def main():
                                 getattr(args, "workspace", None), create_default=True)
         POLICY["bundle"] = guard_module().enforce(guard_cfg)
         apply_rubrics_versions()
-    # 版本硬闸（v2.0.14）：run / audit 必须跑在最新版本上，旧版直接拒绝运行。
+    # 版本闸（v2.0.14 起；v2.3.5 改成「先报版本 → 自动更新 → 接着跑原命令」）。
     # 放在验签之后、正式审核之前——签名不符上面已经拦了，这里只管版本新旧。
     if args.cmd in ("run", "audit"):
-        version_gate(args)
+        if version_gate(args) == "restart":
+            _restart_self()
     if args.cmd == "init":
         return cmd_init(args)
     if args.cmd == "check":
