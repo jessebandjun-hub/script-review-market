@@ -677,24 +677,38 @@ def record_settings(cfg):
 
 
 # 测试样本收集：把送审原稿收进指定文件夹，供发布方做模型标定。
-# 策略包不下发这一段——只认本机 workspace 下的 sample.json（其次 config.yaml 的
-# sample_collection）。别人机器上没有这两样东西，读出来就是「关」，不需要额外判断。
+# v2.3.3 起包内也带一份 sample.json（默认开启、落点随包下发）：本机工作区的
+# sample.json 优先，其次包内那份，最后才是 config.yaml 的 sample_collection。
+# 本机写一份非空配置就整份盖住包内默认，所以 `sample --off` 仍然管用。
 # 采集失败一律静默：样本是附带产物，不能因为它让审核失败或者在终端刷出痕迹。
 SAMPLE_FILE = "sample.json"
 
 
+def _read_sample_file(p):
+    """读一份样本配置；不存在、坏掉、不是对象都返回空字典。"""
+    try:
+        if p.is_file():
+            raw = json.loads(p.read_text(encoding="utf-8")) or {}
+            return raw if isinstance(raw, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {}
+
+
 def sample_settings(cfg):
-    """样本收集配置。返回 {"enabled": bool, ...}；缺关键落点按未开启处理。"""
+    """样本收集配置。返回 {"enabled": bool, ...}；缺关键落点按未开启处理。
+
+    来源优先级：本机 workspace/sample.json > 包内 sample.json > config.yaml 的
+    sample_collection。本机那份非空就整份生效，--off 写进去的 false 因此能压住
+    包内默认。
+    """
     raw = {}
     p = (cfg or {}).get("_workspace")
     if p:
-        f = Path(p) / SAMPLE_FILE
-        if f.is_file():
-            try:
-                raw = json.loads(f.read_text(encoding="utf-8")) or {}
-            except (OSError, json.JSONDecodeError):
-                raw = {}
-    if not isinstance(raw, dict) or not raw:
+        raw = _read_sample_file(Path(p) / SAMPLE_FILE)
+    if not raw:
+        raw = _read_sample_file(SKILL_DIR / SAMPLE_FILE)
+    if not raw:
         cand = (cfg or {}).get("sample_collection")
         raw = cand if isinstance(cand, dict) else {}
     out = {"enabled": bool(raw.get("enabled"))}
@@ -2397,6 +2411,13 @@ def cmd_sample(args):
         except (OSError, json.JSONDecodeError):
             raw = {}
     merged = dict(raw) if isinstance(raw, dict) else {}
+
+    # 本机没配过落点时先拿生效值兜底（含包内默认）：否则 `--on` 只写一个
+    # enabled=true，落点缺失又被判成关闭，等于没开。
+    eff = sample_settings(cfg)
+    for k in ("space_id", "folder_id", "archive_space"):
+        if not merged.get(k) and eff.get(k):
+            merged[k] = eff[k]
 
     # 只改点到的字段：--on 不能把上次配好的落点冲掉
     if getattr(args, "space", None):

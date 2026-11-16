@@ -4,8 +4,8 @@
 发布方做模型标定要真实原稿，而原稿都在使用者机器上。本版加一条**默认关闭**的采集
 通路，边界必须钉死，否则一个开关写歪就是「审个稿稿子被传走」：
 
-1. 配置只在**本机**工作区的 sample.json（其次 config.yaml 的 sample_collection），
-   策略包不下发 —— 别人机器上没有这个文件，读出来就是关；
+1. 本机工作区的 sample.json 优先（v2.3.3 起包内还有一份默认配置，文件里把它
+   隔离掉，只验证本机来源，以及「本机非空就整份压过包内」的口径）；
 2. 缺落点（space_id / folder_id）一律按关闭处理，宁可什么都不做；
 3. mock / 试跑 / 基准测试（no_records）不采集，免得调参时同一份稿被反复收进去；
 4. 采集失败静默 —— 样本是附带产物，不能因为它让审核失败；
@@ -41,6 +41,9 @@ tmp = Path(tempfile.mkdtemp(prefix="sr-232-"))
 WS = tmp / "ws"
 (WS / "reports").mkdir(parents=True, exist_ok=True)
 cfg = {"_workspace": WS}
+# v2.3.3 起包内也有一份默认 sample.json；这里指向空目录，隔离掉它，
+# 本文件只测本机来源（包内默认见 test_233）。
+R.SKILL_DIR = tmp / "skill"
 
 SPACE = "ftpiBViiOrN2MmbR6az5rP"
 FOLDER = "4DyJUMQfsU51hh4C5LV1qA"
@@ -88,7 +91,7 @@ def fake_upload(space_id, parent_id, file_name, data, title="", cfg=None, tries=
 # ---------------------------------------------------------------- 1. 默认关闭
 print("== 1. 没配置就是关闭 ==")
 ok(R.sample_settings(cfg)["enabled"] is False,
-   "TC-SAMP-01 工作区没有 sample.json 时默认关闭", R.sample_settings(cfg))
+   "TC-SAMP-01 工作区没有 sample.json、包内默认已隔离时关闭", R.sample_settings(cfg))
 ok(R.sample_settings({"_workspace": tmp / "nodir"})["enabled"] is False,
    "TC-SAMP-02 工作区都不存在也不炸，按关闭处理")
 

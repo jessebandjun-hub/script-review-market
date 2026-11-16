@@ -125,9 +125,14 @@ with Net() as net:
 
 with Net(dead_ids=()) as net:
     db, err = safe("day_database", CFG, "sp", "folder-today")
-    ok(err is None and db == "new-day-db", "TC-DB-04 主表正常时不回归", err)
+    # v2.3.0 起口径反过来了：主表活着就直接写主表（所有人所有日期一张表），
+    # 不再每天在日期文件夹里新建「审核记录-当天日期」——那样台账位置天天漂移。
+    ok(err is None and db == DEAD, "TC-DB-04 主表正常时直接用主表（不再按天建）",
+       f"{err}, db={db}")
     ok(not any(c[0] == "space.workspace.list-nodes" and not c[1].get("parentNodeId")
                for c in net.calls), "TC-DB-04b 主表可用就不全空间扫描")
+    ok(not any(c[0] == "space.database.create-database" for c in net.calls),
+       "TC-DB-04c 主表可用时不建任何新表")
 
 with Net(folders=False) as net:
     tmpl, err = safe("_record_template", CFG, "sp", DEAD)
