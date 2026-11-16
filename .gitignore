@@ -9,3 +9,16 @@
 
 # 策略源文件只在发布方本机（含配额/口令等签发配置），不进分发仓库
 **/policy/policy.yaml
+
+# 顶层是本地开发镜像（与 plugins/script-review-expert/skills/script-review/ 同源），
+# 2026-11-16 目录被清后从 git HEAD 还原出来的副本，不作为入库路径。
+# 改动请先同步到 plugins/… 再提交，避免同一份源码两处各记一版。
+/SKILL.md
+/scripts/
+/rubrics/
+/rules/
+/gateway/
+/policy/
+/build/
+/config.example.yaml
+/sample.json
