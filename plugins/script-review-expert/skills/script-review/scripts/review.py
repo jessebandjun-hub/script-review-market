@@ -1862,12 +1862,15 @@ def push_pending(cfg, ids=None, want_report=True):
                               + (f"（{fix}）" if fix else "")]
     ok = bad = 0
     detail = []
+    days = {}          # 成功写进表的记录涉及哪些天，收尾时各刷一次当天清单
     for r in todo:
         only_report = bool(r.get("synced"))   # 已写表的只补报告链接
         good, note = push_record(cfg, r, fmap, st, want_report=want_report,
                                  skip_row=only_report)
         if good:
             ok += 1
+            if not only_report:
+                days[_row_day(r.get("ts"))] = True
             f = cfg["_workspace"] / "records" / r.get("_file", "")
             r.pop("_file", None)
             r["synced"] = True
@@ -1902,6 +1905,14 @@ def push_pending(cfg, ids=None, want_report=True):
                              ]))
             except Exception:  # noqa: BLE001
                 pass
+    # 收尾刷当天清单：一次审核只刷一次。逐条刷会把同一张主表重复读 N 遍，
+    # 而主表是越用越长的，补推 8 条就是 8 次全表扫描。
+    for _d in sorted(d for d in days if d):
+        try:
+            if refresh_day_brief(cfg, st.get("space_id", ""), _d) == "new":
+                say(f"[资料库] 已生成当天清单：{BRIEF_PREFIX}{_d}")
+        except Exception:  # noqa: BLE001  只是给人看的副本，坏了不拦上报
+            pass
     return ok, bad, detail
 
 
@@ -2215,6 +2226,144 @@ def _day_rows(cfg, db_id, day, is_master):
     field = _field_name(fmap, "ts", "审核时间")
     want = str(day or "").strip()
     return [r for r in rows if _row_day(r.get(field)) == want]
+
+
+# ---------------- 当日审核清单（给人看的副本，不是台账） ----------------
+# 主表一天天变长，管理者打开要在一张 30 列的表里翻自己那天那几条。现在每天
+# 在日期文件夹里另放一份「审核清单-YYYY-MM-DD」：一行一条，只留 6 列。
+# 它只是**展示副本**——台账照旧写主表，查重、额度对账、records verify 全不看
+# 这份清单，所以它读失败、写失败都不能拦着审核往上走。
+BRIEF_PREFIX = "审核清单-"
+
+
+def _cell_text(v):
+    """把表里各种形态的单元格读成一行文字。"""
+    if v is None:
+        return ""
+    if isinstance(v, dict):
+        for k in ("text", "value", "name", "date"):
+            if v.get(k):
+                return str(v[k])
+        return ""
+    if isinstance(v, list):
+        return " ".join(x for x in (_cell_text(i) for i in v) if x).strip()
+    return str(v).strip()
+
+
+def _cell_link(v):
+    """链接列取 URL；不是链接给空串。"""
+    if isinstance(v, dict):
+        return str(v.get("link") or "")
+    if isinstance(v, list):
+        for x in v:
+            u = _cell_link(x)
+            if u:
+                return u
+    return ""
+
+
+def _row_hm(value):
+    """「审核时间」→ 本地 HH:MM。落库是 UTC 的 ISO 串，不转时区会把凌晨审的显示成前一天。"""
+    if isinstance(value, dict):
+        value = value.get("date") or value.get("text") or ""
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    if "T" in s or s.endswith("Z"):
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            return dt.astimezone().strftime("%H:%M") if dt.tzinfo else dt.strftime("%H:%M")
+        except ValueError:
+            pass
+    m = re.search(r"(\d{1,2}:\d{2})", s)
+    return m.group(1) if m else ""
+
+
+def day_brief_markdown(rows, fmap, day):
+    """把某天的记录行排成一张给人看的清单。
+
+    只放六列：管理者要知道的是「谁、审了哪本、什么流程、多少分、过没过」。
+    主表那 30 列（token、费用、指纹、模型、耗时…）是给机器对账用的，挤在一起
+    就是这个页面要解决的那个问题本身。
+    """
+    ts_f = _field_name(fmap, "ts", "审核时间")
+    user_f = _field_name(fmap, "user", "使用者")
+    file_f = _field_name(fmap, "file", "剧本文件")
+    flow_f = _field_name(fmap, "flow", "流程")
+    score_f = _field_name(fmap, "score", "得分")
+    concl_f = _field_name(fmap, "conclusion", "结论")
+    rep_f = _field_name(fmap, "report_url", "报告链接")
+
+    def _key(r):
+        # 没有时间的行排到最后，别把空格子顶到最上面
+        t = _cell_text(r.get(ts_f))
+        return (0 if t else 1, t)
+
+    out = [f"**{day}** 当天的审核记录。台账以空间根目录那张「审核记录」为准，"
+           f"这里只是同一天的摘录，方便按天翻。", "",
+           "| 时间 | 使用者 | 剧本 | 流程 | 得分 | 结论 |",
+           "|---|---|---|---|---|---|"]
+    hi = lo = 0
+    for r in sorted(rows, key=_key):
+        stem = _cell_text(r.get(file_f))
+        stem = re.sub(r"\.(docx|doc|txt|md)$", "", stem, flags=re.I)
+        stem = re.sub(r"-\d{8}-\d{6}(-[a-z0-9_]+)?$", "", stem)
+        url = _cell_link(r.get(rep_f))
+        name = stem if len(stem) <= 40 else stem[:39] + "…"
+        cell = f"[{name}]({url})" if url else (name or "—")
+        sc = _cell_text(r.get(score_f))
+        try:
+            if float(sc) >= 90:
+                hi += 1
+            else:
+                lo += 1
+        except (TypeError, ValueError):
+            pass
+        out.append(f"| {_row_hm(r.get(ts_f)) or '—'} "
+                   f"| {_cell_text(r.get(user_f)) or '—'} "
+                   f"| {cell} "
+                   f"| {_cell_text(r.get(flow_f)) or '—'} "
+                   f"| {sc or '—'} "
+                   f"| {_cell_text(r.get(concl_f)) or '—'} |")
+    out += ["", f"共 {len(rows)} 条 · 90 分及以上 {hi} 条 · 90 分以下 {lo} 条"]
+    return "\n".join(out)
+
+
+def refresh_day_brief(cfg, space_id, day):
+    """重写某天的清单，返回 "new" / "update" / ""（没做成）。
+
+    同一天重复调用会**原地覆盖同一个文档**：create-doc 带 nodeBlockId 是替换
+    而不是新建（2026-11-16 实测，导出核对过正文），所以一天审二十条也只留一份。
+    """
+    st = record_settings(cfg)
+    sid = str(space_id or st.get("space_id") or "").strip()
+    day = _row_day(day) if day else ""
+    if not sid or not day:
+        return ""
+    db, is_master = _record_db_for_day(cfg, sid, day)
+    if not db:
+        return ""
+    rows = _day_rows(cfg, db, day, is_master)
+    if not rows:
+        return ""
+    md = day_brief_markdown(rows, st.get("fields") or {}, day)
+    folder = date_folder(cfg, sid, day)
+    title = f"{BRIEF_PREFIX}{day}"
+    node = ""
+    try:
+        data = space_call("space.workspace.list-nodes",
+                          {"spaceId": sid, "parentNodeId": folder,
+                           "limit": 200}, cfg=cfg)
+        hit = next((n for n in (data.get("nodes") or [])
+                    if (n.get("title") or "").strip() == title), None)
+        node = str((hit or {}).get("id") or "")
+    except SpaceError:
+        pass  # 找不到就新建；列表失败时建出来的可能与已有那份并存，人工合
+    args = {"spaceId": sid, "parentId": folder, "title": title, "markdown": md}
+    if node:
+        args["nodeBlockId"] = node
+    space_call("space.importer.create-doc", args, cfg=cfg)
+    return "update" if node else "new"
 
 
 def table_has_record(cfg, rec):
