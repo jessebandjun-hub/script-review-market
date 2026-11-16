@@ -116,7 +116,7 @@ def load_settings():
     # 留 timeout 是给老配置/旧客户端兜底，具体值由上面四层取代。
     cfg.setdefault("connect_timeout", 20)
     cfg.setdefault("first_token_timeout", 120)
-    cfg.setdefault("idle_timeout", 60)
+    cfg.setdefault("idle_timeout", 150)
     cfg.setdefault("total_timeout", 1800)
     # 给客户端发 SSE 心跳的间隔（秒）。心跳本身就是「还在干活」的证据，
     # 客户端靠它判断连接是否活着，不再靠等满一整个超时。
@@ -640,7 +640,7 @@ def _read_completion(resp, started, idle_t, total_t, on_progress=None):
 def _fetch_completion(req, started, on_progress=None):
     """发一次请求并读完。连接阶段的失败归到 connect，读阶段归到具体层。"""
     first_t = float(SETTINGS.get("first_token_timeout", 120))
-    idle_t = float(SETTINGS.get("idle_timeout", 60))
+    idle_t = float(SETTINGS.get("idle_timeout", 150))
     total_t = float(SETTINGS.get("total_timeout", 1800))
     try:
         resp = get_opener().open(req, timeout=first_t)

@@ -1589,6 +1589,12 @@ def day_database(cfg, space_id, folder_id, day=None):
 # 正常报告上万字，空壳只有标题十几字，200 这个线两头都碰不到。
 _MIN_REPORT_BODY = 200
 
+# 上游吐到一半停住时，已收到的正文够长就先按报告交给结构校验（v2.4.0）。
+# 2026-11-16 一姝二卡：网关 60 秒没等到新数据就掐断，已生成 5,739 字；
+# 同一份提示词重跑，模型又停在差不多的地方——重试救不了「规律性停顿」。
+# 一句话的碎片当然不能用（那才是真残稿），所以设一道下限：短于这个字数照旧报废。
+_PARTIAL_ADOPT_MIN = 1500
+
 
 def _node_id_of_url(url):
     """从 https://www.workbuddy.cn/space/d/<id> 里取节点 id（取不到给空串）。"""
@@ -2279,6 +2285,21 @@ def _row_hm(value):
     return m.group(1) if m else ""
 
 
+def _brief_user(u, width=20):
+    """使用者列别让人把表格撑爆。
+
+    实测有人的昵称是「Strive·(日夜颠倒没回就是没看见（18ce94）」——连着账号
+    尾号二十多字，一列就把整张表压变形。截断时**必须留下括号里的账号尾号**：
+    同名不同号靠它分，砍掉就认不出是谁。
+    """
+    u = str(u or "").strip()
+    if len(u) <= width:
+        return u
+    m = re.search(r"[（(]([0-9A-Za-z]{4,8})[）)]", u)
+    tail = f"（{m.group(1)}）" if m else ""
+    return u[:max(4, width - len(tail) - 1)] + "…" + tail
+
+
 def day_brief_markdown(rows, fmap, day):
     """把某天的记录行排成一张给人看的清单。
 
@@ -2309,7 +2330,7 @@ def day_brief_markdown(rows, fmap, day):
         stem = re.sub(r"\.(docx|doc|txt|md)$", "", stem, flags=re.I)
         stem = re.sub(r"-\d{8}-\d{6}(-[a-z0-9_]+)?$", "", stem)
         url = _cell_link(r.get(rep_f))
-        name = stem if len(stem) <= 40 else stem[:39] + "…"
+        name = stem if len(stem) <= 34 else stem[:33] + "…"
         cell = f"[{name}]({url})" if url else (name or "—")
         sc = _cell_text(r.get(score_f))
         try:
@@ -2320,7 +2341,7 @@ def day_brief_markdown(rows, fmap, day):
         except (TypeError, ValueError):
             pass
         out.append(f"| {_row_hm(r.get(ts_f)) or '—'} "
-                   f"| {_cell_text(r.get(user_f)) or '—'} "
+                   f"| {_brief_user(_cell_text(r.get(user_f))) or '—'} "
                    f"| {cell} "
                    f"| {_cell_text(r.get(flow_f)) or '—'} "
                    f"| {sc or '—'} "
@@ -5222,11 +5243,24 @@ def _consume_sse(cfg, resp, payload, started):
         msg = obj.get("error") or "网关返回错误"
         phase = str(obj.get("phase") or "")
         partial = str(obj.get("partial") or "")
+        label = {"connect": "连不上上游", "first_token": "上游迟迟不吐字",
+                 "streaming": "生成中途断了", "total": "总时长超限"}.get(phase, "")
+        # v2.4.0：吐了大半才停住的，不要直接判死。
+        # 前端生成报告是「一条很长的流」，上游限流/换机器时段性停顿是常态；
+        # 重跑一遍往往停在同一处（一姝 11-16 二卡连试两次都停在 5,500 字上下），
+        # 重试救不了这种规律性停顿。所以只要收到的正文够长，就先把它当报告
+        # 往后面走：结构齐全就照常出结果，缺章节会命中 struct_bad 自动重生成
+        # 一次——判断交给已有的结构校验，别让「上游没发结束符」变成「这份作废」。
+        if phase == "streaming" and len(partial.strip()) >= _PARTIAL_ADOPT_MIN:
+            saved = save_partial(cfg, payload, partial, reason=phase)
+            say(f"[网关] 上游在生成中途停住了（{msg}），已收到 {len(partial.strip())} 字"
+                + (f"；残稿已留存：{saved}" if saved else "")
+                + "。先按这份正文过结构校验：齐全就出结果，缺章节会自动重生成一次")
+            return {"text": partial, "usage": obj.get("usage") or {},
+                    "partial_adopted": True, "partial_reason": msg}
         saved = save_partial(cfg, payload, partial, reason=phase or "error")
         if saved:
             say(f"[网关] 已生成的部分已留存：{saved}")
-        label = {"connect": "连不上上游", "first_token": "上游迟迟不吐字",
-                 "streaming": "生成中途断了", "total": "总时长超限"}.get(phase, "")
         raise RuntimeError(f"{label + '：' if label else ''}{msg}")
     if result is None:
         raise RuntimeError("网关没有返回结果（事件流提前结束，可能是网关进程退出了）")

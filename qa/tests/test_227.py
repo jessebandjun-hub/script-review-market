@@ -150,9 +150,12 @@ except G.UpstreamTimeout as e:
 finally:
     G.SETTINGS["retries"] = 3
 
-ok(G.SETTINGS["first_token_timeout"] > G.SETTINGS["idle_timeout"],
-   "TC-TMO-09 等首字（120s）必须比等下一个字（60s）更宽松",
-   f"{G.SETTINGS['first_token_timeout']} vs {G.SETTINGS['idle_timeout']}")
+ok(G.SETTINGS["idle_timeout"] >= 120,
+   "TC-TMO-09 等下一个字的判死线已放宽到 120s 以上（v2.4.0 由 60 提到 150："
+   "60 秒在上游限流时段会误杀写到一半的长报告）", G.SETTINGS["idle_timeout"])
+ok(G.SETTINGS["idle_timeout"] < 180,
+   "TC-TMO-09b 网关的无数据线必须短于客户端 stall_timeout(180)："
+   "网关先判，才能带着残稿回去交给结构校验", G.SETTINGS["idle_timeout"])
 ok(G.SETTINGS["total_timeout"] >= 1200,
    "TC-TMO-10 总时长上限放宽到 20 分钟以上", G.SETTINGS["total_timeout"])
 ok("sse" in G.Handler.__dict__ or hasattr(G, "Heartbeat"),
