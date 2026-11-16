@@ -1357,6 +1357,38 @@ def date_folder(cfg, space_id, day=None):
     return fid
 
 
+_REPORT_DAY_RE = re.compile(r"-(\d{8})-(\d{6})(?:-|$)")
+
+
+def _report_day(rec):
+    """这份报告是哪一天生成的。补传/补发旧报告时按它归档，不再一律塞进当天。
+
+    2026-11-16 实测：一台机器补传 11-01～11-15 的旧报告，12 个文件全掉进
+    「2026-11-16」文件夹——date_folder() 不带 day 就取 datetime.now()。补传
+    本来是把历史补齐，落在当天等于把台账的日期维度打乱，管理者按天找报告
+    永远对不上，还会被当成「今天又出了这么多报告」。
+
+    取生成时刻，依次退：报告文件名里的 -YYYYMMDD-HHMMSS-（脚本自己拼的，
+    最准，补传时也不变）→ 记录里的 ts → 文件 mtime。都不行才退回今天。
+    """
+    p = Path(str(rec.get("report_path") or ""))
+    m = _REPORT_DAY_RE.search(p.stem)
+    if m:
+        try:
+            return datetime.strptime(m.group(1), "%Y%m%d").strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    ts = str(rec.get("ts") or "")[:10]
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", ts):
+        return ts
+    try:
+        if p.is_file():
+            return datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d")
+    except OSError:
+        pass
+    return datetime.now().strftime("%Y-%m-%d")
+
+
 _RECORD_DB_RE = re.compile(r"^审核记录-\d{4}-\d{2}-\d{2}$")
 _DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -1475,7 +1507,7 @@ def _record_count(cfg, db_id):
         return -1
 
 
-def day_database(cfg, space_id, folder_id):
+def day_database(cfg, space_id, folder_id, day=None):
     """审核记录写哪张表：**固定主表优先**，主表不可用才退回按天表。
 
     2026-11-15 恢复固定主表。主表节点 11-07 被删后，代码改成每天在日期文件夹里
@@ -1499,7 +1531,7 @@ def day_database(cfg, space_id, folder_id):
         except SpaceError as e:
             say(f"[资料库] 固定主表不可用（{e}），本次退回按天表，记录不会丢；"
                 f"请把主表修好（id {master_id}）")
-    title = datetime.now().strftime("审核记录-%Y-%m-%d")
+    title = f"审核记录-{day or datetime.now().strftime('%Y-%m-%d')}"
     try:
         data = space_call("space.workspace.list-nodes",
                           {"spaceId": space_id, "parentNodeId": folder_id,
@@ -1713,9 +1745,12 @@ def push_record(cfg, rec, fmap, st, want_report=True, skip_row=False):
 
     # 记录写进当天日期文件夹里的「审核记录-当天日期」表；解析不了就退回主表，记录不能丢
     folder = ""
+    # 补传旧报告按它的生成日期归档（v2.3.6）。以前固定用 now()，11-01 的报告
+    # 会被塞进 11-16 的文件夹，按天找报告的人对不上账。
+    day = _report_day(rec)
     try:
-        folder = date_folder(cfg, space_id)
-        db_id = day_database(cfg, space_id, folder)
+        folder = date_folder(cfg, space_id, day)
+        db_id = day_database(cfg, space_id, folder, day=day)
     except SpaceError as e:
         say(f"[资料库] 当天记录表没就位（{e}），这条先写主表")
 
@@ -2164,7 +2199,7 @@ def resend_one(cfg, rec, parts, dry_run=False, force=False):
             out.append(("报告", True, f"将上传 {p.name}"))
         else:
             try:
-                folder = date_folder(cfg, sid)
+                folder = date_folder(cfg, sid, _report_day(rec))
                 url = upload_report(sid, p, title=p.stem, cfg=cfg, parent_id=folder)
             except (SpaceError, RuntimeError) as e:
                 out.append(("报告", False, f"上传失败：{e}"))
