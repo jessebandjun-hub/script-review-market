@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.3.7",
-  "issued_at": "2026-11-16T16:03:11+08:00",
+  "version": "2.3.8",
+  "issued_at": "2026-11-16T16:57:26+08:00",
   "issuer": "sandy",
-  "notes": "v2.3.7：基稿和送审正文是同一段内容时，调模型之前就拦下。2026-11-16 现场（海外三卡《救赎契约》，赵昕彤）：送审时贴了三个文件（一卡 / 二卡8-20集 / 三卡21-60集），实际跑成了「--script 三卡 --base 一卡 --base 三卡」——二卡漏传、三卡填进了二卡位。脚本按 --base 的先后贴标签，于是报告写成「二卡正式过审基准：第21—60集」，与待审正文完全同一范围；模型没有「二卡之后新增正文」可审，第8—20集被判「未提供」，各维度全给满分、只在篇幅扣 1 分，出 99 分却写「修改后复审」不放行。作者以为是自己的文档乱了（原话「我发给他之前检查的还是正常的」），其实一个字没动——乱的是材料角色的对应关系。本版新增 `base_scope_mismatch()`，接在 `material_sanity()` 之后、关卡与模型调用之前：用与篇幅统计同一套集标识别，比较每份基稿与正文的集号区间——正文不是从第 1 集开始时，基稿与正文区间重叠、或基稿整个跑在正文后面，直接拒绝并指出是哪个基稿、读到第几集到第几集；完本正文从第 1 集开始时只拦「基稿与正文完全同区间」（完本重读全本与一卡二卡前缀重叠是合法的）；认不出集标的材料一律放行，不把「没认出来」变成「你不合格」。被拦时不调模型、不扣当天次数、不出报告，提示里写明正确写法与「顺序不可换」。`SKILL.md` 同步补一条：--script 是本关要审的那一卡，--base 是它之前的已过审卡，绝不能把同一个文件既当正文又当基稿；看到这条提示回去核对 --base，别换文件重试、别加 --force。审核维度、权重、90 分线、硬性过稿条件、约定集数与单集区间、每关每天次数、额度、防规避、当天锁定、A+B、材料性待补核验条款全部未动；审核词集不变（仍 2026-11-12.7），本版只改代码与 SKILL.md。",
+  "notes": "v2.3.8：开跑前自动补推上一轮没上报成功的记录。2026-11-16 对账发现：当天 28 份报告、台账只有 23 行，去掉 2 份「上报失败后重传」的重复件后真缺 3 次——两次来自一台停在 v2.2.8 的机器（写的是 11-07 已删的旧主表，v2.3.4 已修，她没升级），另一次是 v2.3.6 的《卿卿本为霍家女》15:52：同一台机器 15:45、15:57 两条都正常入表，只有它没有，问题汇总表里也没留任何痕迹。根因是收尾顺序——先传报告（1757）再写表（1807），写表那一次抛了异常（网络抖、换票失败、空间权限刚被撤都可能），于是报告躺在空间里、台账里没有；v2.3.6 那段 except 只打一行提示、不写问题表，所以彻底静默：没人会去 `records push`，因为没人知道自己丢了。补法一直是手动命令，本版把它挂到 `audit` 开跑前：新增 `push_backlog()` / `_backlog_records()` / `_backlog_dup_split()`，接在问题补发之后、送审体检与关卡检查之前，终端打 `[补报] …`。四条边界：一、表里已有同指纹的绝不重写，那一天的表查不了、或记录没有内容指纹的一律不补（一次网络抖动把同一条写第二遍，比漏一条更难收拾；查到已在表里的，顺手把本地标记成已上报，下次不再进候选）；二、只补最近 14 天、最多 8 条，且先截断再查重——查重是按天读表，候选一多就变成开跑前连读几十次，剩下的下次接着补；三、只写台账、不碰关卡账本，补报不占当天次数，整段有兜底 except，补不成也不拦这一轮；四、演练（--mock）与 --no-records 不进补推。用户可见的变化只有一个：不会再出现「报告在、台账里没有、谁也不知道」的静默丢失，最迟下次开跑时自己补上。审核维度、权重、90 分线、硬性过稿条件、约定集数与单集区间、每关每天次数、额度、防规避、当天锁定、A+B、材料性待补核验条款全部未动；审核词集不变（仍 2026-11-12.7），本版只改代码与 SKILL.md。",
   "policy": {
     "quota": {
       "total": 0,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "319cd1ddf51fa6249abd36cf309b8383d3b718fb178097669bad4d726df766cf",
+    "scripts/review.py": "14e10f028b00721a377492769791e3fe58c4b15d19fa1ea566f9cedd90f05b66",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
     "scripts/policy_guard.py": "149cb636cdad8cc83f95f8c80d47f225e802ffbc6b26403c9216dbfedaae854a",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
@@ -41,21 +41,21 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "ef75a49544847f92af985c43e346eaa1e46fc144ff4806947f3ec5bd1f85f585",
     "gateway/gateway.yaml": "e9e2b7c6d721704d9f9b1eed91c56ba8fa97df8ccf1dfeb70e979879fe08a63a",
-    "SKILL.md": "6732b887d7b0aae7f494d6c71ff03a787afb022c017811e861acf67e262d8588"
+    "SKILL.md": "cd05da03fd0fd4b2cf09b784a2b361ed2cc36c14f71aaa4d0ef1a630edb346ca"
   },
   "rubrics": {
     "set_version": "2026-11-12.7",
     "sha": {
-      "_recheck.md": "fc6e34cd5147e90fa5ef5e31d9336e161726728e60c4042c53e257ff4070c04a",
       "_gates.md": "e8a746d19c0e8b545de2df0c11a40324bd4e6e5219610636566ba793a987e846",
-      "overseas-topic.md": "90a5aa26eaabb5f9450eda14f2de87bf94fc9a0595b9aa4affc54f70299e9765",
+      "_recheck.md": "fc6e34cd5147e90fa5ef5e31d9336e161726728e60c4042c53e257ff4070c04a",
+      "domestic-card1.md": "6a0b85208ca23cf156783d01b71c86c51af208343977ce51056f7ba299f415f1",
+      "domestic-card2.md": "ebbb4f98e71fb8281e2edf88c2c8202fe7bd028eeb09834a29b7336ff65c72f4",
+      "domestic-full.md": "7b5038119bb167b29140d4236791a4e803369685127cbbe75a6e28ab64d0a718",
+      "domestic-topic.md": "752b7d46cbf309bc4e94667cb6478a2e0a352afbb8261f47d91b1577e43a5148",
       "overseas-card1.md": "d376c94259aaca286a2b2c4aa18bc15fbb86ec0ae9e1955754ac067071850226",
       "overseas-card2.md": "dcd2d62d520c592104c6b7b6b25fb50066f70d82098d6b33057fe1c6f31190f8",
       "overseas-full.md": "fde53337926d229feef0f2167d7c2c4ade9a56f8f2dd44cd1b60df880a456455",
-      "domestic-topic.md": "752b7d46cbf309bc4e94667cb6478a2e0a352afbb8261f47d91b1577e43a5148",
-      "domestic-card1.md": "6a0b85208ca23cf156783d01b71c86c51af208343977ce51056f7ba299f415f1",
-      "domestic-card2.md": "ebbb4f98e71fb8281e2edf88c2c8202fe7bd028eeb09834a29b7336ff65c72f4",
-      "domestic-full.md": "7b5038119bb167b29140d4236791a4e803369685127cbbe75a6e28ab64d0a718"
+      "overseas-topic.md": "90a5aa26eaabb5f9450eda14f2de87bf94fc9a0595b9aa4affc54f70299e9765"
     }
   },
   "rubrics_min": "2026-11-12.7"

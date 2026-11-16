@@ -154,8 +154,8 @@ ok(R._field_types(cfg, "") == {}, "没有表 id 直接返回空，不发请求")
 
 # ---------------------------------------------------------------- 4. 端到端
 print("== 4. TC-REC-TS-14..18 push_record 全链路 ==")
-R.date_folder = lambda cfg=None, sid="": "FOLDER"
-R.day_database = lambda cfg=None, sid="", folder="": "DB1"
+R.date_folder = lambda cfg=None, sid="", day=None: "FOLDER"
+R.day_database = lambda cfg=None, sid="", folder="", day=None: "DB1"
 R.whoami = lambda cfg=None: {"uid": "u1"}
 R.account_label = lambda cfg=None: "测试（u1）"
 

@@ -1905,6 +1905,124 @@ def push_pending(cfg, ids=None, want_report=True):
     return ok, bad, detail
 
 
+# ---------------- 开跑前补推上一轮没收尾的记录（v2.3.8） ----------------
+# 上报只在两个时刻跑：审核收尾的那次 push_pending，和手动 records push。
+# 收尾那一次如果写表抛异常（网络抖、换票失败、空间权限刚被撤），这条记录就
+# 永远钉在本地 synced=False：报告躺在空间里、台账里没有，谁也不知情。
+# 11-16《卿卿本为霍家女》15:52 那条就是这么丢的——同一台机器 15:45、15:57
+# 两条都正常，只有它没进表，问题表里也没有任何痕迹。
+# 现在每次审核开跑前顺手补一次，三条边界：
+#   1) 查得了重的不补（宁漏不重）；查不了的那天也不补——一次网络抖动把同一条
+#      写第二遍，比漏一条更难收拾。没内容指纹的老记录同样不自动补。
+#   2) 只补最近 BACKLOG_DAYS 天、最多 BACKLOG_MAX 条：太老的留给人判断，
+#      免得几个月前的记录突然冒进老日期的表里。
+#   3) 补推只写台账、不碰关卡账本，失败也不拦本次审核。
+BACKLOG_DAYS = int(os.environ.get("SR_BACKLOG_DAYS") or 14)
+BACKLOG_MAX = int(os.environ.get("SR_BACKLOG_MAX") or 8)
+
+
+def _backlog_records(cfg):
+    """本机「本该上报、却没上报成功」的记录，最近的排前面。"""
+    cut = (datetime.now() - timedelta(days=BACKLOG_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+    out = []
+    for r in _load_records(cfg):
+        if r.get("mode") != "live" or not r.get("id"):
+            continue
+        if str(r.get("ts") or "") < cut:
+            continue
+        # 与 push_pending 的判据保持一致：表已写、只差报告链接的，也算没收尾
+        if r.get("synced") and not (r.get("report_err") and not r.get("report_url")
+                                    and r.get("report_path")):
+            continue
+        out.append(r)
+    out.sort(key=lambda r: str(r.get("ts") or ""), reverse=True)
+    return out
+
+
+def _backlog_dup_split(cfg, cands, st):
+    """把候选分成「要补的」和「不补的」，同一天的表只读一次。
+
+    不补的三种：没指纹（判不了重）、那天表查不了（宁漏不重）、表里已经有这一条
+    （说明上次写表其实成功了，只是本地标记没落下——顺手修正本地）。
+    """
+    fmap = st.get("fields") or {}
+    fp_field = _field_name(fmap, "fingerprint", "文件指纹")
+    sid = str(st.get("space_id") or "").strip()
+    cache = {}
+    todo, skip = [], []
+    for r in cands:
+        fp = str(r.get("fingerprint") or "").strip()
+        if not fp:
+            skip.append((r, "记录里没有内容指纹，判不了重，要补请 records push --ids"))
+            continue
+        day = str(r.get("ts") or "")[:10]
+        if day not in cache:
+            rows = None
+            try:
+                db, is_master = _record_db_for_day(cfg, sid, day)
+                if db:
+                    rows = _day_rows(cfg, db, day, is_master)
+                else:
+                    rows = []          # 那天压根没表，肯定没写进去
+            except (SpaceError, RuntimeError, KeyError):
+                rows = None
+            cache[day] = rows
+        rows = cache[day]
+        if rows is None:
+            skip.append((r, f"查不了 {day} 的表，先不补（宁漏不重）"))
+        elif any(str(x.get(fp_field) or "").strip() == fp for x in rows):
+            _set_rec_field(cfg, r, "synced", True)
+            _set_rec_field(cfg, r, "synced_at",
+                           datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            skip.append((r, f"{day} 表里已有这一条，本地标记为已上报"))
+        else:
+            todo.append(r)
+    return todo, skip
+
+
+def push_backlog(cfg, limit=None):
+    """开跑前补推上一轮没收尾的记录，返回 (补上条数, 仍失败条数, 说明行)。
+
+    任何异常都不外抛：补推是顺手的事，不能因为它把这次审核拦下来。
+    """
+    lines = []
+    try:
+        cap = BACKLOG_MAX if limit is None else int(limit)
+        if cap <= 0:
+            return 0, 0, lines
+        cands = _backlog_records(cfg)
+        if not cands:
+            return 0, 0, lines
+        # 先截断再查重：查重是按天读表，候选一多就变成开跑前连读几十次。
+        # 被「表里已有」标掉的会从下次候选里消失，一批批往前推，不会卡住。
+        if len(cands) > cap:
+            lines.append(f"本机还有 {len(cands)} 条待补，这次先看最近 {cap} 条，"
+                         f"其余留到下次")
+            cands = cands[:cap]
+        st = record_settings(cfg)
+        if not str(st.get("space_id") or "").strip() \
+                or not str(st.get("database_id") or "").strip():
+            return 0, 0, lines      # 策略包没下发上报目标，不猜也不吵
+        ready, why, _fix = space_preflight(cfg)
+        if not ready:
+            lines.append(f"本机还有 {len(cands)} 条上次没上报的记录，"
+                         f"上报链路当前不可用，等它恢复再补（{why}）")
+            return 0, 0, lines
+        todo, skip = _backlog_dup_split(cfg, cands, st)
+        for r, why_s in skip:
+            lines.append(f"{str(r.get('ts') or '')[:16]} {r.get('file')}：{why_s}")
+        if not todo:
+            return 0, 0, lines
+        # 一次把全部 id 交给 push_pending：换票、读记录、预检只做一遍，
+        # 不然八条记录就是八次 preflight，开跑前先干等半分钟。
+        got_ok, got_bad, detail = push_pending(
+            cfg, ids=[r.get("id") for r in todo], want_report=True)
+        lines.extend(detail)
+        return got_ok, got_bad, lines
+    except Exception as e:  # noqa: BLE001  补推失败绝不拦审核
+        lines.append(f"补报没跑成（{type(e).__name__}: {e}），记录仍在本机，下次再补")
+        return 0, 0, lines
+
 
 # ---------------------------------------------------------------- 报告重发
 # 群里没收到、资料库少一条、报告链接空着——这些都不该让人重跑审核（白花钱，
@@ -7994,6 +8112,18 @@ def cmd_audit(args):
             say(f"[问题上报] 补发之前没推上去的使用问题 {_in} 条")
     except Exception:  # noqa: BLE001  问题补发失败不拦着正事
         pass
+    # 开跑前把上一次没收尾的记录补上（v2.3.8）。审核收尾那次写表若抛异常，
+    # 记录会一直停在本地「待上报」——报告在空间里、台账里没有，谁都不知情。
+    # 只写台账、不碰关卡账本，所以补不成也不影响这一轮能不能审。
+    if not getattr(args, "mock", False) and not getattr(args, "no_records", False):
+        _pb_ok, _pb_bad, _pb_lines = push_backlog(cfg)
+        for _ln in _pb_lines:
+            say(f"[补报] {_ln}")
+        if _pb_ok:
+            say(f"[补报] 上次没收尾的 {_pb_ok} 条记录已补进台账")
+        if _pb_bad:
+            say(f"[补报] 还有 {_pb_bad} 条没补上，下次开跑再试；"
+                f"想马上看卡在哪：python3 {Path(__file__).name} records where")
     # 审核词自动对齐：审核词改得比代码勤，这里静默对一次最新版（失败不拦审核）
     if not getattr(args, "offline", False):
         _newrv = maybe_refresh_rubrics()

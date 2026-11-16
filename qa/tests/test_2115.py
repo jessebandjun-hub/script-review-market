@@ -280,8 +280,8 @@ sp = Space()
 sp.import_urls = ["https://www.workbuddy.cn/space/d/B1"] * 3
 sp.docs = {"B1": EMPTY_DOC}
 R.space_call = sp
-R.date_folder = lambda cfg=None, sid="": "FOLDER"
-R.day_database = lambda cfg=None, sid="", folder="": "DB1"
+R.date_folder = lambda cfg=None, sid="", day=None: "FOLDER"
+R.day_database = lambda cfg=None, sid="", folder="", day=None: "DB1"
 R.whoami = lambda cfg=None: {"uid": "u1"}
 R.account_label = lambda cfg=None: "tester（u1）"
 rec = {"flow": "国内三卡", "script": "《测试》.docx",

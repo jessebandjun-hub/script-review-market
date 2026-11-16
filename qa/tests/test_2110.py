@@ -57,6 +57,11 @@ hits = []
 for p in sorted(SRC.rglob("*")):
     if p.is_dir() or "__pycache__" in p.parts or p.suffix in (".zip", ".pyc"):
         continue
+    # qa/ 是仓库侧的用例文档与测试副本（历史记录里必然提到旧域名，且副本无法
+    # 像本测试一样跳过自己），不属于分发包内容，不参与残留扫描
+    rel = p.relative_to(SRC).as_posix()
+    if rel.startswith("qa/") or rel.startswith("build/dist/"):
+        continue
     # 本测试自己必须写出旧域名才能断言「它消失了」，跳过自身
     if p.resolve() == Path(__file__).resolve():
         continue
