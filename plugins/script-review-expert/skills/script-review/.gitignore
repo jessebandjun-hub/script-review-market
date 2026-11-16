@@ -15,3 +15,8 @@ build/dist/
 build/stage/
 build/dist2/
 build/dist3/
+
+# 运行时密钥与本机配置，绝不提交
+.env
+config.yaml
+gateway/gateway-audit.jsonl

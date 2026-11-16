@@ -7833,6 +7833,49 @@ def _ep_spans(body):
     return spans
 
 
+def base_scope_mismatch(body, bases):
+    """基稿和送审正文是同一段内容 → 材料角色对错了位置，调模型之前就拦。
+
+    2026-11-16 实证（海外三卡《救赎契约》）：送审指令里三个文件依次是「一卡 /
+    二卡8-20集 / 三卡21-60集」，实际传参把三卡填进了第二个 `--base`、二卡没传。
+    脚本按 `--base` 的先后贴标签，于是「二卡正式过审基准＝第21—60集」与待审正
+    文完全同一范围：模型没有「二卡之后新增正文」可审，第8—20集被判「未提供」，
+    各维度全给满分、只在篇幅扣 1 分 → 99 分却写「修改后复审」不放行。作者以为
+    自己的文档坏了（原话「我发给他之前检查的还是正常的」），其实一个字没动。
+
+    判据只取确定性高的两条，认不出集标一律放行（不许把「我没认出来」变成
+    「你不合格」）：
+      1. 正文不是从第 1 集开始时——基稿与正文集号区间有重叠，或基稿整个跑在
+         正文后面（前后卡顺序倒了），都判对错位置；
+      2. 完本正文从第 1 集开始时只拦「基稿与正文完全同区间」：完本重读全本本来
+         就会与一卡、二卡前缀重叠，那种重叠是合法的。
+    """
+    s_spans = _ep_spans(body)
+    if not s_spans:
+        return None
+    s_lo, s_hi = s_spans[0][0], s_spans[-1][0]
+    for label, text in (bases or []):
+        b_spans = _ep_spans(text)
+        if not b_spans:
+            continue
+        b_lo, b_hi = b_spans[0][0], b_spans[-1][0]
+        overlap = not (b_hi < s_lo or b_lo > s_hi)
+        if s_lo == 1:
+            bad = (b_lo == s_lo and b_hi == s_hi)
+        else:
+            bad = overlap or b_lo > s_lo
+        if not bad:
+            continue
+        return (f"材料角色对不上：{label}读到的是第 {b_lo}—{b_hi} 集，"
+                f"而送审正文也是第 {s_lo}—{s_hi} 集。\n"
+                f"  两个范围重叠，说明这一份其实不是「{label}」——多半是把同一份稿子"
+                "同时填进了正文和基稿的位置，或者漏传了真正的那一卡。\n"
+                "  没有调用审核，也没有扣今天的机会。把上一卡的文件放到对应的 --base，"
+                "重跑即可。\n"
+                "  正确写法：--script <本关正文> --base <一卡> --base <二卡>（顺序不可换）。")
+    return None
+
+
 def length_facts_text(body, flow_key):
     """v2.2.6：把脚本精确统计的篇幅数字写进 prompt，模型不用再自己数。
 
@@ -8021,7 +8064,7 @@ def cmd_audit(args):
     # ---- 送审前体检：明显是操作失误的，调模型之前就拦下（不记账、不扣机会）----
     # 放在关卡检查前面：机会用完的提示会把「其实是你附件选错了」盖掉，
     # 使用者以为是额度问题，转头去改文件名重来，反倒踩进规避规则。
-    _bad = material_sanity(body, flow, missing)
+    _bad = material_sanity(body, flow, missing) or base_scope_mismatch(body, bases)
     if _bad:
         if getattr(args, "force", False):
             say("[体检] 有疑点，但用了 --force，按现有材料继续。出分若明显偏低，"
