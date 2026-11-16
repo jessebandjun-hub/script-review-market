@@ -4813,6 +4813,28 @@ def _gate_reopen_cmd(args):
     return 0 if ok else 1
 
 
+def cmd_md2docx(args):
+    """报告 .md → .docx，一个字都不经过模型重写，生成后立刻核字数。
+
+    为什么不让模型先写一份 HTML 再转（v2.4.1 的教训）：2026-11-16 有人收到的
+    Word 版只剩标题和开头 5 行表头。实测同一份 2,700 字报告走 HTML→Word 转换链
+    转出 2,696 字、完整到末尾——转换链不丢字，丢在**前一步的 HTML 只写到表头**，
+    转换器忠实转了半截 HTML，所以连丢段检查都检不出来。多一个"模型重写"环节，
+    就多一次整段消失的机会。
+    """
+    import importlib.util
+
+    here = Path(__file__).resolve().parent
+    mod_path = here / "md2docx.py"
+    if not mod_path.is_file():
+        die(f"缺少 {mod_path.name}，安装包不完整，请 update")
+    spec = importlib.util.spec_from_file_location("_sr_md2docx", mod_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.main(["--file", str(args.file),
+                     "-o", str(args.output)] + (["--check-only"] if args.check_only else []))
+
+
 def cmd_peek(args):
     """送审前看一眼「脚本到底读到了什么」。不调模型、不花钱、不记账。
 
@@ -10506,6 +10528,11 @@ def main():
     p.add_argument("--out", help="把读到的全文另存为 txt，方便逐字核对")
     p.add_argument("--lines", type=int, default=20, help="预览前多少行，默认 20")
 
+    p = sub.add_parser("md2docx", help="把报告 .md 直接转成 .docx（不经 HTML，生成后自动核字数）")
+    p.add_argument("--file", required=True, help="源报告 .md")
+    p.add_argument("-o", "--output", default="", help="输出 .docx（默认同名）")
+    p.add_argument("--check-only", action="store_true", help="只核字数，不生成文件")
+
     p = sub.add_parser("records", help="审核记录：查看 / 上报 / 标记已上报")
     p.add_argument("action",
                    choices=["list", "pending", "payload", "target", "push", "mark",
@@ -10645,6 +10672,8 @@ def main():
         return cmd_sample(args)
     if args.cmd == "peek":
         return cmd_peek(args)
+    if args.cmd == "md2docx":
+        return cmd_md2docx(args)
     if args.cmd == "issue":
         return cmd_issue(args)
     if args.cmd == "policy":

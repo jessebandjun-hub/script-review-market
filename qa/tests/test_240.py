@@ -16,6 +16,7 @@
 """
 import os
 import sys
+import re
 import json
 import tempfile
 from pathlib import Path
@@ -127,10 +128,11 @@ ok(SRC_TEXT.count("_PARTIAL_ADOPT_MIN") >= 2,
    "TC-CONT-20 下限常量一处定义、一处使用", SRC_TEXT.count("_PARTIAL_ADOPT_MIN"))
 
 print("\n== 5. 版本与说明 ==")
-ok("version: 2.4.0" in POLICY_TEXT, "TC-CONT-21 策略包版本升到 2.4.0")
+ok(re.search(r"^version: 2\.4\.\d+$", POLICY_TEXT, re.M) is not None,
+   "TC-CONT-21 策略包版本已升到 2.4.x（v2.4.1 起沿用本条）")
 ok("v2.4.0" in POLICY_TEXT and "停住" in POLICY_TEXT, "TC-CONT-22 notes 写清了这次改什么")
-ok("核字数" in SKILL_TEXT and "90%" in SKILL_TEXT,
-   "TC-CONT-23 SKILL.md 规定 Word 外发必须核字数、低于 90% 不外发")
+ok("核字数" in SKILL_TEXT and ("md2docx" in SKILL_TEXT or "90%" in SKILL_TEXT),
+   "TC-CONT-23 SKILL.md 规定 Word 外发必须核字数（v2.4.1 起改由 md2docx 自带核对）")
 ok("_brief_user" in SRC_TEXT and "width=20" in SRC_TEXT,
    "TC-CONT-24 v2.3.9 漏发的清单列宽修复已在本版源码里")
 
