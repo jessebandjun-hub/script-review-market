@@ -1050,6 +1050,16 @@ def perm_hint(cfg, msg=""):
             "批准后在客户端里打开一次该空间，再跑 records push 补报挂起的记录。")
 
 
+# 已经废弃的记录表 id：撞上这些说明本机装的是老版本（老包把旧表 id 写死在里面），
+# 不是账号没权限，也不是发布方的配置坏了——唯一要做的就是升级。
+# 2026-11-16 定位：一姝那台停在 2.2.x，写表一直 12607，提示却写「发布方修好上报
+# 配置」，于是她被引去申请空间权限（她有权限，同空间的关卡账本写得进去），
+# 折腾一上午，后台一条记录也看不到。
+LEGACY_RECORD_DBS = frozenset((
+    "MulOXF8dKPCI2UuvoCIzUE",   # 2026-11-07 被删的旧主表，v2.2.9 及更早都写这里
+))
+
+
 def record_failure_hint(cfg, msg, db_id=""):
     """写表失败时给使用人的归因。12607 不一定等于「没权限」。
 
@@ -1057,7 +1067,17 @@ def record_failure_hint(cfg, msg, db_id=""):
     2026-11-07 五台机器同时撞上，脚本按 perm_hint 把人全打发去申请空间权限，
     而真因是策略包里的主表 id 早被删了（get-database 回 11510 node not found），
     申请多少次都没用、所有人的审核记录也一直没进表。先探一次目标节点再下结论。
+
+    目标 id 落在 LEGACY_RECORD_DBS 里的情况更干脆（v2.3.4）：包里的 id 是死的，
+    探活也救不回来，能救的只有升级——升级时 sync_to_workspace 会用新包的
+    RECORDS_TARGET 重写 records/settings.json。所以这里先判 id、再谈权限。
     """
+    if str(db_id or "").strip() in LEGACY_RECORD_DBS:
+        return (f"原因：本机上报目标还是 2026-11-07 被删掉的旧审核记录表（{db_id}），"
+                "说明这个版本太旧（v2.2.9 及更早），不是你的账号没权限，"
+                "去申请空间权限也解决不了。记录已留在本机：先执行一次 "
+                "python3 review.py update 升级到最新版（升级会自动把上报目标换成新主表），"
+                "升完再跑 records push 补报。")
     hint = perm_hint(cfg, msg)
     if not hint or not db_id:
         return hint
@@ -1069,7 +1089,9 @@ def record_failure_hint(cfg, msg, db_id=""):
         if "11510" in low or "not found" in low:
             return ("原因：上报目标表的节点已经不存在（策略包下发的 database_id 过期，"
                     "或那张表被删了），不是你的账号权限问题，去补空间权限也解决不了。"
-                    "记录已留在本机，发布方修好上报配置后跑 records push 就能补报。")
+                    "记录已留在本机：先执行 python3 review.py update 升级到最新版"
+                    "（升级会自动把上报目标换成新主表），升完再跑 records push 补报；"
+                    "升级后仍报同样的错，再把这段发给发布方核对配置。")
     except Exception:  # noqa: BLE001  探活失败不掩盖原始错误
         pass
     return hint
@@ -1391,7 +1413,8 @@ def _record_template(cfg, space_id, master_id=""):
     raise SpaceError("no_template",
                      "上报配置里的主表节点已不存在，空间里也找不到可照抄的审核记录表；"
                      "这是发布方的配置失效，不是你的账号没权限，"
-                     "请联系发布方更新 records/settings.json 后跑 records push 补报")
+                     "先执行 python3 review.py update 升级到最新版（旧版本写死的是废表 id），"
+                     "仍不行请联系发布方更新 records/settings.json 后跑 records push 补报")
 
 
 # 服务端单页硬上限：pageSize 传 300 / 500 / 1000 都只回 200 行（2026-11-15 实测），

@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.3.3",
-  "issued_at": "2026-11-16T09:47:06+08:00",
+  "version": "2.3.4",
+  "issued_at": "2026-11-16T13:24:46+08:00",
   "issuer": "sandy",
-  "notes": "v2.3.3：测试样本收集改为**随包默认开启**。包内新增 sample.json（落点与归档空间随包下发），sample_settings() 按「本机工作区 > 包内 > config.yaml」取配置，本机非空即整份优先，所以 `sample --off` 仍能压住包内默认；`sample --on` 在没配落点的机器上先继承包内落点再写本机文件，不会写成「开了但缺落点」。行为变化：装上即收集，每次审核把送审原文上传到发布方指定文件夹；mock、试跑、基准测试（no_records）不采集，采集失败静默。审核维度、权重、90 分线、硬性过稿条件、约定集数与单集区间、每关每天次数、额度、防规避、当天锁定、A+B、材料性待补核验条款全部未动；审核词集不变（仍 2026-11-12.7），本版只改代码与下发配置。",
+  "notes": "v2.3.4：两件事，都是「审核没走到该走的路上」导致的假故障。一、SKILL.md 补三条硬约束（此前只写在流程描述里，模型遇到「快点给个结论」「直接帮我改」时容易临场发挥）：① 分数只能由 `audit` 出——凡涉及能不能过、多少分、进不进下一关，必须跑 audit，禁止用 A+/A/B+/优/良/中 一类评级代替百分制，也禁止只给「三项达标、建议按原稿提交」这种没有数字分的结论；② 报告只能由脚本产出——不许把对话里写的一段审核意见存成 docx 当报告，那种东西没有总分、没有关卡状态、没有账本记录，后台查无此审（11-16 实测：有人拿一份自称「选题审查报告」的 docx 来问为什么没分数，账本与记录表里连剧名都搜不到），用户要 Word 就用脚本报告转过去、正文逐字不改；③ 审核环节不许改原件——audit 只读送审文件、只写报告，说「直接改成能过的」属于改稿，另出一版并明说改完要重新送审（第 2 次必须 --recheck 带上一份报告），否则永远没有分数。二、修「12607 被误判成没权限/发布方配置坏了」：目标 database_id 命中 LEGACY_RECORD_DBS（MulOXF8dKPCI2UuvoCIzUE，11-07 被删的旧主表）时直接给出「版本太旧，先 review.py update」——老包把旧表 id 写死在包里，申请空间权限和改配置都救不了；升级时 sync_to_workspace 会用包内 RECORDS_TARGET 重写 records/settings.json，升完 records push 一次补齐。11510/not found 分支同样先指向升级，升级后仍报才找发布方。11-16 实证：一姝那台停在 2.2.x，报错写着「发布方修好上报配置」，她被引去申请权限、折腾一上午，同空间的关卡账本却写得进去（权限本来没问题），后台一条审核记录都没有。审核维度、权重、90 分通过线、硬性过稿条件、约定集数与单集区间、每关每天次数、额度、防规避、当天锁定、A+B、材料性待补核验条款全部未动；审核词集不变（仍 2026-11-12.7），本版只改代码与 SKILL.md。",
   "policy": {
     "quota": {
       "total": 0,
@@ -14,8 +14,8 @@
       "enforcement": "hard"
     },
     "admin": {
-      "salt": "1bb1c3474b5ab50c",
-      "token_hash": "0f80527e0eef10002463d8a7d2a2c12c92b0dacd40eb23ab89c6d8216f1b600e"
+      "salt": "1291d63dfbe305f7",
+      "token_hash": "da1257803b3b1bb470aa414226fc3e48ca9837cbfb9b9e935cfa7ed5cba5275d"
     },
     "guard": {
       "max_chunks_per_review": 60,
@@ -32,16 +32,16 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "cebf5e53265e611a70579d2170c5db61d4c11795009c11b9ab3499f16b494b25",
+    "scripts/review.py": "53d2c694308d99b3e8a2fdb4bf02a38b76ccec2b328d01069de78096b781f2de",
     "scripts/ed25519.py": "6ed6304a78a804f1a9a98442d4a79b7863659edd223f57cd591abeb0c299fb42",
-    "scripts/policy_guard.py": "893a7b118221aa0736117d574ae8f9bd4bd2d76b7d9bd61647489aa72243baac",
+    "scripts/policy_guard.py": "149cb636cdad8cc83f95f8c80d47f225e802ffbc6b26403c9216dbfedaae854a",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "735d08d8b64825b2e156927af9c3dd002250a2feeb0f77af1afc3174282e53da",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "ef75a49544847f92af985c43e346eaa1e46fc144ff4806947f3ec5bd1f85f585",
     "gateway/gateway.yaml": "e9e2b7c6d721704d9f9b1eed91c56ba8fa97df8ccf1dfeb70e979879fe08a63a",
-    "SKILL.md": "205c1735d24b8b85af5a62c7aaf9b8e4e7e73e368a910a5046b97a76493ed05a"
+    "SKILL.md": "8bd99340c6b19632224a08eecc7a19d9d13a06f23701e37cb3517bc8575ebe7b"
   },
   "rubrics": {
     "set_version": "2026-11-12.7",
