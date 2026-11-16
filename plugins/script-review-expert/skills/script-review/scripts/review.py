@@ -6043,6 +6043,16 @@ _DIM_RE = re.compile(
     r"【(?P<name>[^】]{2,24})】\s*[：:]?\s*"
     r"(?P<got>\d{1,3}(?:\.\d)?)\s*(?:[／/]\s*(?P<full>\d{1,3})\s*)?分"
 )
+# v2.5.0 补的一路：模型不总用【】包维度名，实测会出现
+# 「① **核心创意：19／22分**」或「1. 黄金开篇：13／15分」——【】一路一条都认不到，
+# 维度数永远对不上，加总就退回报告自己写的总分（待办「漏认带序号加粗维度名」）。
+# 只作补充：正常报告用【】就够，这一路仅在【】认到的项数不足时才跑，
+# 且要求名字以中文开头、带分母或带「分」，把正文叙述句挡在外面。
+_DIM_RE_LOOSE = re.compile(
+    r"(?:[①②③④⑤⑥⑦⑧⑨⑩]|\b\d{1,2}\s*[.、．)）])?\s*\*{0,2}\s*"
+    r"(?P<name>[\u4e00-\u9fa5][^【】：:*\n]{1,28}?)\s*\*{0,2}\s*[：:]\s*\*{0,2}\s*"
+    r"(?P<got>\d{1,3}(?:\.\d)?)\s*(?:[／/]\s*(?P<full>\d{1,3})\s*)?分"
+)
 # 「整体结论」里除维度分还有一堆带「分」字的元信息行。2026-11-07 二卡复查
 # 连撞 5 次：九维度加和 99，加上【本次得分及关卡状态】99分 就成了 198，
 # 被报「维度分与总分不一致」。这些不是维度，不能进加和。
@@ -8259,6 +8269,159 @@ def length_facts_text(body, flow_key):
     return "\n".join(L)
 
 
+# ---- v2.5.0：评分刻度统一格点（档位内不再自由落点，总分由脚本相加）----
+# 11-16 实测：同一部剧换模型跑，两轮差 9 分与 5 分，其中一部分不是质量差，而是
+# 「档内自由落点」——审核词写「20—22 分：创意突出」，模型落 21 还是 23 是随机的，
+# 换模型等于换一套随机数。同一档给不同分本身就是假精度。
+# 所以把每维度的可选值压成格点：模型只选格点，总分由脚本相加。这和
+# length_facts_text 是同一个道理——能让脚本确定性算出来的，不交给模型。
+#
+# 格点只做「区间压成点」，一个字都不改判据：有区间的取档内代表值（含门槛的那档
+# 取门槛值），card1 原本只有「满分要求」没有区间，按五档均分。
+# 元组含义：(本维度满分, 可选格点由高到低)。
+SCORE_LADDER = {
+    "topic": (
+        (5, (5, 4, 3, 2, 0)),
+        (22, (22, 18, 16, 12, 5)),
+        (28, (28, 25, 21, 18, 12, 5)),
+        (20, (20, 17, 14, 12, 5)),
+        (10, (10, 8, 7, 4, 1)),
+        (10, (10, 8, 7, 4, 1)),
+        (5, (5, 4, 3, 2, 0)),
+    ),
+    "card1": (
+        (15, (15, 13, 10, 7, 3)),
+        (15, (15, 13, 11, 8, 4)),
+        (15, (15, 13, 10, 7, 3)),
+        (10, (10, 9, 8, 6, 3)),
+        (10, (10, 9, 8, 6, 3)),
+        (10, (10, 9, 8, 6, 4)),
+        (20, (20, 18, 16, 12, 6)),
+        (5, (5, 4, 3, 2, 0)),
+    ),
+    "card2": (
+        (20, (20, 18, 16, 12, 6)),
+        (15, (15, 13, 12, 9, 4)),
+        (15, (15, 13, 10, 7, 3)),
+        (10, (10, 9, 7, 5, 2)),
+        (10, (10, 9, 8, 6, 3)),
+        (5, (5, 4, 3, 2, 0)),
+        (5, (5, 4, 3, 2, 0)),
+        (15, (15, 13, 12, 9, 4)),
+        (5, (5, 4, 3, 2, 0)),
+    ),
+    "full": (
+        (15, (15, 13, 12, 9, 4)),
+        (15, (15, 13, 11, 8, 3)),
+        (10, (10, 9, 8, 6, 3)),
+        (10, (10, 9, 8, 6, 3)),
+        (10, (10, 9, 8, 6, 3)),
+        (10, (10, 9, 8, 6, 3)),
+        (10, (10, 9, 8, 6, 3)),
+        (10, (10, 9, 8, 6, 3)),
+        (5, (5, 4, 3, 2, 0)),
+        (5, (5, 4, 3, 2, 0)),
+    ),
+}
+_DIM_ORD = "①②③④⑤⑥⑦⑧⑨⑩"
+
+
+def _ladder_of(flow_key):
+    """取某流程的刻度表；国内/海外共用同一套分值，只剥 _cn 后缀。"""
+    key = str(flow_key or "")
+    if key.endswith("_cn"):
+        key = key[:-3]
+    return SCORE_LADDER.get(key)
+
+
+def _snap_score(value, points):
+    """把分数吸附到最近的格点。等距时取高分——宁可对稿子有利，也不冤枉人。"""
+    try:
+        return min(points, key=lambda p: (abs(p - float(value)), -p))
+    except (TypeError, ValueError):
+        return points[0]
+
+
+def score_ladder_text(flow_key):
+    """把本次的格点表写进 prompt。不认得的流程返回空串，其它流程 prompt 不变。"""
+    lad = _ladder_of(flow_key)
+    if not lad:
+        return ""
+    L = ["", "", "---", "", "【评分刻度｜脚本已固定】", ""]
+    L.append("本次每个维度**只能取下面列出的格点值**，不得写格点以外的分数"
+             "（不要给 21、18.5、约 20 这类数，也不要自己四舍五入到一个区间）。"
+             "同一份稿落在同一格点就得到同一分——换模型、隔天重跑才可比。")
+    L.append("")
+    for i, (full, pts) in enumerate(lad):
+        L.append(f"- {_DIM_ORD[i]} 满分 {full}："
+                 + " / ".join(str(p) for p in pts))
+    L.append("")
+    L.append("写法：每项写成「格点值／满分」，例如「【黄金开篇】13／15分」。"
+             "**各维度直接相加就是总分，这一步由脚本做，你不要自己算，"
+             "也不要为了凑某个总分去调单项。** 维度名照审核词原文写，"
+             "不要自己改写或合并。")
+    return "\n".join(L)
+
+
+def ladder_snap(text, flow_key):
+    """按格点读维度分并重新加总，供校验与记账使用。
+
+    **只加总、不改分**：total 是各维度「报告原值」之和。模型万一写了格点外的
+    数（如 card1 给了 21），这里既不改写也不吸附——吸附加分会凭空抬分，一份
+    84 分的稿可能因此过线。格点外只记进 off_ladder 供提示，不改成绩。
+    这是那条老教训：机器没认出来，不等于稿子不合格。
+
+    解析不到任何维度、或维度数少于该流程的项数时返回 complete=False，
+    调用方一律退回报告自己写的总分。
+    """
+    lad = _ladder_of(flow_key)
+    if not lad:
+        return {"dims": 0, "complete": False, "sum": 0.0, "total": None,
+                "snapped": [], "missing": []}
+    sec = _score_section(text)
+    rows, used = [], set()
+
+    def _take(m):
+        name = m.group("name").strip()
+        if name.endswith("总分") or ("合计" in name) or ("小计" in name):
+            return
+        if _META_DIM_STRICT.search(name):
+            return
+        if not m.group("full") and _META_DIM_LOOSE.search(name):
+            return
+        try:
+            got = float(m.group("got"))
+            full = float(m.group("full")) if m.group("full") else None
+        except ValueError:
+            return
+        for i, (f, pts) in enumerate(lad):
+            if i in used:
+                continue
+            if full is not None and abs(full - f) > 0.01:
+                continue
+            used.add(i)
+            rows.append((i, name, got, _snap_score(got, pts), f))
+            return
+
+    for m in _DIM_RE.finditer(sec):
+        _take(m)
+    # 【】一路认不全时才补跑序号/加粗那一套写法，正常报告不受影响。
+    if len(rows) < len(lad):
+        for m in _DIM_RE_LOOSE.finditer(sec):
+            if len(rows) >= len(lad):
+                break
+            _take(m)
+    if not rows:
+        return {"dims": 0, "complete": False, "sum": 0.0, "total": None,
+                "off_ladder": [], "missing": list(range(len(lad)))}
+    total = round(sum(r[2] for r in rows), 1)
+    off = [(r[0], r[1], r[2], r[3]) for r in rows if abs(r[2] - r[3]) > 0.01]
+    missing = [i for i in range(len(lad)) if i not in used]
+    return {"dims": len(rows), "complete": not missing,
+            "sum": total, "total": total,
+            "off_ladder": off, "missing": missing}
+
+
 def coverage_verify(report, recheck=False):
     """全量覆盖声明的**宽松提示**，返回提示文本列表；永不判报告不合格。
 
@@ -8556,6 +8719,8 @@ def cmd_audit(args):
     system_prompt += material_rule_text(len(bases), key)
     # v2.2.6：篇幅数字由脚本精确统计后注入，模型不再自己数（纯追加）。
     system_prompt += length_facts_text(body, key)
+    # v2.5.0：评分刻度也由脚本给死，模型只选格点、不自己在区间里落点。
+    system_prompt += score_ladder_text(key)
 
     est_in = int((len(system_prompt) + len(user)) / 1.6)
     _default_model = (flows_mod.model_for(flow, cfg.get("_provider"),
@@ -8660,8 +8825,19 @@ def cmd_audit(args):
         cached_n += _cn
         out_n += _on
 
-        score = extract_score(report)
+        score = extract_score(report, key)
         verdict = extract_verdict(report)
+        # v2.5.0 刻度提示：只提示，不改分、不进校验、不影响放行。
+        _lad = ladder_snap(report, key)
+        _wrote = _report_total(report)
+        if score is not None and _wrote is not None and abs(_wrote - score) > 0.01:
+            say(f"[刻度] 报告自写总分 {_wrote:g} 与各维度之和 {score:g} 不一致，"
+                f"已按维度之和记账（不判不合格）")
+        if _lad.get("off_ladder"):
+            say("[刻度] 这些维度不在本次格点上（仅提示，不改分数）："
+                + "；".join(
+                    f"{_DIM_ORD[i]} {n} {g:g}→格点 {s:g}"
+                    for i, n, g, s in _lad["off_ladder"]))
 
         # ---- 复用到「没出分」的旧结果：拦下，别当成一次新审核 ----
         # 背景（v2.0.7）：v2.0.4 起未出分不记机会，于是同一份材料改都没改就重送时，
@@ -9101,14 +9277,23 @@ def _score_scope(report):
     return "\n".join(keep)
 
 
-def extract_score(report):
+def extract_score(report, flow_key=None):
     """从报告里抓总分，只做取值，不做规则判断。
 
     只认**带标签**的写法（【XX总分】/「总分：」/「评分：」），不再拿裸的
     「x／100分」兜底——裸文本分不清是本次成绩还是引述往次，宁可记成未评分，
     也不能记一个假分。模型不总是给数字（「暂不形成正式总分」「总分待补」），
     这种情况返回 None，记录里显示为未评分，不要伪造 0 分。
+
+    v2.5.0：给了 flow_key 且该流程各项都解析到时，用**脚本加总**的值。
+    模型自己加错（77 分的报告里维度加出 83）这类事故就此归零；解析不全时
+    仍退回报告写的总分，绝不因为「没认出来」就把一份好报告记成坏分。
     """
+    if flow_key:
+        lad = ladder_snap(report, flow_key)
+        if lad.get("complete") and lad.get("total") is not None:
+            v = lad["total"]
+            return int(v) if v == int(v) else v
     for scope in (_score_scope(report),):
         for pat in _SCORE_PATS:
             m = re.search(pat, scope, re.M)

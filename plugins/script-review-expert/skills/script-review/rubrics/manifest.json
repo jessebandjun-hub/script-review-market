@@ -1,7 +1,7 @@
 {
   "format": "script-review-rubrics/1",
-  "version": "2026-11-12.7",
-  "issued_at": "2026-11-12T22:42:49+08:00",
+  "version": "2026-11-16.1",
+  "issued_at": "2026-11-16T21:16:42+08:00",
   "issuer": "sandy",
   "files": {
     "_recheck.md": {
@@ -10,9 +10,9 @@
       "bytes": 14802
     },
     "_gates.md": {
-      "sha256": "e8a746d19c0e8b545de2df0c11a40324bd4e6e5219610636566ba793a987e846",
+      "sha256": "76ca429b5ff177de2287a39b88594cac18f9f991243d20705c8ba84905663268",
       "label": "关卡执行规则",
-      "bytes": 10534
+      "bytes": 11462
     },
     "overseas-topic.md": {
       "sha256": "90a5aa26eaabb5f9450eda14f2de87bf94fc9a0595b9aa4affc54f70299e9765",
@@ -20,9 +20,9 @@
       "bytes": 16368
     },
     "overseas-card1.md": {
-      "sha256": "d376c94259aaca286a2b2c4aa18bc15fbb86ec0ae9e1955754ac067071850226",
+      "sha256": "51d5f6b690daff87368b8f2770dcdcc20172279e2be17736452d4bebafdb454c",
       "label": "海外一卡审核词",
-      "bytes": 58007
+      "bytes": 58067
     },
     "overseas-card2.md": {
       "sha256": "dcd2d62d520c592104c6b7b6b25fb50066f70d82098d6b33057fe1c6f31190f8",
@@ -40,9 +40,9 @@
       "bytes": 42477
     },
     "domestic-card1.md": {
-      "sha256": "6a0b85208ca23cf156783d01b71c86c51af208343977ce51056f7ba299f415f1",
+      "sha256": "8f02e51845abec31ee0f804d5af30cc81ff7aa4847ea5bf968761ef584e6d6e3",
       "label": "国内一卡审核词",
-      "bytes": 65020
+      "bytes": 65080
     },
     "domestic-card2.md": {
       "sha256": "ebbb4f98e71fb8281e2edf88c2c8202fe7bd028eeb09834a29b7336ff65c72f4",
