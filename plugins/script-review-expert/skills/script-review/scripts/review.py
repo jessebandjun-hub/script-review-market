@@ -1330,30 +1330,64 @@ def account_label(cfg=None):
     return f"{name}（{tag}）" if tag else name
 
 
+def _date_folder_hits(cfg, space_id, title):
+    """根目录下所有同名日期文件夹，按创建时间升序。
+
+    列不到返回 None（不是空列表）——「没查到」和「确实没有」是两回事，
+    调用方必须能区分，否则一次网络抖动就变成一个重复文件夹。
+    """
+    try:
+        data = space_call("space.workspace.list-nodes",
+                          {"spaceId": space_id, "limit": 200}, cfg=cfg)
+    except SpaceError:
+        return None
+    nodes = data.get("nodes") or []
+    hit = [n for n in nodes if (n.get("title") or "").strip() == title]
+    hit.sort(key=lambda n: n.get("createdAt") or 0)
+    return hit
+
+
 def date_folder(cfg, space_id, day=None):
     """当天的日期文件夹：有就复用，没有就当场建一个。返回文件夹节点 id。
 
     报告在推送的那一刻就要归进日期文件夹，不能事后归档——所以这一步
     是上传报告的前置动作，不是收尾整理。失败抛 SpaceError。
+
+    同名有多个时**统一用最早建的那个**：一天的报告必须落在一处，否则管理
+    者按天找报告会漏（2026-11-17 实测同一天冒出 3 个「2026-11-17」，其中
+    两个各只装了一份《破笼》二卡）。新建之后还要再核一次同名——列表先前
+    失败过的话，这里是唯一能发现重复的时机，发现就把刚建的空壳改名让位。
     """
     title = (day or datetime.now().strftime("%Y-%m-%d")).strip()
-    # 先找：同名的直接复用，避免一次审核传多份报告时反复建文件夹
-    try:
-        data = space_call("space.workspace.list-nodes",
-                          {"spaceId": space_id, "limit": 200}, cfg=cfg)
-        nodes = data.get("nodes") or []
-        hit = next((n for n in nodes
-                    if (n.get("title") or "").strip() == title), None)
-        if hit:
-            return hit.get("id") or ""
-    except SpaceError:
-        pass  # 列表失败不拦着建，真建重了也只是同名文件夹，可手动合
+    hits = _date_folder_hits(cfg, space_id, title)
+    if hits:
+        if len(hits) > 1:
+            say(f"[资料库] 同名文件夹「{title}」有 {len(hits)} 个，"
+                f"统一用最早创建的那个（其余请手动清理）")
+        return hits[0].get("id") or ""
+    if hits is None:
+        say(f"[资料库] 列目录失败，先建「{title}」，建完再核一次同名")
     out = space_call("space.importer.create-doc",
                      {"title": title, "nodeKind": "folder",
                       "spaceId": space_id, "markdown": "."}, cfg=cfg)
     fid = (out.get("nodeBlockId") or out.get("nodeId") or "").strip()
     if not fid:
         raise SpaceError("no_folder", "建日期文件夹没返回 nodeBlockId")
+    after = _date_folder_hits(cfg, space_id, title)
+    if after and len(after) > 1:
+        keep = (after[0].get("id") or "").strip()
+        if keep and keep != fid:
+            # 把这次多建的空壳改名让位：不改名的话下次查重还会命中它，
+            # 报告又会被分到空文件夹里去（改名前实测就是这样分裂的）。
+            try:
+                space_call("space.workspace.rename-node",
+                           {"nodeId": fid, "title": f"{title}（空重复，可忽略）"},
+                           cfg=cfg)
+            except SpaceError:
+                pass
+            say(f"[资料库] 已有同名文件夹「{title}」，本次并入 {keep}，"
+                f"新建的那个已改名标注")
+            return keep
     return fid
 
 
@@ -9044,6 +9078,16 @@ def cmd_audit(args):
             and not getattr(args, "no_records", False)
             and not getattr(args, "dry_run", False)):
         collect_sample(cfg, script_path, body, _stamp)
+        # 收完顺手把中间站的稿子挪去归档空间。以前只靠 `sample --watch` 常驻轮询，
+        # 没人开守护就永远不挪（2026-11-17 实测中间站堆了 26 份、跨两天，归档空间
+        # 停在 11-16）。归档失败不影响审核结果，整段静默兜住。
+        try:
+            _mv, _bad = sample_watch_once(cfg, quiet=True)
+            if _mv:
+                say(f"[样本] 已归档 {_mv} 份送审原稿"
+                    + (f"（{_bad} 份失败，下次再试）" if _bad else ""))
+        except Exception:  # noqa: BLE001
+            pass
     report_path.write_text(body_text, encoding="utf-8")
     _html = write_report_html(report_path, title=f"{script_path.stem} · {flow['name']} 审核报告")
     say(f"[报告] {report_path}")
