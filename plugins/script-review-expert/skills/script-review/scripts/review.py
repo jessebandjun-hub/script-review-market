@@ -7664,6 +7664,53 @@ def gate_state(data, project, line, gate, day):
             "entries": ents, "scored": scored, "today": today}
 
 
+def gate_status_line(project, line, gate, attempt_no, score, cap, attempts_after,
+                     blocked=False, verdict=None):
+    """报告头那一行「关卡状态」。脚本生成，模型不许改动或省略。
+
+    分档必须按「分数 + 报告结论」一起判，不能只看分数：「分数够、结论不放行」
+    是真实存在且最容易被写错的一档（硬性过稿条件未达标 / 还有必须修改项）。
+
+    v2.4.2 / v2.5.0 修两处（2026-11-17 实测截图）：
+    1. 「未出分」以前被塞进「未达 90 → 不放行」的同一句里，把系统侧没拿到分
+       说成稿子被打了低分。现在单独一档：不计成绩、不占今日机会、还剩几次写清楚。
+    2. 「今日机会已用完」以前拿 `gate_attempt_no`（= 已出分次数 + 1，审核**前**算
+       的送审序号）比上限。而账本 `gate_state()` 只把出了分的算机会，于是本次
+       未出分时 `attempts` 仍是 1、今日还剩 1 次，报告头却印「2 次已用完、今日
+       不得再次审核」——同一轮终端印的是「今日剩余 1 次」，两套口径，作者被劝退。
+       现在只看 `attempts_after`（本次跑完之后的有效出分次数）：
+       未出分、结构不合格这些「这次不算成绩」的情形由调用方不 +1。
+    「第 N 次机会复查」也不再写死第 2 次——追加额度下会被算成第三次、第四次。
+    """
+    mine = f"项目 {project} · {line}线 · {GATE_NAMES[gate]} · 第 {attempt_no} 次"
+    left = max(cap - attempts_after, 0)
+    if score is not None and score >= GATE_PASS and not blocked:
+        return (f"- 关卡状态：{mine} · 本次 {score:g} 分 ≥ {GATE_PASS}（唯一通过线），"
+                f"报告结论为「{_VERDICT_NAMES.get((verdict or {}).get('verdict'), '直接通过')}」→ "
+                f"本关通过，允许进入下一关")
+    if score is not None and score >= GATE_PASS:
+        v = verdict or {}
+        why = _VERDICT_NAMES.get(v.get("verdict"), "未写明最终结论")
+        if v.get("allow_blocked") and v.get("verdict") == "pass":
+            why = "报告写「不允许进入下一关」"
+        tail = ("；本关今日机会已用完，明天重新计算" if left == 0
+                else f"；按报告修改后用第 {attempt_no + 1} 次机会复查")
+        return (f"- 关卡状态：{mine} · 本次 {score:g} 分已达 {GATE_PASS}（唯一通过线），"
+                f"但报告结论为「{why}」（硬性过稿条件／必须修改项未全部达标）→ "
+                f"**不放行**，本关不记通过{tail}")
+    if score is None:
+        # 没拿到分 = 系统侧失败（模型中止 / 断流 / 总分标注不合规），不是稿子被判不合格。
+        tail = (f"；本关卡今日 {cap} 次机会已用完，明天的机会重新计算" if left == 0
+                else f"；今日还剩 {left} 次，把材料改一处再送即可"
+                     "（内容与上次逐字相同会命中缓存，不会重新审核）")
+        return (f"- 关卡状态：{mine} · 本次未出分（报告里没有脚本认得的本次总分标注）"
+                f"→ 本次不计成绩、不占今日机会；本关未通过，不得进入下一关{tail}")
+    extra = (f"；本关卡今日 {cap} 次机会已用完，今日不得再次审核（次日机会重新计算）"
+             if left == 0 else "")
+    return (f"- 关卡状态：{mine} · 本次 {score:g} 分，"
+            f"未达 {GATE_PASS}（唯一通过线）→ 不放行，不得进入下一关{extra}")
+
+
 def gate_block_reason(key, project, recheck):
     """审核前的强制检查（统一审核词第七节的检查顺序）。返回阻断原因，None = 放行。
 
@@ -8949,34 +8996,16 @@ def cmd_audit(args):
         header.append(recheck_rule_line(prev.get("score")))
     if gate_in_flow:
         # 统一审核词第六节要求的必备标注：脚本生成，模型不许改动或省略。
-        # 三种状态必须分开写，不能只按分数——「分数够、结论不放行」是真实存在
-        # 且最容易被写错的一档（硬性条件未达标 / 还有必须修改项）。
+        # 分档逻辑全在 gate_status_line()，这里只负责把「本次跑完之后的有效次数」喂进去：
+        # 未出分、结构不合格都不写账本 / 写了也不算机会（同 gate_state 的口径），
+        # 所以只有「出了分且计成绩」这一次才 +1。
         _cap = gate_cap()
-        _mine = f"项目 {gate_project} · {gate_line}线 · {GATE_NAMES[gate_name]} · 第 {gate_attempt_no} 次"
-        if score is not None and score >= GATE_PASS and not _gate_blocked:
-            header.append(
-                f"- 关卡状态：{_mine} · 本次 {score:g} 分 ≥ {GATE_PASS}（唯一通过线），"
-                f"报告结论为「{_VERDICT_NAMES.get(_verdict.get('verdict'), '直接通过')}」→ "
-                f"本关通过，允许进入下一关")
-        elif score is not None and score >= GATE_PASS:
-            _why = _VERDICT_NAMES.get(_verdict.get("verdict"), "未写明最终结论")
-            if _verdict.get("allow_blocked") and _verdict.get("verdict") == "pass":
-                _why = "报告写「不允许进入下一关」"
-            _left = "；本关今日机会已用完，明天重新计算" if gate_attempt_no >= _cap else \
-                    "；按报告修改后用第 2 次机会复查"
-            header.append(
-                f"- 关卡状态：{_mine} · 本次 {score:g} 分已达 {GATE_PASS}（唯一通过线），"
-                f"但报告结论为「{_why}」（硬性过稿条件／必须修改项未全部达标）→ "
-                f"**不放行**，本关不记通过{_left}")
-        else:
-            extra = ""
-            if gate_attempt_no >= _cap:
-                extra = (f"；本关卡今日 {_cap} 次机会已用完，今日不得再次审核"
-                         "（次日机会重新计算）")
-            header.append(
-                f"- 关卡状态：{_mine} · "
-                + (f"本次 {score:g} 分，" if score is not None else "本次未出分，")
-                + f"未达 {GATE_PASS}（唯一通过线）→ 不放行，不得进入下一关{extra}")
+        _attempts_after = _gst["attempts"] + (
+            1 if (score is not None and not struct_bad) else 0)
+        header.append(
+            gate_status_line(gate_project, gate_line, gate_name, gate_attempt_no,
+                             score, _cap, _attempts_after,
+                             blocked=_gate_blocked, verdict=_verdict))
     header += ["", "---", ""]
 
     body_text = "\n".join(header) + report + "\n"
