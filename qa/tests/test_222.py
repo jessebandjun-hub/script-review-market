@@ -111,7 +111,7 @@ PREV_SHA = {
 }
 CHANGED = {"_gates.md", "overseas-full.md", "domestic-full.md",
            "_recheck.md", "domestic-card1.md", "domestic-card2.md",
-           "overseas-card2.md"}
+           "overseas-card2.md", "overseas-card1.md"}
 
 print("== 1. TC-MAT-01..16 新增限定条款（只新增，不删改原文） ==")
 
@@ -173,14 +173,23 @@ unchanged = [(n, w) for n, w in PREV_SHA.items() if n not in CHANGED]
 for i, (name, want) in enumerate(unchanged, start=24):
     got = sha256(f"rubrics/{name}")
     ok(got == want, f"TC-MAT-{i:02d} {name} 与 v2.2.1 基线逐字节一致", got[:16])
+# v2.5.0 线（审核词集 2026-11-16.1）在这三份上又各加了一段：_gates.md 补「评分刻度
+# 与维度名」，一卡两份补「普通集尾钩子不低于 6 分」。2.4.x 目标上这三份本就该等于
+# v2.2.1 基线——按目标审核词集版本分档，别把 2.5 的账记到 2.4 头上（回归要能对
+# v2.4.x 解压包和安装位跑）。
+_RUB_VER = str(man.get("version") or "")
+_LAD_RUB = {"_gates.md", "domestic-card1.md", "overseas-card1.md"}
+_EXPECT_CHANGED = CHANGED if _RUB_VER >= "2026-11-16" else (CHANGED - _LAD_RUB)
+_TAG = " / 2.5.0" if _RUB_VER >= "2026-11-16" else ""
 ok(all(bool((files.get(n) or {}).get("sha256"))
-       and (files.get(n) or {}).get("sha256") != PREV_SHA[n] for n in CHANGED),
-   "TC-MAT-28 累计 7 份确为有意改写（v2.2.2 / .3 / .5 / .6）")
-ok(len(CHANGED) == 7 and "overseas-card2.md" in CHANGED
+       and (files.get(n) or {}).get("sha256") != PREV_SHA[n] for n in _EXPECT_CHANGED),
+   f"TC-MAT-28 累计 {len(_EXPECT_CHANGED)} 份确为有意改写"
+   f"（v2.2.2 / .3 / .5 / .6{_TAG}）")
+ok(len(CHANGED) == 8 and "overseas-card2.md" in CHANGED
    and sha256("rubrics/overseas-card2.md") != PREV_SHA["overseas-card2.md"],
    "TC-MAT-29 海外二卡 v2.2.5 补回本项目 700—800 参考区间（有意改写）")
-ok(len(unchanged) == 3,
-   "TC-MAT-30 未改动的 3 份清单与断言数量一致", len(unchanged))
+ok(len(unchanged) == 2,
+   "TC-MAT-30 未改动的 2 份清单与断言数量一致", len(unchanged))
 
 print("== 4. TC-MAT-34..44 守护：原有条款逐字保留 ==")
 
