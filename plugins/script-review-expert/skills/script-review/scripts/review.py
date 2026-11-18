@@ -2151,6 +2151,31 @@ def pick_resend_records(cfg, args):
                 "（先 `resend list` 看看有哪些）")
 
 
+def resend_recheck_count(rec, report_path=None):
+    """补发群消息时用的「上轮问题」统计。找不到就返回带 missing 标记的占位。
+
+    这组数在审核当时是现算的（`recheck_verify` 的 count），以前既不进记录也不进
+    报告头，于是 `resend` 重建消息时「上轮问题：N 条 → 已修复…」整行消失。群里
+    看到的就是：别人的复查有这一行，他的没有——2026-11-18 一姝拿这个问「是不是
+    他捣鬼」。缺一行显示，就把人放到了「改过消息」的位置上，这比数字本身更要紧。
+
+    三个来源依次试：记录里新存的 → 报告正文的结尾核对行 → 都没有就明说拿不到。
+    宁可写「拿不到」，也不能让这一行凭空不见，那样谁也分不清是没写还是被删了。
+    """
+    got = rec.get("recheck_count")
+    if isinstance(got, dict) and got.get("n"):
+        return got
+    p = Path(str(report_path or rec.get("report_path") or "").strip())
+    if p.is_file():
+        try:
+            cnt = parse_recheck_line(p.read_text(encoding="utf-8", errors="ignore"))
+        except OSError:
+            cnt = None
+        if cnt and cnt.get("n"):
+            return cnt
+    return {"missing": True}
+
+
 def rebuild_wecom_text(cfg, rec):
     """用记录里的字段重建群消息，与审核当时同一套模板（六行不变）。"""
     flow = flows_mod.by_name(rec.get("flow"))
@@ -2173,7 +2198,9 @@ def rebuild_wecom_text(cfg, rec):
                "elapsed": rec.get("elapsed"), "chars": rec.get("chars"),
                "episodes": rec.get("episodes"), "cached": False,
                "mode": "live", "recheck": bool(rec.get("recheck")),
-               "prev_score": rec.get("prev_score") if rec.get("recheck") else None},
+               "prev_score": rec.get("prev_score") if rec.get("recheck") else None,
+               "recheck_count": (resend_recheck_count(rec, path)
+                                 if rec.get("recheck") else None)},
         key=_flow_key_of(flow))
     # 群里看到一条迟到的消息，得知道它不是刚审的：标注原审核时间。
     ts = str(rec.get("ts") or "").strip()
@@ -9325,6 +9352,9 @@ def cmd_audit(args):
         "prev_report": prev["path"].name if recheck else "",
         "recheck_check": ("ok" if ver and not ver["problems"]
                           else ("warn" if ver else "")),
+        # 复查的核对数存一份：群消息补发要拿它重建「上轮问题」那行，以前不留，
+        # 补发出来的消息就少了这行（2026-11-18 一姝以为是改过消息）。
+        "recheck_count": ((ver or {}).get("count") or None) if recheck else None,
     })
 
     if not args.mock:
@@ -9770,6 +9800,13 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
                 f"／部分修复 {cnt.get('partial', '?')}"
                 f"／未修改 {cnt.get('unfixed', '?')}"
                 f"／无法核实 {cnt.get('unknown', '?')}")
+        elif cnt.get("missing"):
+            # 补发时拿不到那组数（老记录没存、报告也不在本机）。写「拿不到」而不是
+            # 干脆不写：这一行在群里是「他这轮闭了几条」的唯一摘要，静默消失会被
+            # 读成「他没核对过」或「他改过消息」，得让人一眼看出是消息重建造成的。
+            rows.append("**上轮问题**：补发时拿不到核对数"
+                        "（老记录里没存，报告也不在本机）"
+                        "——明细看报告底部「复查机器校验」")
 
     bits = []
     if stats.get("chars"):
