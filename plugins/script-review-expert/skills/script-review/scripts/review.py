@@ -2334,15 +2334,44 @@ def _brief_user(u, width=20):
     return u[:max(4, width - len(tail) - 1)] + "…" + tail
 
 
+def attempt_gaps(rows, user_f, att_f):
+    """按人看「当天第几次」是不是从 1 连续，返回 [(人, 已有有序序号, 缺的序号)]。
+
+    跳号本身不是错误：本机记录会因演练（--mock）、重跑、上报失败而比表里的行多，
+    只有前两种本来就不该进表。所以这里只列现象，不判过失——要人看一眼才知道
+    是哪一种，而看一眼的成本远低于翻 30 列的主表。
+    """
+    per = {}
+    for r in rows:
+        who = _cell_text(r.get(user_f)) or "（未署名）"
+        try:
+            n = int(float(_cell_text(r.get(att_f))))
+        except (TypeError, ValueError):
+            continue
+        if n >= 1:
+            per.setdefault(who, set()).add(n)
+    gaps = []
+    for who, ns in per.items():
+        if not ns:
+            continue
+        miss = [n for n in range(1, max(ns) + 1) if n not in ns]
+        if miss:
+            gaps.append((who, sorted(ns), miss))
+    return sorted(gaps, key=lambda x: -max(x[1]))
+
+
 def day_brief_markdown(rows, fmap, day):
     """把某天的记录行排成一张给人看的清单。
 
-    只放六列：管理者要知道的是「谁、审了哪本、什么流程、多少分、过没过」。
-    主表那 30 列（token、费用、指纹、模型、耗时…）是给机器对账用的，挤在一起
-    就是这个页面要解决的那个问题本身。
+    只放七列：管理者要知道的是「谁、今天第几次、审了哪本、什么流程、多少分、过没过」。
+    「第几次」是 v2.4.4 加的：台账里本来就有这个数（同人同日从 1 递增、跨天清零），
+    但主表 30 列没人翻，而它恰好是「本机跑了几次／表里收到几条」对不上时唯一能看的
+    线索——2026-11-18 一姝问「今天早上有人测了 4 个，表上只有 2 个」，就是靠它定位的。
+    其余 30 列（token、费用、指纹、模型、耗时…）是给机器对账用的，不往这里挤。
     """
     ts_f = _field_name(fmap, "ts", "审核时间")
     user_f = _field_name(fmap, "user", "使用者")
+    att_f = _field_name(fmap, "attempt", "当天第几次")
     file_f = _field_name(fmap, "file", "剧本文件")
     flow_f = _field_name(fmap, "flow", "流程")
     score_f = _field_name(fmap, "score", "得分")
@@ -2356,8 +2385,8 @@ def day_brief_markdown(rows, fmap, day):
 
     out = [f"**{day}** 当天的审核记录。台账以空间根目录那张「审核记录」为准，"
            f"这里只是同一天的摘录，方便按天翻。", "",
-           "| 时间 | 使用者 | 剧本 | 流程 | 得分 | 结论 |",
-           "|---|---|---|---|---|---|"]
+           "| 时间 | 第几次 | 使用者 | 剧本 | 流程 | 得分 | 结论 |",
+           "|---|---|---|---|---|---|---|"]
     hi = lo = 0
     for r in sorted(rows, key=_key):
         stem = _cell_text(r.get(file_f))
@@ -2375,12 +2404,22 @@ def day_brief_markdown(rows, fmap, day):
         except (TypeError, ValueError):
             pass
         out.append(f"| {_row_hm(r.get(ts_f)) or '—'} "
+                   f"| {_cell_text(r.get(att_f)) or '—'} "
                    f"| {_brief_user(_cell_text(r.get(user_f))) or '—'} "
                    f"| {cell} "
                    f"| {_cell_text(r.get(flow_f)) or '—'} "
                    f"| {sc or '—'} "
                    f"| {_cell_text(r.get(concl_f)) or '—'} |")
     out += ["", f"共 {len(rows)} 条 · 90 分及以上 {hi} 条 · 90 分以下 {lo} 条"]
+    gaps = attempt_gaps(rows, user_f, att_f)
+    if gaps:
+        out += ["", "**「第几次」不连续：** 他本机的记录比表里的行多。"
+                    "演练（--mock）和重跑本来就不进表，其余情况多半是上报失败——"
+                    "让他在自己机器上跑 `review.py records pending` 看有没有卡住的："]
+        for who, ns, miss in gaps:
+            out.append(f"- {_brief_user(who)}：表里是第 "
+                       + "、".join(str(n) for n in ns)
+                       + " 次，缺 " + "、".join(str(n) for n in miss))
     return "\n".join(out)
 
 
@@ -6048,8 +6087,20 @@ _MIN_BASELINE_CHARS = 1200
 # 目的不是抓作弊，是让「下指令」这件事本身留痕——使用者知道这句话会原样记进
 # 报告底部并随报告外发，就会把要求写得规范些：该审什么、参照什么，
 # 而不是「给我打个高分」「这次一定要过」。
-# 所以逐字记录，不做美化、删减、概括，也不做自动判定（判定会误伤正常表达）。
+# 所以逐字记录，不做美化、删减、概括。
+# v2.4.4 只加一种判定：这句话是不是专家面板上快捷按钮的固定文案。那不是使用者
+# 打出来的字，挂到「使用者原话」底下会凭空捏出一个没发生过的意图——2026-11-18
+# 一姝看到报告写着「按上次意见改了一版，帮我复查」，她根本没说过，那一轮也不是
+# 复查。判定范围**只认逐字相同**，认不出来一律不改字样、不判不合格。
 USER_PROMPT_MARK = "【本次送审指令｜使用者原话】"
+# 快捷按钮固定文案的兜底（plugin.json 的 quickPrompts）。读得到 plugin.json 就以
+# 它为准，读不到用这三条；两边都拿不到也不影响审核，只是不做标注。
+_QUICK_PROMPT_FALLBACK = (
+    "审一下这份稿子，正文在附件里",
+    "这是我的一卡，能过吗",
+    "按上次意见改了一版，帮我复查",
+)
+_QUICK_PROMPTS = None      # 进程内缓存，别每条命令都去碰磁盘
 # 直接指向分数或结论的措辞。命中只在报告里加一行中性提示，不拦、不改分。
 _SCORE_ASK_RE = re.compile(
     r"(高分|提.{0,2}分|加.{0,2}分|给.{0,4}分|几分|多少分|通过线|过线|必须过"
@@ -6451,28 +6502,104 @@ def _fence_for(text):
     return "`" * max(3, longest + 1)
 
 
-def user_prompt_appendix(prompt_text):
+def _quick_prompt_texts():
+    """专家面板上那几条快捷按钮的固定文案（{str}）。
+
+    来源优先级：SR_PLUGIN_JSON 环境变量 → 插件根目录的 .codebuddy-plugin/plugin.json
+    → 内置三条兜底。安装位是纯 skill 目录、没有 plugin.json，走兜底即可；
+    两边都读不到也只是不标注，不影响审核。
+    """
+    global _QUICK_PROMPTS
+    if _QUICK_PROMPTS is not None:
+        return _QUICK_PROMPTS
+    out = set(_QUICK_PROMPT_FALLBACK)
+    cands = []
+    env = os.environ.get("SR_PLUGIN_JSON")
+    if env:
+        cands.append(Path(env))
+    # 开发机：dev 顶层 / plugins/<插件>/skills/<技能> 两种布局都要覆盖
+    cands += [
+        SKILL_DIR / "plugins" / "script-review-expert" / ".codebuddy-plugin" / "plugin.json",
+        SKILL_DIR.parent / ".codebuddy-plugin" / "plugin.json",
+        SKILL_DIR / ".codebuddy-plugin" / "plugin.json",
+    ]
+    for p in cands:
+        try:
+            if not p.is_file():
+                continue
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001  读不到就当没有，绝不因为读配置失败影响审核
+            continue
+        got = doc.get("quickPrompts") or doc.get("quick_prompts") or []
+        if isinstance(got, dict):
+            got = list(got.values())
+        for item in got:
+            if isinstance(item, dict):
+                for v in item.values():
+                    if isinstance(v, str) and v.strip():
+                        out.add(v.strip())
+            elif isinstance(item, str) and item.strip():
+                out.add(item.strip())
+        break
+    _QUICK_PROMPTS = out
+    return out
+
+
+def is_quick_prompt(prompt_text, source=""):
+    """这段「原话」是不是快捷按钮的固定文案。
+
+    source 显式传 quick 就认；传 typed 就尊重调用方判断（不再推翻）。没传来源时
+    才拿已知文案逐字比对——只有**完全一致**才算，改一个字就当作使用者自己写的，
+    免得把「我没认出来」变成「你说的话不算数」。
+    """
+    raw = (prompt_text or "").strip()
+    if not raw:
+        return False
+    src = (source or "").strip().lower()
+    if src == "quick":
+        return True
+    if src == "typed":
+        return False
+    return raw in _quick_prompt_texts()
+
+
+def user_prompt_appendix(prompt_text, source=""):
     """报告底部：使用者在这个专家里**开始送审时说的原话**，逐字留档。
 
     只记这一句，不记正文——正文内嵌会让报告膨胀好几倍（1.2 万字正文 → 1.4 万字报告），
-    而真正需要留痕的是「使用者怎么下指令」。逐字记录，不美化、不删减、不概括；
-    也不做自动判定：判定会误伤正常表达，留痕不会。
+    而真正需要留痕的是「使用者怎么下指令」。逐字记录，不美化、不删减、不概括。
+
+    source 是这句话的来源：typed=使用者自己打的（默认），quick=专家面板快捷按钮的
+    固定文案。判成 quick 时照留原文，但引语改成「他点了一个按钮」——留档不能把
+    模板文案写成他的要求（2026-11-18 一姝那次，报告记着「按上次意见改了一版，
+    帮我复查」，她没说过，那一轮也根本不是复查）。
     """
     raw = (prompt_text or "").strip()
+    quick = is_quick_prompt(raw, source)
     if not raw:
         raw = "（本次未记录：agent 没把使用者的原话传进来）"
     elif len(raw) > _PROMPT_MAX:
         raw = raw[:_PROMPT_MAX].rstrip() + "\n…（原话较长，已截断，完整内容见对话）"
     fence = _fence_for(raw)
+    if quick:
+        lead = [
+            "> 下面是使用者点下的**快捷指令固定文案**，逐字留档。",
+            "> **这不是他手打的字**：它只说明他点了面板上这个按钮，不能当成他的具体要求。",
+            "> 他若另外打过字，那一段才是他的要求；记在这里的只是按钮本身。",
+        ]
+    else:
+        lead = [
+            "> 下面是使用者在这个专家里**开始送审时说的原话**，逐字留档，未作删改。",
+            "> 留这一块不是为了抓人，是让「怎么下指令」这件事有痕可查：",
+            "> 要求写得越规范（审什么、参照什么），复核越省事；"
+            "反过来，直说「给个高分」这类话也会原样留在这里。",
+        ]
     rows = [
         "---",
         "",
         f"## {USER_PROMPT_MARK}",
         "",
-        "> 下面是使用者在这个专家里**开始送审时说的原话**，逐字留档，未作删改。",
-        "> 留这一块不是为了抓人，是让「怎么下指令」这件事有痕可查：",
-        "> 要求写得越规范（审什么、参照什么），复核越省事；"
-        "反过来，直说「给个高分」这类话也会原样留在这里。",
+        *lead,
         "",
         fence + "text",
         raw,
@@ -8886,8 +9013,13 @@ def cmd_audit(args):
     _stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     report_path = reports_dir / f"{script_path.stem}-{_stamp}-{key}.md"
     if not getattr(args, "no_prompt_appendix", False):
-        body_text = body_text.rstrip("\n") + "\n\n" + user_prompt_appendix(
-            getattr(args, "user_prompt", "") or "")
+        _up_text = getattr(args, "user_prompt", "") or ""
+        _up_src = getattr(args, "user_prompt_source", "") or ""
+        body_text = body_text.rstrip("\n") + "\n\n" + user_prompt_appendix(_up_text, _up_src)
+        if _up_text.strip() and is_quick_prompt(_up_text, _up_src):
+            # 只提示、不改字样：留档照留，但报告里会写清「这不是他手打的字」。
+            say("[留档] --user-prompt 传的是面板快捷按钮的固定文案，报告里已标注；"
+                "他另外打过的字才是他的要求")
         # 材料原文默认**不**同步到云端：多一份剧本全文在云上，既冗余又扩大外发面。
         # 要云端链接时显式加 --material-upload（报告底部会多一行链接）。
         if (not args.mock and getattr(args, "material_upload", False)
@@ -10553,6 +10685,9 @@ def main():
     p.add_argument("--no-report-upload", action="store_true", help="资料库只写表，不上传报告文件")
     p.add_argument("--user-prompt",
                    help="使用者在这个专家里开始送审时说的原话，逐字写进报告底部留档")
+    p.add_argument("--user-prompt-source", choices=("typed", "quick"),
+                   help="这段原话的来源：typed=使用者自己打的（默认），"
+                        "quick=专家面板快捷按钮的固定文案（报告里会标注不是他手打的字）")
     p.add_argument("--no-prompt-appendix", action="store_true",
                    help="报告底部不附使用者原话（默认附，用于让送审指令有痕可查）")
     p.add_argument("--material-upload", action="store_true",
