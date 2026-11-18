@@ -72,8 +72,8 @@ ok(R.BRIEF_PREFIX == "审核清单-", "TC-BRIEF-03 文档名固定前缀", R.BRI
 
 print("\n== 2. 清单长什么样 ==")
 md = R.day_brief_markdown([row()], FMAP, "2026-11-16")
-ok("| 时间 | 使用者 | 剧本 | 流程 | 得分 | 结论 |" in md,
-   "TC-BRIEF-04 只有六列（不是主表的 30 列）")
+ok("| 时间 | 第几次 | 使用者 | 剧本 | 流程 | 得分 | 结论 |" in md,
+   "TC-BRIEF-04 只有七列（不是主表的 30 列）")
 ok("| 14:29 " in md, "TC-BRIEF-05 审核时间转成本地时区（06:29Z → 14:29）",
    [x for x in md.splitlines() if x.startswith("| 1")])
 ok("国内选题《卿卿本为霍家女》" in md and ".docx" not in md,
@@ -155,7 +155,7 @@ ok(len(c["doc"]) == 1, "TC-BRIEF-19 建了一份文档", c["doc"])
 ok("nodeBlockId" not in c["doc"][0], "TC-BRIEF-20 新建时不带 nodeBlockId")
 ok(c["doc"][0].get("parentId") == f"FOLDER-{TODAY}", "TC-BRIEF-21 放在当天日期文件夹里", c["doc"][0].get("parentId"))
 ok(c["doc"][0].get("title") == f"审核清单-{TODAY}", "TC-BRIEF-22 名字是「审核清单-日期」", c["doc"][0].get("title"))
-ok("| 时间 | 使用者 |" in (c["doc"][0].get("markdown") or ""), "TC-BRIEF-23 正文就是那张六列表")
+ok("| 时间 | 第几次 | 使用者 |" in (c["doc"][0].get("markdown") or ""), "TC-BRIEF-23 正文就是那张七列表")
 
 c = setup([row()], existing=True)
 state = R.refresh_day_brief({}, "SP", TODAY)
@@ -243,7 +243,17 @@ c = setup_push([rr("m1", mode="mock")])
 n_ok, _, _ = R.push_pending({"records": {}, "_workspace": tmp}, ids=["m1"])
 ok(n_ok == 0 and c["brief"] == [], "TC-BRIEF-40 演练记录既不写表也不出清单", (n_ok, c["brief"]))
 
-print("\n== 6. 不许碰台账 ==")
+print("\n== 7. 使用者列别把表格撑爆 ==")
+SHORT = "伍六七（b5171b）"
+LONG = "Strive·(日夜颠倒没回就是没看见（18ce94）"
+ok(R._brief_user(SHORT) == SHORT, "TC-BRIEF-47 没超宽的名字原样照抄", R._brief_user(SHORT))
+got = R._brief_user(LONG)
+ok(len(got) <= 20 and got.endswith("（18ce94）") and "…" in got,
+   "TC-BRIEF-48 超宽昵称截断，但账号尾号必须留住（同名不同号靠它分）", got)
+ok(R._brief_user("没有尾号的超长昵称" * 4).endswith("…"),
+   "TC-BRIEF-49 没有尾号的就纯截断", R._brief_user("没有尾号的超长昵称" * 4))
+
+print("\n== 8. 不许碰台账 ==")
 body = SRC_TEXT[SRC_TEXT.find("def day_brief_markdown"):
                 SRC_TEXT.find("def table_has_record")]
 ok("batch-add-records" not in body and "batch-update-records" not in body,
