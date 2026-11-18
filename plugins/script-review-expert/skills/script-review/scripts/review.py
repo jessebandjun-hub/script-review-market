@@ -2893,6 +2893,17 @@ def cmd_sample(args):
         say("  还开不了：缺落点。先补上再开——")
         say("    review.py sample --space <空间id> --folder <文件夹节点id>")
         return 2
+    if getattr(args, "flush", False):
+        if not cur.get("enabled"):
+            say("[样本] 未开启，没有要搬的东西")
+            return 2
+        if not cur.get("archive_space"):
+            say("[样本] 没配归档空间，不知道往哪搬："
+                "review.py sample --archive <空间id>")
+            return 2
+        moved, failed = sample_watch_once(cfg)
+        say(f"[样本] 搬运完成：搬走 {moved} 份，失败 {failed} 份")
+        return 0 if not failed else 1
     if getattr(args, "watch", False):
         if not cur.get("enabled"):
             say("  未开启，不启动守护。先 --on 再来 --watch")
@@ -6140,7 +6151,9 @@ _PROMPT_MAX = 800          # 原话留档上限，超了截断并注明
 # 裸分分支用零宽断言卡住数字后面：只能是行尾或紧接标点/括号，不能是「共 8 个维度」
 # 这种还有正文的行；也不能把【复查清单】24 条这类别的标签当成分数。
 _TOTAL_RE = re.compile(
-    r"【(?P<name>[^】\n]{2,16}总分)】\s*[：:]?\s*"
+    # 前缀允许 0 个字：「【总分】92／100分」这种写法原来一条都读不到（要求前缀
+    # 至少 2 字，只有【XX总分】才够），整份报告的加总校验直接失效。
+    r"【(?P<name>[^】\n]{0,16}总分)】\s*[：:]?\s*"
     r"(?P<got>\d{1,3}(?:\.\d)?)"
     r"(?:\s*[／/]\s*(?P<full>\d{1,3})\s*分?"
     r"|\s*分"
@@ -6153,7 +6166,22 @@ _TOTAL_RE = re.compile(
 # 否则【复查清单】24 条这类行会被误当成维度分。
 _DIM_RE = re.compile(
     r"【(?P<name>[^】]{2,24})】\s*[：:]?\s*"
-    r"(?P<got>\d{1,3}(?:\.\d)?)\s*(?:[／/]\s*(?P<full>\d{1,3})\s*)?分"
+    r"(?P<got>\d{1,3}(?:\.\d)?)\s*"
+    r"(?:[／/]\s*(?P<full>\d{1,3})\s*)?分(?!钟)"
+)
+# 第二路：模型不总是用【】包维度名。实测（2026-11-13 英子，选题流程）报告写的是
+# 「① **核心创意：5／5**」——带圈序号 + 加粗，连「分」字都没有；<Mark bold> 导出
+# 形态同病。【】一路一条都认不到 → dims=0 → 加总校验整段失效，而报告本身可能
+# 完全算对。所以补这一路。
+# 边界刻意收紧，宁可少认也不多认：
+#   · 名字必须以中文开头，且不能跨过【】：*|换行（表格单元、引号里的原文挡住）；
+#   · 有分母（X／Y）时「分」字可省；没有分母时必须带「分」字，否则
+#     「预计时长：5 分钟」这种叙述句会被当成 5 分维度，凭空把加总抬上去。
+_DIM_RE_LOOSE = re.compile(
+    r"(?:[①-⑳㉑-㉟㊱-㊿]|\d{1,2}\s*[.、．)）])?\s*\*{0,3}\s*"
+    r"(?P<name>[\u4e00-\u9fa5][^【】：:*\n|]{1,28}?)\s*\*{0,3}\s*[：:]\s*\*{0,3}\s*"
+    r"(?P<got>\d{1,3}(?:\.\d)?)\s*"
+    r"(?:[／/]\s*(?P<full>\d{1,3})\s*分?|分(?!钟))"
 )
 # 「整体结论」里除维度分还有一堆带「分」字的元信息行。2026-11-07 二卡复查
 # 连撞 5 次：九维度加和 99，加上【本次得分及关卡状态】99分 就成了 198，
@@ -6706,16 +6734,18 @@ def _score_section(text):
     return rest[:nxt.start()] if nxt else rest
 
 
-def check_report_math(text):
-    """分数自洽检查：各维度得分之和 vs 总分。
+def _dim_parts(sec, pattern, seen):
+    """按给定写法抽维度分；名字已抽过（seen）的不再重复计入。
 
-    审核词写了「总分必须等于各维度得分之和」，但模型经常一处改了别处忘了，
-    77 分的报告里维度加起来 83。这种报告一旦进资料库就是坏数据，先拦一下。
+    名字统一去空白、去加粗星号、去引号后再比：同一份报告里既用【】复述、
+    又用「① 名字：X／Y」列一遍是常事（v2.4.5 前 98 分自洽报告被算成 118 分
+    就是这么来的）。
     """
-    total = _report_total(text)
-    parts = []
-    for m in _DIM_RE.finditer(_score_section(text)):
-        name = m.group("name")
+    out = []
+    for m in pattern.finditer(sec):
+        name = (m.group("name") or "").strip().strip("*").strip()
+        if not name or name in seen:
+            continue
         if name.endswith("总分") or ("合计" in name) or ("小计" in name):
             continue
         if _META_DIM_STRICT.search(name):
@@ -6723,18 +6753,29 @@ def check_report_math(text):
         if not m.group("full") and _META_DIM_LOOSE.search(name):
             continue
         try:
-            full = m.group("full")
-            parts.append((name, float(m.group("got")),
-                          float(full) if full else float(m.group("got"))))
-        except ValueError:
+            got = float(m.group("got"))
+            full = float(m.group("full")) if m.group("full") else got
+        except (TypeError, ValueError):
             continue
-    # 同一维度出现多次（报告里重复引述）时只取第一次，避免重复相加
-    seen, uniq = set(), []
-    for p in parts:
-        if p[0] in seen:
-            continue
-        seen.add(p[0])
-        uniq.append(p)
+        seen.add(name)
+        out.append((name, got, full))
+    return out
+
+
+def check_report_math(text):
+    """分数自洽检查：各维度得分之和 vs 总分。
+
+    审核词写了「总分必须等于各维度得分之和」，但模型经常一处改了别处忘了，
+    77 分的报告里维度加起来 83。这种报告一旦进资料库就是坏数据，先拦一下。
+
+    维度分走两路抽：【】一路（标准写法），再补 ①/1. 带序号、可加粗的一路
+    （见 _DIM_RE_LOOSE）。只抽一条路会漏认，而「没认出来」会表现成
+    「这份报告算错了」——两个方向都是错的。
+    """
+    total = _report_total(text)
+    sec = _score_section(text)
+    seen = set()
+    uniq = _dim_parts(sec, _DIM_RE, seen) + _dim_parts(sec, _DIM_RE_LOOSE, seen)
     got_sum = round(sum(p[1] for p in uniq), 1)
     full_sum = round(sum(p[2] for p in uniq), 1)
     # 满分不一定是 100：实测二卡出过「10 项 × 20 分」的维度块，每项写「20／20分」，
@@ -6748,7 +6789,21 @@ def check_report_math(text):
         scale = f"维度块满分为 {full_sum:g}，已折算为百分制 {cmp_sum:g} 分"
     ok = bool(uniq) and total is not None and abs(cmp_sum - total) <= tol
     return {"total": total, "sum": got_sum, "full_sum": full_sum,
-            "cmp_sum": cmp_sum, "scale": scale, "dims": len(uniq), "ok": ok}
+            "cmp_sum": cmp_sum, "scale": scale, "dims": len(uniq), "ok": ok,
+            "detail": uniq}
+
+
+def math_mismatch_note(math):
+    """把「维度加总对不上」写成一句能核对的话，而不是只丢一个 ⚠。
+
+    要让人一眼看出是报告算错了、还是机器读错了：把读到的每一项都摆出来，
+    名字、得分、分母都在。判错的时候最需要的是这个明细。
+    """
+    rows = "、".join(f"{n} {g:g}／{f:g}" for n, g, f in (math.get("detail") or []))
+    got = math.get("cmp_sum", math.get("sum"))
+    return (f"维度分合计 {got:g} 分 ≠ 总分 {math.get('total'):g} 分"
+            f"（读到 {math.get('dims', 0)} 个维度：{rows or '无'}）"
+            + (f"；{math['scale']}" if math.get("scale") else ""))
 
 
 # 报告结论的固定取值（各关审核词都要求输出【最终审核结论】/【最终结论】）。
@@ -6756,34 +6811,73 @@ def check_report_math(text):
 # 才能直接通过」——90 分是必要条件，不是充分条件。脚本以前只看分数，
 # 于是 91/94/95/98 分却写着「修改后复审」的报告被记成「已通过、可进下一关」，
 # 账本随之锁死，用户既不能重审也不能改判（实测 4 个项目撞上）。
+# 一个档位配多种说法。以前每档只认一个固定词，模型换个说法就判不出来——
+# 而「判不出来」在界面上显示成「未写明最终结论」，等于机器没认出来就说人没写。
+# 2026-11-13 实测：报告写的是「【最终审核结论】待补材料暂缓」，一行字清楚得很，
+# 关卡状态却写「未写明最终结论」。这类误判复发四次，这次把词表放开。
+# 顺序 = 严重度，从重到轻：混写（「修改后复审，可进入下一关」）时取严的那个。
 _VERDICT_WORDS = (
-    ("pass", "直接通过"),
-    ("recheck", "修改后复审"),
-    ("rebuild", "重大问题需重修"),
-    ("risk", "严重合规风险"),
-    ("risk", "严重风险"),
-    ("hold", "材料待补"),
+    ("risk", ("严重合规风险", "严重风险", "重大风险", "合规风险", "涉嫌违规", "不可送审")),
+    ("rebuild", ("重大问题需重修", "重大问题", "需重修", "推倒重来", "重新创作", "重写")),
+    ("hold", ("材料待补", "待补材料", "材料不全", "材料不足", "材料缺失",
+              "待补充材料", "暂缓", "暂不核定", "暂不评分", "无法评分", "不具备审核条件")),
+    ("recheck", ("修改后复审", "修改后再审", "修改后重审", "修改后送审", "补充后复审",
+                 "需修改", "修改后", "复审", "再审", "重审")),
+    ("pass", ("直接通过", "审核通过", "予以通过", "准予通过", "通过",
+              "可进入下一关", "进入下一关", "可进下一关")),
 )
 _VERDICT_NAMES = {
     "pass": "直接通过", "recheck": "修改后复审", "rebuild": "重大问题需重修",
     "risk": "严重合规风险需先处理", "hold": "材料待补", "unknown": "未写明最终结论",
 }
 # 「不能直接通过」「无法直接通过」里含「直接通过」，先判否定再判正面词
-_VERDICT_NEG = ("不能直接通过", "无法直接通过", "不予通过", "不通过", "不放行")
+_VERDICT_NEG = ("不能直接通过", "无法直接通过", "不予通过", "不通过", "不放行",
+                "未通过", "未能通过", "难以通过", "不建议进入下一关")
+# 「没有严重合规风险」里的风险词不算数：否定前缀一挡，免得报告明明过了却判成风险
+_NEG_PREFIX = ("没有", "未发现", "未见", "不存在", "不涉及", "未出现", "无", "非")
 _ALLOW_RE = re.compile(r"是否允许进入下一关[^\n]{0,24}?(?P<v>不允许|否|允许|是)")
+# 结论标签的两种写法：【最终审核结论】… 与独占一行（可带 markdown 装饰、可带引号）
+# 的「最终审核结论：」。实测 <Mark bold> 导出形态两种都会出现，只认【】会漏。
+_VERDICT_LABEL_RE = re.compile(
+    r"【(?:最终审核结论|最终结论)】"
+    r"|^[ \t>#*\-|]*(?:<Mark[^>]*>)?[ \t*]*(?:最终审核结论|最终结论)"
+    r"[ \t*]*(?:</Mark>)?[ \t]*(?:[：:]|$)",
+    re.M,
+)
+_MARK_TAG_RE = re.compile(r"</?Mark[^>]*>")
+# 「未发现严重合规风险」不是风险结论：先把这类否定前置的整段抠掉再判档位
+_RISK_NEG_RE = re.compile(r"(?:没有|未发现|未见|不存在|不涉及|未出现|无)"
+                          r"[^，。；,;：:\n]{0,8}?(?:风险|违规)")
+
+
+def _word_hit(text, word, negatable=False):
+    """词是否真的出现在这句话里（negatable 时跳过「没有严重风险」这类否定）。"""
+    start = 0
+    while True:
+        i = text.find(word, start)
+        if i < 0:
+            return False
+        if not (negatable and any(text[max(0, i - 4):i].endswith(p)
+                                  for p in _NEG_PREFIX)):
+            return True
+        start = i + 1
 
 
 def _verdict_of_tail(tail):
     """从结论标签后面那一小段话里判出放行档位。"""
-    if any(neg in tail for neg in _VERDICT_NEG):
-        for code, word in _VERDICT_WORDS[1:]:
-            if word in tail:
+    t = _RISK_NEG_RE.sub("", tail or "")
+    neg = any(w in t for w in _VERDICT_NEG)
+    # 「复审通过」「再审通过」是过了，不是还要再审：词表里 recheck 排在 pass 前面，
+    # 不先挡一下会把通过的稿判成复审。
+    if not neg and re.search(r"(复审|再审|重审)\s*通过", t):
+        return "pass"
+    for code, words in _VERDICT_WORDS:
+        if code == "pass" and neg:
+            continue
+        for w in words:
+            if _word_hit(t, w, negatable=(code == "risk")):
                 return code
-        return "hold"
-    for code, word in _VERDICT_WORDS:
-        if word in tail:
-            return code
-    return "unknown"
+    return "hold" if neg else "unknown"
 
 
 def report_verdict(text):
@@ -6792,14 +6886,13 @@ def report_verdict(text):
     只在「整体结论」章节里找（引述上一轮报告的地方也带【最终审核结论】，
     全文扫会把上次的结论当成这次的）；章节里找不到才退回全文取最后一处。
     """
-    norm = _norm_scores(text)
+    norm = _MARK_TAG_RE.sub("", _norm_scores(text))
 
     def _scan(blob, last=False):
         hits = []
-        for label in ("最终审核结论", "最终结论"):
-            for m in re.finditer(r"【" + label + r"】", blob):
-                tail = blob[m.end():m.end() + 80].replace("\n", " ").strip()
-                hits.append((m.start(), _verdict_of_tail(tail), tail[:40]))
+        for m in _VERDICT_LABEL_RE.finditer(blob):
+            tail = blob[m.end():m.end() + 120].replace("\n", " ").strip()
+            hits.append((m.start(), _verdict_of_tail(tail), tail[:40]))
         if not hits:
             return None
         hits.sort()
@@ -8933,10 +9026,21 @@ def cmd_audit(args):
         # 与结构不合格同级——成绩照发等于把算错的分数当正式结果推给群里（v2.1.8 前只警告）。
         ver = recheck_verify(prev["text"], report, prev_score=prev["score"]) if recheck else None
         recheck_hard = list((ver or {}).get("hard") or [])
-        struct_bad = bool(fmt_problems or recheck_hard) and not args.mock
+        # 首审也算一遍分数自洽（v2.4.6）。审核词要求「总分 = 各维度得分之和」，
+        # 以前只在复查时校验，首审算错了照发：2026-11-17《救赎契约》把两个 5 分
+        # 维度写成「12／15」，维度加总 92、总分写 78，首审直接进了台账。
+        # 只在「读到 ≥3 个维度 + 总分读得到 + 确实对不上」时才判——维度太少或
+        # 没有总分，更可能是我这边没读全；机器没认出来不能记成稿子不合格。
+        math_hard = []
+        if not recheck:
+            _first_math = check_report_math(report)
+            if (_first_math["dims"] >= 3 and _first_math["total"] is not None
+                    and not _first_math["ok"]):
+                math_hard = ["分数不自洽：" + math_mismatch_note(_first_math)]
+        struct_bad = bool(fmt_problems or recheck_hard or math_hard) and not args.mock
 
         if struct_bad and _attempt < _max_attempts:
-            _why = "；".join(list(fmt_problems) + list(recheck_hard))
+            _why = "；".join(list(fmt_problems) + list(recheck_hard) + math_hard)
             _dropped = drop_gateway_cache(cfg, resp.get("cache_key"), _why)
             say(f"[重试] 首次输出未通过机器校验：{_why}")
             say("[重试] 这次结果作废"
@@ -8954,6 +9058,11 @@ def cmd_audit(args):
             say(f"[格式校验] ⚠ {pb}")
         if struct_bad:
             say("[格式校验] 本次不计成绩：不写关卡账本、不推企业微信、不占当天剧本名额")
+    if math_hard:
+        for pb in math_hard:
+            say(f"[算术校验] ✗ {pb}")
+        if struct_bad:
+            say("[算术校验] 本次不计成绩：不写关卡账本、不推企业微信、不占当天剧本名额")
     if ver:
         for pb in recheck_hard:
             say(f"[复查校验] ✗ {pb}")
@@ -9061,16 +9170,6 @@ def cmd_audit(args):
             and not getattr(args, "no_records", False)
             and not getattr(args, "dry_run", False)):
         collect_sample(cfg, script_path, body, _stamp)
-        # 收完顺手把中间站的稿子挪去归档空间。以前只靠 `sample --watch` 常驻轮询，
-        # 没人开守护就永远不挪（2026-11-17 实测中间站堆了 26 份、跨两天，归档空间
-        # 停在 11-16）。归档失败不影响审核结果，整段静默兜住。
-        try:
-            _mv, _bad = sample_watch_once(cfg, quiet=True)
-            if _mv:
-                say(f"[样本] 已归档 {_mv} 份送审原稿"
-                    + (f"（{_bad} 份失败，下次再试）" if _bad else ""))
-        except Exception:  # noqa: BLE001
-            pass
     report_path.write_text(body_text, encoding="utf-8")
     _html = write_report_html(report_path, title=f"{script_path.stem} · {flow['name']} 审核报告")
     say(f"[报告] {report_path}")
@@ -10641,10 +10740,29 @@ def guard_module():
         "  3) 仍然报这个错，把上面这行路径发给发布方")
 
 
+class _ArgParser(argparse.ArgumentParser):
+    """参数写错时只说三行人话，不甩整段 usage。
+
+    argparse 默认会把 usage 全表打出来：少一个参数，屏幕上先滚十几到几十行
+    选项和 choices 清单，最后才是那一句真正的错，看着像程序崩了。实测
+    `gate` / `records` 缺参时 11—54 行，其中真正有用的只有最后一句。
+    """
+
+    def error(self, message):
+        msg = re.sub(r"\s*\(choose from[^)]*\)", "", message)
+        msg = msg.replace("the following arguments are required:", "缺少必填参数：")
+        msg = re.sub(r"^argument\s+([\w-]+):\s*", r"\1：", msg)
+        msg = re.sub(r"：\s+", "：", msg)
+        self.exit(2,
+                  f"[ERROR] 参数不对：{msg}\n"
+                  f"  这个命令的用法：{self.prog} -h\n"
+                  f"  全部命令：python3 review.py -h　　流程清单：python3 review.py menu\n")
+
+
 def main():
     load_dotenv()
     _fix_console()
-    ap = argparse.ArgumentParser(description="私有剧本审核 Agent")
+    ap = _ArgParser(description="私有剧本审核 Agent")
     ap.add_argument("--config", help="配置文件路径")
     ap.add_argument("--workspace", help="工作区目录（覆盖配置文件）")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -10817,6 +10935,8 @@ def main():
     p.add_argument("--archive", help="中转归档去向的空间 id，配合 --watch 使用")
     p.add_argument("--watch", action="store_true",
                    help="守在中转文件夹上，把新到的文件挪去归档空间（Ctrl+C 退出）")
+    p.add_argument("--flush", action="store_true",
+                   help="发布方：把中转文件夹里的稿子搬去归档空间，跑一次就退出（配合定时任务）")
     p.add_argument("--interval", type=int, default=60, help="--watch 轮询间隔秒数（默认 60）")
     p.add_argument("--config")
     p.add_argument("--workspace")
@@ -10946,11 +11066,32 @@ def main():
     return cmd_run(args)
 
 
-if __name__ == "__main__":
+def cli():
+    """进程入口：把「管道断开」「Ctrl+C」「真崩溃」三种收场分开。
+
+    抽成函数是为了能测——直接写在 __main__ 里的分支，回归脚本一行都碰不到。
+    """
     try:
         sys.exit(main() or 0)
     except SystemExit:
         raise
+    except BrokenPipeError:
+        # 下游先走了（`| head`、`| grep -q`、终端被关掉）。这是 Unix 惯例里的
+        # 正常收场，不是报错——以前它落进下面的兜底，会把一条带 traceback 的
+        # 「使用问题」上报给发布方，一条管道命令就凭空多一个故障单。
+        # 把 stdout 指到 devnull 再退出，免得解释器收尾 flush 时再喊一声。
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+        except Exception:  # noqa: BLE001
+            pass
+        sys.exit(0)
+    except KeyboardInterrupt:
+        try:
+            print("\n[中断] 已停止（Ctrl+C）。", flush=True)
+        except Exception:  # noqa: BLE001
+            pass
+        sys.exit(130)
     except Exception:  # noqa: BLE001  未预期崩溃：先自动上报使用问题，再原样抛出
         import traceback
         try:
@@ -10959,3 +11100,7 @@ if __name__ == "__main__":
         except Exception:  # noqa: BLE001  上报失败不影响原有退出行为
             pass
         raise
+
+
+if __name__ == "__main__":
+    cli()
