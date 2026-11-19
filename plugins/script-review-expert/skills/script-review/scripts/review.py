@@ -1702,7 +1702,44 @@ def _find_node_url(cfg, space_id, parent_id, title):
     return ""
 
 
-def upload_report(space_id, path, title="", cfg=None, parent_id="", tries=3):
+# 报告上传的重试节奏：2 + 6 + 15 秒，四次尝试约 25 秒窗口。以前是 2/4 秒、
+# 三次加起来不到 10 秒——链路抖十几秒就整条失败（11-17 到 11-19 三天实测 90 份
+# 报告里 19 份延迟上传、占 21%，最长拖了 28 小时才随下一次审核补上去）。
+_UPLOAD_RETRY_GAPS = (2, 6, 15)
+
+
+def _cos_put(url, data, timeout=90):
+    """把字节 PUT 到对象存储。先直连，直连不通再退回系统代理。
+
+    「腾讯云 COS 国内可直达」不是每台机器都成立：走公司网络、或者必须先过代理
+    才能出网的人，直连会一直失败；而写表走的是另一个域名（能通），于是表现成
+    「记录进表了、报告没上去」。这类机器以前是必失败——几次重试都撞在同一条
+    直连路径上。现在按「直连 → 系统代理」两跳试，前一跳不成才换下一跳。
+    """
+    routes = [""]
+    try:
+        proxied = (netutil.resolve()[0] or "").strip()
+    except Exception:  # noqa: BLE001  取不到代理就当没有
+        proxied = ""
+    if proxied:
+        routes.append(proxied)
+    last = None
+    for route in routes:
+        req = urllib.request.Request(url, data=data, method="PUT")
+        try:
+            with netutil.open_url(req, timeout=timeout, proxy=route) as resp:
+                status = getattr(resp, "status", 200)
+                if status in (200, 201):
+                    return
+                last = SpaceError("cos_put", f"COS 返回 HTTP {status}")
+        except urllib.error.URLError as e:
+            last = SpaceError("cos_put", f"COS 上传失败：{e}")
+        except SpaceError as e:
+            last = e
+    raise last or SpaceError("cos_put", "COS 上传失败（未知原因）")
+
+
+def upload_report(space_id, path, title="", cfg=None, parent_id="", tries=4):
     """把报告文件传进空间（parent_id 指定落点文件夹），返回可点开的网址。失败抛 SpaceError。
 
     上传不是一步动作：取凭证 -> PUT 到对象存储 -> 登记进空间，三步任何一步抖一下
@@ -1730,15 +1767,7 @@ def upload_report(space_id, path, title="", cfg=None, parent_id="", tries=3):
             cos_key = (cred.get("cosKey") or "").strip()
             if not up or not cos_key:
                 raise SpaceError("no_credential", "上传凭证缺少 uploadUrl / cosKey")
-            req = urllib.request.Request(up, data=data, method="PUT")
-            try:
-                # 显式直连：腾讯云 COS 国内可直达，套一层代理只会更慢，
-                # 而且代理软件对云存储域名的分流规则经常是错的（走代理反而 403）。
-                with netutil.open_url(req, timeout=180, proxy="") as resp:
-                    if getattr(resp, "status", 200) not in (200, 201):
-                        raise SpaceError("cos_put", f"COS 返回 HTTP {resp.status}")
-            except urllib.error.URLError as e:
-                raise SpaceError("cos_put", f"COS 上传失败：{e}")
+            _cos_put(up, data)
             # 重传时标题带个后缀：上一次留下的空壳删不掉（资料库没有删节点接口），
             # 至少别让两份文档同名，使用者一眼能看出哪份是废的。
             base_title = title or p.stem
@@ -1763,7 +1792,7 @@ def upload_report(space_id, path, title="", cfg=None, parent_id="", tries=3):
         except SpaceError as e:
             last = e
         if attempt < max(1, tries) - 1:
-            time.sleep(2 * (attempt + 1))
+            time.sleep(_UPLOAD_RETRY_GAPS[min(attempt, len(_UPLOAD_RETRY_GAPS) - 1)])
     raise last or SpaceError("upload", "上传失败（未知原因）")
 
 
@@ -2073,6 +2102,61 @@ def push_backlog(cfg, limit=None):
     except Exception as e:  # noqa: BLE001  补推失败绝不拦审核
         lines.append(f"补报没跑成（{type(e).__name__}: {e}），记录仍在本机，下次再补")
         return 0, 0, lines
+
+
+# ---------------- 任何命令启动时顺手补一次（v2.4.7） ----------------
+# 补传原本只挂在 audit 开跑前。一天只审一次的人，报告一旦上传失败就再也补不上：
+# 11-17 刘兴那两份在本地躺了 28 小时，直到 11-18 15:11 他再跑审核才上去。
+# 现在放开到所有命令——敲一次 doctor / menu / quota 都能顺带把积压清掉。
+PENDING_PUSH_GAP = int(os.environ.get("SR_PENDING_GAP") or 600)
+
+
+def maybe_flush_backlog(cfg, args=None):
+    """有积压就补一次，返回补上的条数。四条边界：
+
+    1) 没积压连网络都不碰：先扫本地 records/（几十个小文件），有才往下走；
+    2) 限速 PENDING_PUSH_GAP 秒：失败后反复敲命令不会反复打接口；
+    3) audit / run 自己补（那边会带上「补了哪几条」的说明），records 是显式补、
+       update 是换版本，都不在这里抢；
+    4) 任何异常都吞掉——顺手的事，绝不能拦住本次命令。
+    """
+    cmd = str(getattr(args, "cmd", "") or "")
+    if cmd in ("audit", "run", "records", "policy", "update"):
+        return 0
+    for flag in ("mock", "no_records", "dry_run"):
+        if getattr(args, flag, False):
+            return 0
+    if os.environ.get("SR_NO_BACKLOG"):
+        return 0
+    try:
+        ws = cfg.get("_workspace")
+        st = record_settings(cfg)
+        if not ws or not str(st.get("space_id") or "").strip() \
+                or not str(st.get("database_id") or "").strip():
+            return 0
+        stamp = Path(ws) / ".last-backlog-push"
+        now = time.time()
+        try:
+            if now - float((stamp.read_text(encoding="utf-8") or "0").strip()) < PENDING_PUSH_GAP:
+                return 0
+        except (OSError, ValueError):
+            pass
+        if not _backlog_records(cfg):
+            return 0
+        try:
+            stamp.parent.mkdir(parents=True, exist_ok=True)
+            stamp.write_text(str(int(now)), encoding="utf-8")
+        except OSError:
+            pass
+        ok, _bad, lines = push_backlog(cfg)
+        if ok:
+            say(f"[补传] 之前没上报成功的 {ok} 条记录已补上")
+        for ln in lines:
+            if ln.startswith("❌") or "没跑成" in ln:
+                say(f"[补传] {ln}")
+        return ok
+    except Exception:  # noqa: BLE001  顺手补传失败不影响本次命令
+        return 0
 
 
 # ---------------------------------------------------------------- 报告重发
@@ -9300,11 +9384,12 @@ def cmd_audit(args):
 
     # 这条记录到底进没进资料库，只有真写完才知道；结果要带进下面那条推送。
     db_ok, db_note = True, ""
+    report_note = ""
+    _want_report = not getattr(args, "no_report_upload", False)
     if not args.mock and not getattr(args, "no_records", False):
         try:
             ok_p, bad_p, detail = push_pending(
-                cfg, ids=[rec["id"]],
-                want_report=not getattr(args, "no_report_upload", False))
+                cfg, ids=[rec["id"]], want_report=_want_report)
             for line in detail:
                 say(f"[资料库] {line}")
             if bad_p:
@@ -9313,6 +9398,15 @@ def cmd_audit(args):
                 say(f"[资料库] 这条没进资料库。报告还在本机：{report_path}")
                 say(f"[资料库] 补报：python3 {Path(__file__).name} records push"
                     f" --ids {rec['id']}")
+            elif _want_report:
+                # 表写进去了、报告却没上去：以前这种情况群里一声不响，使用者看到
+                # 「已推送」就以为交齐了，回头翻资料库才发现少一份。11-17 到 11-19
+                # 三天 90 份报告里有 19 份是这种（21%），最长拖了 28 小时。
+                # 这里把原因带进群消息，让人当场知道「记录在、报告稍后到」。
+                _latest = next((x for x in _load_records(cfg)
+                                if x.get("id") == rec.get("id")), None) or {}
+                if _latest.get("report_err") and not _latest.get("report_url"):
+                    report_note = str(_latest["report_err"])
         except Exception as e:  # 上报失败不影响审核结果，记录留本地等下次重推
             db_ok = False
             db_note = f"记录没写进资料库（{type(e).__name__}）"
@@ -9337,7 +9431,8 @@ def cmd_audit(args):
                    "recheck": recheck,
                    "prev_score": prev["score"] if recheck else None,
                    "recheck_count": (ver or {}).get("count") if recheck else None},
-            key=key, db_note=("" if db_ok else db_note))
+            key=key, db_note=("" if db_ok else db_note),
+            report_note=report_note)
         # 演练（--mock）默认不进群：群里只发正式成绩。--mock 是给 agent 做链路
         # 自检用的（SKILL.md 要求新机跑一次），它固定产出 0 分，而 0 分必然触发
         # 「未达标 @全员」——每来一台新机器就惊动全组一次，群里还多一条 0 分假成绩。
@@ -9665,7 +9760,7 @@ def wecom_should_at_all(score, line, mock=False):
 
 
 def wecom_summary(flow, filename, score, verdict, report_path, missing,
-                  tester="", stats=None, key="", db_note=""):
+                  tester="", stats=None, key="", db_note="", report_note=""):
     """企业微信推送正文（markdown）。
 
     群里只看六件事：谁测的、测的哪份、走的哪个流程、用的哪套审核词、技能包版本、多少分。
@@ -9757,6 +9852,12 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
         # 不在这写清楚，使用者看到推送就以为交上了，管理者回头翻表却查无此人。
         rows.append(f"**⚠ 记录未落账**：{db_note}。本次成绩没写进资料库，"
                     "请在该机器执行 `records push` 补报")
+    if report_note:
+        # 与上面那条不同：成绩已经进表了，缺的是报告文件。两种缺法都得说清楚，
+        # 不然「资料库里点开没有报告」只能靠人翻文件夹才发现。
+        rows.append(f"**⚠ 报告未上传**：{report_note}。本次成绩已进资料库，"
+                    "报告文件还在本机，已排进待补队列——下一轮会自动重传，"
+                    "要立刻补就执行 `records push`")
     return scrub_external("\n".join(rows))
 
 
@@ -11017,6 +11118,9 @@ def main():
     if args.cmd in ("run", "audit"):
         if version_gate(args) == "restart":
             _restart_self()
+    # 顺手补传积压（v2.4.7）：任何命令都能触发，同一台机 10 分钟内只试一次。
+    if args.cmd != "policy":
+        maybe_flush_backlog(guard_cfg, args)
     if args.cmd == "init":
         return cmd_init(args)
     if args.cmd == "check":
