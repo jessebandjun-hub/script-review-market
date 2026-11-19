@@ -1707,14 +1707,43 @@ def _find_node_url(cfg, space_id, parent_id, title):
 # 报告里 19 份延迟上传、占 21%，最长拖了 28 小时才随下一次审核补上去）。
 _UPLOAD_RETRY_GAPS = (2, 6, 15)
 
+# 最近一次报告上传的诊断（v2.4.8）。写进记录表，用来回答「这台机器是怎么连出去的」：
+# 出口是直连还是代理、报告走哪一跳、试了几次、花了多久。没有这几个数，判断「要不要
+# 为某类网络单独做方案」只能靠个别机器的现象猜，而现象只覆盖出问题的那部分人。
+_UPLOAD_DIAG = {}
+
+
+def net_exit_label():
+    """本机网络出口的一句话标签，写进记录表「网络出口」列。
+
+    PAC 必须单独标出来：那种机器 resolve() 拿不到地址，报告上传的第二跳等于不存在，
+    是最需要被统计的一类（现在还只能靠使用者自己说「我开了代理」）。
+    """
+    try:
+        proxy, why = netutil.resolve()
+    except Exception:  # noqa: BLE001
+        return "未知"
+    w = str(why or "")
+    if "PAC" in w:
+        return "PAC（未解析）"
+    if not proxy:
+        return "直连"
+    if "环境变量" in w:
+        return "环境变量代理"
+    if "系统代理" in w:
+        return "系统代理"
+    return "配置代理"
+
 
 def _cos_put(url, data, timeout=90):
-    """把字节 PUT 到对象存储。先直连，直连不通再退回系统代理。
+    """把字节 PUT 到对象存储。先直连，直连不通再退回系统代理。返回实际用上的那一跳。
 
     「腾讯云 COS 国内可直达」不是每台机器都成立：走公司网络、或者必须先过代理
     才能出网的人，直连会一直失败；而写表走的是另一个域名（能通），于是表现成
     「记录进表了、报告没上去」。这类机器以前是必失败——几次重试都撞在同一条
     直连路径上。现在按「直连 → 系统代理」两跳试，前一跳不成才换下一跳。
+
+    返回空串表示直连成功，返回代理地址表示靠第二跳才通（v2.4.8 起写进记录表）。
     """
     routes = [""]
     try:
@@ -1730,7 +1759,7 @@ def _cos_put(url, data, timeout=90):
             with netutil.open_url(req, timeout=timeout, proxy=route) as resp:
                 status = getattr(resp, "status", 200)
                 if status in (200, 201):
-                    return
+                    return route
                 last = SpaceError("cos_put", f"COS 返回 HTTP {status}")
         except urllib.error.URLError as e:
             last = SpaceError("cos_put", f"COS 上传失败：{e}")
@@ -1753,8 +1782,12 @@ def upload_report(space_id, path, title="", cfg=None, parent_id="", tries=4):
         return ""
     parent = (parent_id or space_id).strip()
     data = p.read_bytes()
+    _UPLOAD_DIAG.clear()
+    t0 = time.time()
     # 传个空文件上去只会变成「只有标题的空文档」，白白在文件夹里留个壳。
     if len(data) < _MIN_REPORT_BODY:
+        _UPLOAD_DIAG.update({"report_route": "未上传", "upload_tries": 0,
+                             "upload_secs": round(time.time() - t0, 1)})
         raise SpaceError("file_too_small",
                          f"报告文件只有 {len(data)} 字节，不像一份完整报告，未上传")
     last = None
@@ -1767,7 +1800,7 @@ def upload_report(space_id, path, title="", cfg=None, parent_id="", tries=4):
             cos_key = (cred.get("cosKey") or "").strip()
             if not up or not cos_key:
                 raise SpaceError("no_credential", "上传凭证缺少 uploadUrl / cosKey")
-            _cos_put(up, data)
+            route = _cos_put(up, data)
             # 重传时标题带个后缀：上一次留下的空壳删不掉（资料库没有删节点接口），
             # 至少别让两份文档同名，使用者一眼能看出哪份是废的。
             base_title = title or p.stem
@@ -1788,11 +1821,18 @@ def upload_report(space_id, path, title="", cfg=None, parent_id="", tries=4):
             if 0 <= chars < _MIN_REPORT_BODY:
                 say(f"[资料库] 这一遍只传上了标题（正文 {chars} 字），重传一次")
                 raise SpaceError("blank_doc", f"文档建出来了但正文是空的（{chars} 字）")
+            _UPLOAD_DIAG.update({
+                "report_route": "代理" if route else "直连",
+                "upload_tries": attempt + 1,
+                "upload_secs": round(time.time() - t0, 1),
+            })
             return got
         except SpaceError as e:
             last = e
         if attempt < max(1, tries) - 1:
             time.sleep(_UPLOAD_RETRY_GAPS[min(attempt, len(_UPLOAD_RETRY_GAPS) - 1)])
+    _UPLOAD_DIAG.update({"report_route": "未上传", "upload_tries": max(1, tries),
+                         "upload_secs": round(time.time() - t0, 1)})
     raise last or SpaceError("upload", "上传失败（未知原因）")
 
 
@@ -1823,6 +1863,11 @@ def push_record(cfg, rec, fmap, st, want_report=True, skip_row=False):
     except SpaceError as e:
         say(f"[资料库] 当天记录表没就位（{e}），这条先写主表")
 
+    # 网络出口只采一次（v2.4.8）：记录的是「审核那一刻这台机器怎么连出去的」。
+    # 补传时会重新走一遍这里，用原值，别让事后换过网络的机器改掉当时的事实。
+    if not rec.get("net_exit"):
+        rec["net_exit"] = net_exit_label()
+
     if want_report and not rec.get("report_url") and rec.get("report_path"):
         # 报告与记录落同一个日期文件夹，根目录不再堆东西。
         # 文件夹建不成时退回空间根目录——报告总要送到，只是少了分类，当场说出来。
@@ -1834,12 +1879,16 @@ def push_record(cfg, rec, fmap, st, want_report=True, skip_row=False):
                 rec["report_url"] = url
                 rec["report_folder"] = folder or space_id
                 rec.pop("report_err", None)   # 补传成功，清掉失败标记
+                rec.update({k: v for k, v in _UPLOAD_DIAG.items()
+                            if v not in (None, "")})
                 say("[资料库] 报告页仅本空间成员可看；要外发给别人，用本机同名 .html")
         except SpaceError as e:
             # 失败原因落进本地记录：否则表里链接空着、本地也看不出哪条缺，
             # 使用者只说「报告没了」时查无可查。带这个标记的记录 push_pending
             # 会自动补传，resend list 也会标出来。
             rec["report_err"] = f"{datetime.now().strftime('%m-%d %H:%M')} {e}"
+            rec.update({k: v for k, v in _UPLOAD_DIAG.items()
+                        if v not in (None, "")})
             say(f"[资料库] 报告没传上去（{e}），先继续写表；之后会自动补传")
 
     if skip_row:

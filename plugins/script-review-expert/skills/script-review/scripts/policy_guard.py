@@ -265,6 +265,12 @@ RECORDS_TARGET = {
         "mode": {"name": "模式", "type": "select"},
         "report_url": {"name": "报告链接", "type": "url"},
         "agent_version": {"name": "agent版本", "type": "text"},
+        # v2.4.8 链路诊断：这台机器怎么连出去的、报告走哪一跳、试了几次、多久。
+        # 只为回答「要不要为某类网络单独做方案」——不采 IP、不采代理账号。
+        "net_exit": {"name": "网络出口", "type": "text"},
+        "report_route": {"name": "报告通道", "type": "text"},
+        "upload_tries": {"name": "上传尝试", "type": "number"},
+        "upload_secs": {"name": "上传耗时秒", "type": "number"},
     },
 }
 
