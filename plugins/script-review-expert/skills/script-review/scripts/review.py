@@ -6963,6 +6963,21 @@ _VERDICT_NAMES = {
     "pass": "直接通过", "recheck": "修改后复审", "rebuild": "重大问题需重修",
     "risk": "严重合规风险需先处理", "hold": "材料待补", "unknown": "未写明最终结论",
 }
+
+
+def verdict_why(v):
+    """不放行原因的统一文案——报告头与终端共用一处，避免两处口径漂移。
+
+    报告自己写「直接通过」却又写「不允许进入下一关」时，真正的不放行原因
+    是后者，不能把「直接通过」当成不放行的理由（那样看起来自相矛盾，实测
+    11-19/11-21 连报三次）。v2.4.10 前报告头分支特判了这一档、终端分支漏了，
+    两处文案不一致；抽成函数后两处都调它。
+    """
+    v = v or {}
+    why = _VERDICT_NAMES.get(v.get("verdict"), "未写明最终结论")
+    if v.get("allow_blocked") and v.get("verdict") == "pass":
+        why = "报告写「不允许进入下一关」"
+    return why
 # 「不能直接通过」「无法直接通过」里含「直接通过」，先判否定再判正面词
 _VERDICT_NEG = ("不能直接通过", "无法直接通过", "不予通过", "不通过", "不放行",
                 "未通过", "未能通过", "难以通过", "不建议进入下一关")
@@ -6996,9 +7011,16 @@ def _word_hit(text, word, negatable=False):
         start = i + 1
 
 
+# 「不再重复审核本关」「无需重复审查」里的「重复审核」嵌着「复审」二字，
+# 子串匹配会把「直接通过」的报告判成修改后复审，满分却不放行（实测 11-19）。
+# 先整段抠掉这些「通过即止、不再重审」的固定说法，再判档位。
+_REPEAT_AUDIT_RE = re.compile(r"(?:不再|无需|无须|不必)?重复(?:审核|审查|送审)")
+
+
 def _verdict_of_tail(tail):
     """从结论标签后面那一小段话里判出放行档位。"""
     t = _RISK_NEG_RE.sub("", tail or "")
+    t = _REPEAT_AUDIT_RE.sub("", t)
     neg = any(w in t for w in _VERDICT_NEG)
     # 「复审通过」「再审通过」是过了，不是还要再审：词表里 recheck 排在 pass 前面，
     # 不先挡一下会把通过的稿判成复审。
@@ -8152,9 +8174,7 @@ def gate_status_line(project, line, gate, attempt_no, score, cap, attempts_after
                 f"本关通过，允许进入下一关")
     if score is not None and score >= GATE_PASS:
         v = verdict or {}
-        why = _VERDICT_NAMES.get(v.get("verdict"), "未写明最终结论")
-        if v.get("allow_blocked") and v.get("verdict") == "pass":
-            why = "报告写「不允许进入下一关」"
+        why = verdict_why(v)
         tail = ("；本关今日机会已用完，明天重新计算" if left == 0
                 else f"；按报告修改后用第 {attempt_no + 1} 次机会复查")
         return (f"- 关卡状态：{mine} · 本次 {score:g} 分已达 {GATE_PASS}（唯一通过线），"
@@ -9390,7 +9410,7 @@ def cmd_audit(args):
         elif score is not None and score >= GATE_PASS:
             # 分数够、结论不放行：这一档必须单独说清楚，否则用户看到「已达通过线」
             # 却进不了下一关，会以为脚本坏了（实测就是这一类投诉最多）。
-            _why = _VERDICT_NAMES.get(_verdict.get("verdict"), "未写明最终结论")
+            _why = verdict_why(_verdict)
             say(f"[关卡] {GATE_NAMES[gate_name]} 本次 {score:g} 分已达 {GATE_PASS} 分线，"
                 f"但报告结论为「{_why}」（硬性条件／必须修改项未全达标）→ 本关不记通过"
                 + ("；今日机会已用完，明天重新计算" if _gst2["attempts"] >= gate_cap()
