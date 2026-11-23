@@ -7199,6 +7199,47 @@ def recheck_rule_line(prev_score):
     return base + f"、本次不适用防压分校准（上次 {sc:g} 分）"
 
 
+# 拍摄执行材料：分镜、成片、特写、景别、机位等。审核对象是剧本文本，不是成片，
+# 这些材料从来不在核验范围内——缺了只能说明「这条是拍摄执行建议」，不能说明
+# 「剧本有问题」或「硬性条件未闭环」（2026-11-23 海外二卡 100 分被卡事件）。
+_SHOOT_MATERIAL_RE = re.compile(
+    r"分镜|成片|特写|景别|机位|拍摄执行|拍摄呈现|运镜|镜头处理|画面呈现|最终成片")
+# 核心剧本材料：缺这些确实妨碍核验，写「无法核实」是合法的待补核验，不误伤。
+_CORE_MATERIAL_RE = re.compile(
+    r"一卡|二卡|基稿|基准稿|上一版|上轮报告|上次报告|对照稿|过审版本|修改记录|正文未提供")
+
+
+def shoot_exec_unknown_items(text):
+    """挑出「证据指向拍摄执行材料」的无法核实条目，返回证据文本列表。
+
+    审核对象是剧本，不是成片。模型有时把「关键文书特写」「景别机位」这类
+    拍摄执行建议也挂进复查清单，因正文里没有分镜/成片就标「无法核实」，
+    再被关卡当成硬性条件未闭环——100 分、必改全闭环仍不放行（海外二卡
+    2026-11-23 实测）。这类条目属【仅提示】，不该卡放行。
+
+    只认「本次结论：无法核实」且证据里出现拍摄执行材料、又没有核心剧本
+    材料词的条目；两句同时出现时以核心材料为准（真缺基稿的保留待核验）。
+    宁可少认不误伤：认不出就不进 hard，与 count_item_labels 同一原则。
+    """
+    norm = _norm_scores(text)
+    heads = [m.start() for m in _ITEM_HEAD_RE.finditer(norm)]
+    hits = []
+    for i, pos in enumerate(heads):
+        end = heads[i + 1] if i + 1 < len(heads) else min(len(norm), pos + 3000)
+        seg = norm[pos:end]
+        stop = _COUNT_LINE_RE.search(seg)
+        if stop:
+            seg = seg[:stop.start()]
+        verdict = _ITEM_RESULT_RE.search(seg)
+        if not verdict or verdict.group(1) != "无法核实":
+            continue
+        evidence = seg[verdict.end():].strip()
+        if (evidence and _SHOOT_MATERIAL_RE.search(evidence)
+                and not _CORE_MATERIAL_RE.search(evidence)):
+            hits.append(evidence[:200])
+    return hits
+
+
 def recheck_verify(prev_text, new_text, prev_score=None):
     """复查报告的机器校验，返回可直接打印的结论。
 
@@ -7359,6 +7400,23 @@ def recheck_verify(prev_text, new_text, prev_score=None):
                     "维度实扣，不得满分后另拦结论；清单已全部闭环、无影响放行的新问题时"
                     "应写「直接通过」。篇幅字数由脚本精确统计随送审信息提供，"
                     "不构成未完成事项")
+                # v2.4.9：上面这条以前只进 problems（警告），于是模型写完
+                # 「满分 + 拍摄执行建议无法核实 + 修改后复审」照样过关，作者
+                # 背着 100 分不放行、当天两次机会全耗光（海外二卡 11-23 实测）。
+                # 现在只有一种情形升级为 hard 触发重生成：无法核实的条目证据
+                # 明确指向拍摄执行材料（分镜/成片/特写/景别），且不含核心剧本
+                # 材料词。真缺一卡基稿的无法核实不在此列——那才是合法的待核验。
+                # 升级条件刻意叠满全满分+全闭环，宁可漏判不误伤（v2.1.21/v2.2.6
+                # 的教训：别把「我没认出来」变成「你不合格」）。
+                _shoot = shoot_exec_unknown_items(new_text)
+                if _shoot:
+                    _p = (
+                        f"拍摄执行类建议（{_shoot[0][:40]}）的「无法核实」不构成硬性条件"
+                        "未闭环：审核对象是剧本文本，分镜/成片/特写等拍摄执行材料"
+                        "本就不在核验范围，缺了不得据此判「修改后复审」。"
+                        "清单其余必改项已全部闭环、各维度满分时结论应写「直接通过」")
+                    problems.append(_p)
+                    hard.append(_p)
         # 防压分校准（仅上次 85～90 分时生效）：全部修复却仍低于 90，
         # 除非报告说清了质量未达标的依据，否则就是惯性压分。
         if (prev_score is not None and 85 <= prev_score < 90

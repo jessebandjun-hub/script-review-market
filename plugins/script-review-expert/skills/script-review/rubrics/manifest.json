@@ -1,43 +1,18 @@
 {
   "format": "script-review-rubrics/1",
-  "version": "2026-11-12.7",
-  "issued_at": "2026-11-12T22:42:49+08:00",
+  "version": "2026-11-12.8",
+  "issued_at": "2026-11-23T17:33:49+08:00",
   "issuer": "sandy",
   "files": {
-    "_recheck.md": {
-      "sha256": "fc6e34cd5147e90fa5ef5e31d9336e161726728e60c4042c53e257ff4070c04a",
-      "label": "复查执行规则",
-      "bytes": 14802
-    },
     "_gates.md": {
-      "sha256": "e8a746d19c0e8b545de2df0c11a40324bd4e6e5219610636566ba793a987e846",
+      "sha256": "24e2406896c657b84b8dfae581581bcd2d08094630399b9f3fa98bec22fd5e89",
       "label": "关卡执行规则",
-      "bytes": 10534
+      "bytes": 11571
     },
-    "overseas-topic.md": {
-      "sha256": "90a5aa26eaabb5f9450eda14f2de87bf94fc9a0595b9aa4affc54f70299e9765",
-      "label": "海外选题审核词",
-      "bytes": 16368
-    },
-    "overseas-card1.md": {
-      "sha256": "d376c94259aaca286a2b2c4aa18bc15fbb86ec0ae9e1955754ac067071850226",
-      "label": "海外一卡审核词",
-      "bytes": 58007
-    },
-    "overseas-card2.md": {
-      "sha256": "dcd2d62d520c592104c6b7b6b25fb50066f70d82098d6b33057fe1c6f31190f8",
-      "label": "海外二卡审核词",
-      "bytes": 60514
-    },
-    "overseas-full.md": {
-      "sha256": "fde53337926d229feef0f2167d7c2c4ade9a56f8f2dd44cd1b60df880a456455",
-      "label": "海外完本审核词",
-      "bytes": 87675
-    },
-    "domestic-topic.md": {
-      "sha256": "752b7d46cbf309bc4e94667cb6478a2e0a352afbb8261f47d91b1577e43a5148",
-      "label": "国内选题审核词",
-      "bytes": 42477
+    "_recheck.md": {
+      "sha256": "9cb7e2ab756d24cebb47feae1bffda47cd10e307f8093f8262236e3482530ba2",
+      "label": "复查执行规则",
+      "bytes": 16441
     },
     "domestic-card1.md": {
       "sha256": "6a0b85208ca23cf156783d01b71c86c51af208343977ce51056f7ba299f415f1",
@@ -53,6 +28,31 @@
       "sha256": "7b5038119bb167b29140d4236791a4e803369685127cbbe75a6e28ab64d0a718",
       "label": "国内完本审核词",
       "bytes": 90858
+    },
+    "domestic-topic.md": {
+      "sha256": "752b7d46cbf309bc4e94667cb6478a2e0a352afbb8261f47d91b1577e43a5148",
+      "label": "国内选题审核词",
+      "bytes": 42477
+    },
+    "overseas-card1.md": {
+      "sha256": "d376c94259aaca286a2b2c4aa18bc15fbb86ec0ae9e1955754ac067071850226",
+      "label": "海外一卡审核词",
+      "bytes": 58007
+    },
+    "overseas-card2.md": {
+      "sha256": "c10ff6efdbe04c062b77425e28e8aa4495da069a605458b470e56b97b71666a9",
+      "label": "海外二卡审核词",
+      "bytes": 61143
+    },
+    "overseas-full.md": {
+      "sha256": "fde53337926d229feef0f2167d7c2c4ade9a56f8f2dd44cd1b60df880a456455",
+      "label": "海外完本审核词",
+      "bytes": 87675
+    },
+    "overseas-topic.md": {
+      "sha256": "90a5aa26eaabb5f9450eda14f2de87bf94fc9a0595b9aa4affc54f70299e9765",
+      "label": "海外选题审核词",
+      "bytes": 16368
     }
   },
   "notes": "2026-11-12.7：新增「篇幅由脚本统计并注入」与「分数与结论同口径」。一、review.py 新增 length_facts_text()，脚本逐字精确统计全本与逐集字数（非空白字符含标点），按流程约定判定后注入 prompt，模型不再自己数；集数漂移按实际集数折算；认不出集标只报总量且不得据此判不合格。二、_recheck.md 第 14 条补：检查项未完成必须落到维度实扣，不得满分后另拦结论；字数由脚本提供，不得再以「尚未可靠统计」「暂计」为由留空。三、_gates.md 二把禁则从「另找理由卡分」扩到「卡分或卡结论」，明确满分 100 只能写直接通过。审核维度、权重、90 线、硬性条件、约定集数与单集区间、每关每天次数、额度均未动。"
