@@ -7229,6 +7229,10 @@ _SHOOT_MATERIAL_RE = re.compile(
 # 核心剧本材料：缺这些确实妨碍核验，写「无法核实」是合法的待补核验，不误伤。
 _CORE_MATERIAL_RE = re.compile(
     r"一卡|二卡|基稿|基准稿|上一版|上轮报告|上次报告|对照稿|过审版本|修改记录|正文未提供")
+# 证据段的右边界：11-23 海外二卡实测，最后一条「无法核实」的证据若不设界，
+# 会一路吞进后面的整份报告正文（满篇「一卡/二卡/基准稿」），被误判成核心
+# 剧本材料而漏掉兜底。证据只到本条的「扣分变化」或下一章节标题为止。
+_EVIDENCE_END_RE = re.compile(r"扣分变化|本次扣分|^#{1,6}\s", re.M)
 
 
 def shoot_exec_unknown_items(text):
@@ -7256,6 +7260,10 @@ def shoot_exec_unknown_items(text):
         if not verdict or verdict.group(1) != "无法核实":
             continue
         evidence = seg[verdict.end():].strip()
+        # 截到本条证据右边界，避免最后一条吞进整份报告正文后误命中核心材料词。
+        _ev_end = _EVIDENCE_END_RE.search(evidence)
+        if _ev_end:
+            evidence = evidence[:_ev_end.start()].strip()
         if (evidence and _SHOOT_MATERIAL_RE.search(evidence)
                 and not _CORE_MATERIAL_RE.search(evidence)):
             hits.append(evidence[:200])
@@ -7672,9 +7680,14 @@ def run_one(cfg, path, rulepack, rule_path, args):
     _html = write_report_html(report_path, title=f"{path.stem} · {rule_id} 审核报告")
     if _html:
         meta["report_html"] = str(_html)
+    _docx = write_report_docx(report_path)
+    if _docx:
+        meta["report_docx"] = str(_docx)
     say(f"[报告] {report_path}")
     if _html:
         say(f"[报告] 本机 HTML：{_html.name}（双击即看，不受资料库权限限制）")
+    if _docx:
+        say(f"[报告] 本机 Word：{_docx.name}（逐段直写，已核字数）")
     say(f"[结论] {'通过' if passed else '未通过'} · 得分 {score} · 问题 {len(uniq)} 条")
 
     # v2.1.2：run 只给发布方复现旧问题用，不再推企业微信。旧八行模板（规则包 /
@@ -9383,9 +9396,12 @@ def cmd_audit(args):
         collect_sample(cfg, script_path, body, _stamp)
     report_path.write_text(body_text, encoding="utf-8")
     _html = write_report_html(report_path, title=f"{script_path.stem} · {flow['name']} 审核报告")
+    _docx = write_report_docx(report_path)
     say(f"[报告] {report_path}")
     if _html:
         say(f"[报告] 本机 HTML：{_html.name}（双击即看，不受资料库权限限制）")
+    if _docx:
+        say(f"[报告] 本机 Word：{_docx.name}（逐段直写，已核字数）")
     if gate_in_flow:
         # mock 不写账本：试跑留下的 0 分记录会被当成「这一关已经测过且没过」，
         # 转头把使用者的真实审核拦在门外（本机今天就撞上了：一次 --mock 试跑
@@ -9873,6 +9889,40 @@ def write_report_html(report_path, title=""):
         return None
 
 
+def write_report_docx(report_path):
+    """在报告 md 旁边写一份同名 docx（逐段直写、不经 HTML、不经模型重写）。
+
+    v2.4.11：报告落盘即出三件套 md/html/docx。以前只有用户点名要 Word 才转，
+    于是同一份报告「有时有 Word 有时没有」。现在默认就出，失败只提示、不抛，
+    绝不因为缺 python-docx 或转换异常打断审核主流程（账本、推送、上传都在后面）。
+    返回生成的 Path，失败返回 None。
+    """
+    p = Path(report_path)
+    if not p.is_file():
+        return None
+    out = p.with_suffix(".docx")
+    try:
+        import importlib.util
+        here = Path(__file__).resolve().parent
+        mod_path = here / "md2docx.py"
+        if not mod_path.is_file():
+            say("[报告] 本机 md2docx.py 缺失，跳过 Word 生成（.md/.html 不受影响）")
+            return None
+        spec = importlib.util.spec_from_file_location("_sr_md2docx_auto", mod_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        if getattr(mod, "Document", None) is None:
+            say("[报告] 本机没装 python-docx，跳过 Word 生成（.md/.html 不受影响）")
+            return None
+        r = mod.md_to_docx(p, out)
+        if not r.get("ok"):
+            say(f"[报告] Word 字数核对仅 {r.get('ratio', 0)*100:.1f}%，内容可能不全，外发请用 .html")
+        return out
+    except Exception as e:
+        say(f"[报告] Word 生成失败（不影响审核）：{type(e).__name__}: {e}")
+        return None
+
+
 def wecom_should_at_all(score, line, mock=False):
     """该不该在群里 @ 全员。
 
@@ -9967,13 +10017,13 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
     if missing:
         rows.append(f"> 未提供 {'、'.join(missing)}，相关核对项按「无法核实」处理")
     if report_path:
-        rows.append(f"> 报告：{report_path.name}（本机同名 .html 双击即看）")
+        rows.append(f"> 报告：{report_path.name}（本机同名 .html 双击即看、.docx 为 Word 版）")
     else:
         rows.append("> 报告：未落盘")
     # 资料库报告页只对「剧本审核记录」空间成员开放，链接一转给外部人就被平台
     # 按 11510 显示成「文档已删除」。这句必须跟着推送走，不然群里天天问"文件呢"。
     rows.append("> 外发：资料库里那条报告链接仅空间成员可打开（外部人看到「已删除」），"
-                "要外发请用本机 .html 或让对方在资料库点「分享」")
+                "要外发请用本机 .docx / .html 或让对方在资料库点「分享」")
     if db_note:
         # 群里那句「已推送」只证明 webhook 通了，跟记录有没有落账是两件事。
         # 不在这写清楚，使用者看到推送就以为交上了，管理者回头翻表却查无此人。

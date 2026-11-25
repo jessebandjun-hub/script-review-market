@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import argparse
+import html
 import re
 import sys
 from pathlib import Path
@@ -83,6 +84,11 @@ def strip_md(text: str) -> str:
     t = re.sub(r"[*_`]{1,3}([^*_`]+)[*_`]{1,3}", r"\1", t)
     t = re.sub(r"<br\s*/?>", " ", t, flags=re.I)
     t = re.sub(r"</?[A-Za-z][^>]*>", "", t)
+    # 模型偶尔把 > / & 写成 HTML 实体（从网页或编辑器转手时常见）。若原样带进
+    # Word，正文里会出现字面量 &gt;，下游「以 > 开头的引用」特征串就匹配不上。
+    # 放在最后解码：visible_text（核对分母）与 convert（写入）都过 strip_md，
+    # 两边同步，不影响字数比例。
+    t = html.unescape(t)
     return t.strip()
 
 
