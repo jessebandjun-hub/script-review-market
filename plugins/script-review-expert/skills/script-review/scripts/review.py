@@ -7113,20 +7113,69 @@ def verdict_passes(v):
     return v.get("verdict") == "pass" and not v.get("allow_blocked")
 
 
+# 「十七、修改优先级」这类重列章节：既不是新条目，也不代表它上面的条目是什么定性。
+_PRIORITY_HEAD_RE = re.compile(
+    r"(?m)^#{0,6}\s*(?:[一二三四五六七八九十]+、)?\s*"
+    r"(?:修改优先级|问题优先级|优先级)\s*$")
+# 「仅提示，不扣分、不列【必须修改】」是明示不列，不能算成一条必须修改。
+_MUST_NEG_PREFIX_RE = re.compile(
+    r"(?:不列为|不列|不算作|不算|不属于|不属|不是|不作为|无需|非)\s*$")
+
+
+def _has_must_tag(seg):
+    for m in re.finditer("【必须修改】", seg or ""):
+        if _MUST_NEG_PREFIX_RE.search(seg[max(0, m.start() - 8):m.start()]):
+            continue
+        return True
+    return False
+
+
 def count_prev_issues(text):
     """上次报告里点名要求修改的条数（估）。只用于兜底比对，不当准数。
 
-    每处问题在固定结构里会同时挂几个标记（【必须修改】【问题位置】【原台词】…），
-    所以不能相加——取各标记出现次数的最大值，才是「大概有几处」。
+    2026-11-26 国内三卡复查实测：基线清楚写着「复查清单9条」，脚本报 11 处。
+    原因是数字面【必须修改】——九条复查各自挂一次，末尾「修改优先级」又把其中
+    两条重列一遍。原来取各标记出现次数最大值，重复段直接把数抬上去，复查报告
+    明明逐条对上了，还是被告警「上次 11 处、本次只认 9 条」。
+
+    现在先按复查条目切段：每条只问「它自己是不是【必须修改】」，同一条在别处
+    重述多少次都只算一条。认不出复查条目时再用每条唯一的结构标记兜底；只有
+    字面【必须修改】时先排除重列章节，宁可少算也不虚报。
     """
-    marks = ("【必须修改】", "【问题位置】", "【集数·场景·人物】",
-             "【二卡第几集·场景·人物】", "【完本稿对应内容】")
-    counts = [text.count(m) for m in marks]
+    norm = _norm_scores(text or "")
+    heads = [m.start() for m in _ITEM_HEAD_RE.finditer(norm)]
+    if heads:
+        n = 0
+        for i, pos in enumerate(heads):
+            end = heads[i + 1] if i + 1 < len(heads) else min(len(norm), pos + 3000)
+            seg = norm[pos:end]
+            # 定性写在【上次问题】那一行；一刀切到【本次结论】之前，
+            # 后面的「放行状态」「本次新发现」「修改优先级」都不属于这一条。
+            _stop = re.search(r"【(?:本次结论|本次判定|核实结果)】", seg)
+            if not _stop:
+                _stop = _PRIORITY_HEAD_RE.search(seg)
+            if _stop:
+                seg = seg[:_stop.start()]
+            if _has_must_tag(seg):
+                n += 1
+        if n:
+            return n
+    # 老基线没有「复查①」条目：用每条唯一的结构标记，避开会重复的【必须修改】。
+    marks = ("【问题位置】", "【集数·场景·人物】", "【二卡第几集·场景·人物】",
+             "【完本稿对应内容】", "【上次问题】")
+    counts = [norm.count(m) for m in marks]
     n = max(counts) if counts else 0
     if n:
         return n
+    # 最后退路：排掉「修改优先级」这类重列章节后再数字面标记。
+    _p = _PRIORITY_HEAD_RE.search(norm)
+    head = norm[:_p.start()] if _p else norm
+    n = len([m for m in re.finditer("【必须修改】", head)
+             if not _MUST_NEG_PREFIX_RE.search(head[max(0, m.start() - 8):m.start()])])
+    if n:
+        return n
     # 退路：数「问题/修改」章节里的编号条目
-    body = text.split("\n---\n", 1)[-1]
+    body = head.split("\n---\n", 1)[-1]
     keep, in_sec = 0, False
     for ln in body.splitlines():
         s = ln.strip()
@@ -7174,8 +7223,14 @@ _ITEM_HEAD_RE = re.compile(
 # 清单统计口径有两种（只数复查条目 / 把补充核验并进去），两种都得认。
 _EXTRA_HEAD_RE = re.compile(
     r"(?m)^[ \t>|]*(?:#{1,6}\s*)?(?:[-*•]\s*)?(?:<Mark[^>]*>)?\**\s*补充核验\s*" + _NUM_TOKEN)
+# 2026-11-26 国内三卡复查：九条逐条写的是「【本次结论】已修复」——方括号写法，
+# 没有冒号。旧正则只认「本次结论：」，九条全落回「段内只出现一种标签词」的兜底，
+# 最后一条的段尾又吞进下一章节的「部分修复问题本次均已闭环」，两个词并存认不出，
+# 于是 8/9 被报「1 条没写本次结论」、逐条对账整个跳过。
+# 两种写法都认；仍只取紧跟标签后的那个词，段内其它叙述一概不参与判定。
 _ITEM_RESULT_RE = re.compile(
-    r"(?:本次结论|本次判定|核实结果|结论|判定)\s*[：:]\s*"
+    r"(?:【\s*(?:本次结论|本次判定|核实结果|结论|判定)\s*】\s*[：:]?\s*"
+    r"|(?:本次结论|本次判定|核实结果|结论|判定)\s*[：:]\s*)"
     r"(部分修复|已修复|未修改|无法核实)")
 _ITEM_LABEL_WORDS = (("partial", "部分修复"), ("fixed", "已修复"),
                      ("unfixed", "未修改"), ("unknown", "无法核实"))
@@ -8845,6 +8900,82 @@ def length_facts_text(body, flow_key):
     return "\n".join(L)
 
 
+# 【篇幅】行里的数字（半角/全角、带不带千分位都认）。
+_LEN_NUM = r"[0-9０-９][0-9０-９,，]*"
+_LEN_TOTAL_RE = re.compile(r"(正文\s*)(" + _LEN_NUM + r")(\s*字)")
+_LEN_AVG_RE = re.compile(r"(均值\s*)(" + _LEN_NUM + r")(\s*字)")
+_LEN_SPAN_RE = re.compile(
+    r"((?:逐集(?:字数)?|单集字数)(?:范围)?(?:为|是|：|:)?\s*)"
+    r"(" + _LEN_NUM + r")(\s*[—–~\-]\s*)(" + _LEN_NUM + r")(\s*字)")
+
+
+def _len_int(s):
+    return int(re.sub(r"\D", "", str(s).translate(_SCORE_TABLE)) or 0)
+
+
+def reconcile_length_facts(report, body, key):
+    """报告【篇幅】数字与脚本统计不一致时，落盘前归一到脚本数。
+
+    字数从来不交给模型数——脚本已把精确事实注入 prompt，报告里再出现第二套
+    数字就是自相矛盾。2026-11-26 国内三卡报告写 33,064、脚本统计 35,124，
+    当日第四次同类上报。这里只改数字，不改审核标准、不替模型下「是否超区间」
+    的结论；认不出的流程、没有【篇幅】行、数字已一致都原样返回。
+
+    返回 (报告文本, 归一说明)；说明为空表示没动过正文。
+    """
+    text = str(report or "")
+    if key not in _FLOW_LENGTH or "【篇幅】" not in text:
+        return text, ""
+    body = str(body or "")
+    if not body.strip():
+        return text, ""
+
+    total = _nonspace_len(body)
+    spans = _ep_spans(body)
+    avg = min_w = max_w = None
+    if spans:
+        widths = [_nonspace_len(t) for _n, t in spans]
+        avg, min_w, max_w = sum(widths) // len(widths), min(widths), max(widths)
+
+    changed = False
+    out = []
+    for line in text.splitlines(keepends=True):
+        if "【篇幅】" not in line:
+            out.append(line)
+            continue
+
+        def _sub_num(m, value):
+            nonlocal changed
+            if _len_int(m.group(2)) == value:
+                return m.group(0)
+            changed = True
+            return m.group(1) + f"{value:,}" + m.group(3)
+
+        nl = _LEN_TOTAL_RE.sub(lambda m: _sub_num(m, total), line)
+        if avg is not None:
+            nl = _LEN_AVG_RE.sub(lambda m: _sub_num(m, avg), nl)
+
+            def _sub_span(m):
+                nonlocal changed
+                if (_len_int(m.group(2)) == min_w
+                        and _len_int(m.group(4)) == max_w):
+                    return m.group(0)
+                changed = True
+                return (m.group(1) + f"{min_w:,}" + m.group(3)
+                        + f"{max_w:,}" + m.group(5))
+
+            nl = _LEN_SPAN_RE.sub(_sub_span, nl)
+        out.append(nl)
+
+    if not changed:
+        return text, ""
+    fixed = "".join(out).rstrip("\n") + (
+        "\n\n【篇幅核对】以上篇幅数字已按脚本对送审正文的统计归一"
+        "（非空白字符含标点）；区间判定以送审信息里的"
+        "【篇幅｜脚本已核验的事实】为准。\n")
+    return fixed, "篇幅数字已按脚本统计归一"
+
+
 def coverage_verify(report, recheck=False):
     """全量覆盖声明的**宽松提示**，返回提示文本列表；永不判报告不合格。
 
@@ -9428,6 +9559,12 @@ def cmd_audit(args):
             and not getattr(args, "no_records", False)
             and not getattr(args, "dry_run", False)):
         collect_sample(cfg, script_path, body, _stamp)
+    # v2.4.14：报告里的【篇幅】数字一律以脚本对送审正文的统计为准。
+    # 模型已经拿到注入的精确事实仍可能自己编一个（11-26 一天四次上报），
+    # 落盘前归一，正文判断句不动，另加一行说明方便复核人知道数字被改过。
+    body_text, _len_note = reconcile_length_facts(body_text, body, key)
+    if _len_note:
+        say(f"[篇幅] {_len_note}")
     report_path.write_text(body_text, encoding="utf-8")
     _html = write_report_html(report_path, title=f"{script_path.stem} · {flow['name']} 审核报告")
     _docx = write_report_docx(report_path)
