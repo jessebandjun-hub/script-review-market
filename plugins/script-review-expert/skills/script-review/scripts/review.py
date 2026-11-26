@@ -6993,9 +6993,19 @@ _VERDICT_LABEL_RE = re.compile(
     re.M,
 )
 _MARK_TAG_RE = re.compile(r"</?Mark[^>]*>")
-# 「未发现严重合规风险」不是风险结论：先把这类否定前置的整段抠掉再判档位
-_RISK_NEG_RE = re.compile(r"(?:没有|未发现|未见|不存在|不涉及|未出现|无)"
-                          r"[^，。；,;：:\n]{0,8}?(?:风险|违规)")
+# 「未发现严重合规风险」不是风险结论：先把这类否定前置的整段抠掉再判档位。
+# 11-25 电子蝴蝶实测：结论写「直接通过」，紧跟着【主要扣分原因】里一句
+# 「未发现本次改动引入、可影响放行的重大问题」，旧版只认风险/违规且只隔 8 字，
+# 于是「重大问题」被判成 rebuild，100 分报告被写成不放行。这里把严重档各词
+# 都纳入、距离放宽到能跨过「本次改动引入、可影响放行的」这类说明语，
+# 但仍不跨句末标点，免得把下一句真正的结论吞掉。
+_SEVERE_NEG_RE = re.compile(
+    r"(?:没有|未发现|未见|不存在|不涉及|未出现|无)"
+    r"[^。；;！!\n]{0,24}"
+    r"(?:需重修|重大问题|材料待补|待补材料|材料不全|材料不足|材料缺失|"
+    r"修改后复审|修改后再审|修改后重审|暂不核定|暂不评分|不具备审核条件|"
+    r"推倒重来|暂缓|重修|重写|需修改|风险|违规|无法评分)"
+)
 
 
 def _word_hit(text, word, negatable=False):
@@ -7030,7 +7040,11 @@ _REPEAT_AUDIT_RE = re.compile(
 
 def _verdict_of_tail(tail):
     """从结论标签后面那一小段话里判出放行档位。"""
-    t = _RISK_NEG_RE.sub("", tail or "")
+    # 结论标签后只认到下一个【字段】为止——后面是【主要扣分原因】等说明段，
+    # 那里的「未发现……重大问题」不是结论（11-25 电子蝴蝶 100 分实测）。
+    raw = (tail or "").split("【", 1)[0]
+    had_severe_neg = bool(_SEVERE_NEG_RE.search(raw))
+    t = _SEVERE_NEG_RE.sub("", raw)
     # 整段都在说「不再复审/通过即止」时，剔完会什么都不剩——这本身就是放行，
     # 不能因为没留下「通过」二字就判 unknown（unknown 同样不放行，11-26 实测）。
     # 只在这段话真的含「通过即止」类说法时走这条，别让「没有严重风险」被剔空后
@@ -7038,7 +7052,7 @@ def _verdict_of_tail(tail):
     had_repeat = bool(_REPEAT_AUDIT_RE.search(t))
     t = _REPEAT_AUDIT_RE.sub("", t)
     neg = any(w in t for w in _VERDICT_NEG)
-    if not neg and had_repeat and not t.strip(" \t\n，,。；;、：:"):
+    if not neg and (had_repeat or had_severe_neg) and not t.strip(" \t\n，,。；;、：:"):
         return "pass"
     # 「复审通过」「再审通过」是过了，不是还要再审：词表里 recheck 排在 pass 前面，
     # 不先挡一下会把通过的稿判成复审。
@@ -7048,7 +7062,9 @@ def _verdict_of_tail(tail):
         if code == "pass" and neg:
             continue
         for w in words:
-            if _word_hit(t, w, negatable=(code == "risk")):
+            # 否定前置的严重词（未发现重大问题／没有待补材料等）不算结论：
+            # 从近到远都要挡住，别把「没认出来」变成「你不合格」。
+            if _word_hit(t, w, negatable=(code != "pass")):
                 return code
     return "hold" if neg else "unknown"
 
