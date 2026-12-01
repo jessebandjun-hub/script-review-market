@@ -457,6 +457,16 @@ _STEM_TAIL = re.compile(
     r"|([-_ ]*[(（][\d.\-]+[)）])+$"          # (2) / （11.01）
 )
 
+# v2.4.15：文件后缀只剥白名单，绝不用 Path(name).stem 兜底——
+# Path 遇到「崔石磊2026.12.1」会把 `.1` 当扩展名剥掉，且每剥一次还能再剥一次，
+# 写成账本的是「...2026.12」、读回来的是「...2026」，两边永远对不上。
+# 实测同一使用者一天把同一关送了 13 次，报告头全写「第 1 次」。
+_FILE_SUFFIX = re.compile(r"\.(docx?|docm|md|txt|pdf|rtf|wps|odt|pages)$", re.I)
+# 裸小数点尾巴（紧跟中文名、前面没空格的日期/版本，如 崔石磊2026.12.1）：
+# 剥到不含小数点为止，保证 f(f(x)) == f(x)；老账本里已被剥成「...2026.12」的
+# key 再归一一次同样收敛到「...2026」，无需迁移历史数据。
+_BARE_DOT_TAIL = re.compile(r"\.\d{1,6}$")
+
 
 def script_stem(name):
     """把文件名收敛成剧本标识，用于「同一剧本只扣一次」和关卡账本匹配。
@@ -464,13 +474,19 @@ def script_stem(name):
     例：海外【赵昕彤】+《诱他自毁》一卡 1-8集.docx
         海外【赵昕彤】+《诱他自毁》一卡 11.02.docx
         → 都收敛成 海外【赵昕彤】+《诱他自毁》
+    必须幂等：写入方剥一次、读取方拿到剥过的结果再剥一次，两边必须相等。
     """
-    raw = Path(str(name or "")).stem.strip()
+    raw = _FILE_SUFFIX.sub("", str(name or "").strip()).strip()
     if not raw:
         return ""
     out = raw
     for _ in range(5):  # 后缀可能叠加，比如「XX-一卡 v2 11.02」
         new = _STEM_TAIL.sub("", out).strip()
+        if new == out or not new:
+            break
+        out = new
+    for _ in range(5):  # 裸小数点尾巴剥到底（2026.12.1 → 2026.12 → 2026）
+        new = _BARE_DOT_TAIL.sub("", out).strip()
         if new == out or not new:
             break
         out = new
