@@ -456,6 +456,14 @@ def is_domestic(flow):
                for f in ("name", "db_label"))
 
 
+def is_s200(flow):
+    """海外200集专线判断：显示名或资料库标签以「海外200集」开头。"""
+    if not isinstance(flow, dict):
+        return False
+    return any(str(flow.get(f, "")).startswith("海外200集")
+               for f in ("name", "db_label"))
+
+
 def db_label(flow, default=""):
     """写进资料库「流程」字段的值。库里是 8 个选项时用它。"""
     if isinstance(flow, dict):
@@ -473,5 +481,7 @@ def db_base(flow):
 
 
 def series(flow):
-    """国内 / 国外，用来填资料库「标准」列。"""
+    """国内 / 国外 / 海外200集，用来填资料库「标准」列。"""
+    if is_s200(flow):
+        return "海外200集"
     return "国内" if is_domestic(flow) else "国外"

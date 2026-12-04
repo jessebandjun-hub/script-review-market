@@ -82,6 +82,7 @@ R.date_folder = lambda *a, **k: "folder-1"
 R.load_config = lambda *a, **k: cfg
 found_state = {"v": (True, "当天表里已有 1 条同指纹记录")}
 R.table_has_record = lambda cfg2, rec: (calls.__setitem__("find", calls["find"] + 1), found_state["v"])[1]
+R.space_call = lambda *a, **k: (_ for _ in ()).throw(R.SpaceError("offline", "test offline"))
 
 print("== 1. TC-SYN-12 定位记录：--id / --latest / --file ==")
 mkrec("20261103100000-aaaaaa", file="《断亲后》二卡.txt")

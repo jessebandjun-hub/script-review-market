@@ -32,7 +32,7 @@ proxy: env
 
 openai_base_url: https://api.openai.com/v1
 # 兜底模型：仅当请求里没带 model 时使用。实际模型由 scripts/flows.py 的
-# SUPPLIER_DEFAULT 统一指定（当前八个流程都是 gpt-6.1-terra），这里只是兜底。
+# SUPPLIER_DEFAULT 统一指定（当前十六个流程都是 gpt-6.1-terra），这里只是兜底。
 model: gpt-6.1-terra
 # 超时拆成四层（v2.2.7）。以前只有一个 timeout，一个数判不了三种故障：
 # 连不上、在排队、吐到一半断了。上游现在按流式消费，生成期间持续有数据，
@@ -54,6 +54,9 @@ max_output_tokens: 16000  # 整篇送审的报告输出上限
 # 24h = 延长缓存有效期（默认 in_memory 只有 5-10 分钟，两次审核隔久了就冷掉）
 # 填 off 关闭；老模型/中转站不认这个参数时网关会自动剥掉重试
 prompt_cache_retention: 24h
+
+# 本地结果缓存有效期（天）。0 表示永不过期；超期或策略/审核词版本变化自动失效。
+cache_ttl_days: 7
 
 # openai_api_key: sk-...   # 不建议写文件，用环境变量写进 ~/.script-review/.env
 # token: 编排层调用网关时用的 Bearer token，用环境变量 SCRIPT_REVIEW_TOKEN

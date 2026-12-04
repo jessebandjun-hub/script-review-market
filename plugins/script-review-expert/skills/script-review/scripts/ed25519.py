@@ -13,6 +13,7 @@ import hashlib
 P = 2 ** 255 - 19
 L = 2 ** 252 + 27742317777372353535851937790883648493
 D = -121665 * pow(121666, P - 2, P) % P
+_D2 = 2 * D % P
 I = pow(2, (P - 1) // 4, P)
 
 B_Y = 4 * pow(5, P - 2, P) % P
@@ -39,30 +40,94 @@ def _recover_x(y, sign):
 B_X = _recover_x(B_Y, 0)
 B = (B_X, B_Y)
 
-
-def _add(p1, p2):
-    x1, y1 = p1
-    x2, y2 = p2
-    t = D * x1 * x2 * y1 * y2 % P
-    x3 = (x1 * y2 + x2 * y1) * pow(1 + t, P - 2, P) % P
-    y3 = (y1 * y2 + x1 * x2) * pow(1 - t, P - 2, P) % P
-    return (x3, y3)
+_ID_EXT = (0, 1, 1, 0)
 
 
-def _mul(point, scalar):
-    result = (0, 1)
-    addend = point
+def _to_ext(pt):
+    x, y = pt
+    return (x, y, 1, x * y % P)
+
+
+def _add_ext(p1, p2):
+    """RFC 8032 §5.1.4 扩展扭曲爱德华射影坐标加点（统一公式，全程无模逆）。"""
+    x1, y1, z1, t1 = p1
+    x2, y2, z2, t2 = p2
+    a = (y1 - x1) * (y2 - x2) % P
+    b = (y1 + x1) * (y2 + x2) % P
+    c = t1 * _D2 * t2 % P
+    d = 2 * z1 * z2 % P
+    e = b - a
+    f = d - c
+    g = d + c
+    h = b + a
+    return (e * f % P, g * h % P, f * g % P, e * h % P)
+
+
+def _dbl_ext(p1):
+    """RFC 8032 §5.1.4 扩展扭曲爱德华射影坐标倍点（a = -1，全程无模逆）。"""
+    x1, y1, z1, _ = p1
+    a = x1 * x1 % P
+    b = y1 * y1 % P
+    c = 2 * z1 * z1 % P
+    h = (a + b) % P
+    s = (x1 + y1) % P
+    e = (h - s * s) % P
+    g = (a - b) % P
+    f = (c + g) % P
+    return (e * f % P, g * h % P, f * g % P, e * h % P)
+
+
+def _build_base_table():
+    tbl = [_to_ext(B)]
+    cur = tbl[0]
+    for _ in range(255):
+        cur = _dbl_ext(cur)
+        tbl.append(cur)
+    return tuple(tbl)
+
+
+_B_POW2 = _build_base_table()
+
+
+def _mul_base(scalar):
+    """基点标量乘：查预计算倍点表，仅做点加。"""
+    res = _ID_EXT
+    i = 0
     while scalar:
         if scalar & 1:
-            result = _add(result, addend)
-        addend = _add(addend, addend)
+            res = _add_ext(res, _B_POW2[i])
         scalar >>= 1
-    return result
+        i += 1
+    return res
 
 
-def _encode(point):
-    x, y = point
+def _mul_ext(pt_ext, scalar):
+    """任意点标量乘（扩展射影坐标）。"""
+    res = _ID_EXT
+    addend = pt_ext
+    while scalar:
+        if scalar & 1:
+            res = _add_ext(res, addend)
+        scalar >>= 1
+        if scalar:
+            addend = _dbl_ext(addend)
+    return res
+
+
+def _encode_ext(pt):
+    """射影坐标转字节：仅末尾做 1 次模逆。"""
+    x, y, z, _ = pt
+    inv_z = pow(z, P - 2, P)
+    x = x * inv_z % P
+    y = y * inv_z % P
     return (y | ((x & 1) << 255)).to_bytes(32, "little")
+
+
+def _eq_ext(p1, p2):
+    """射影坐标相等判定，无需模逆。"""
+    x1, y1, z1, _ = p1
+    x2, y2, z2, _ = p2
+    return (x1 * z2 - x2 * z1) % P == 0 and (y1 * z2 - y2 * z1) % P == 0
 
 
 def _decode(data):
@@ -87,7 +152,7 @@ def public_key(seed: bytes) -> bytes:
     a = int.from_bytes(h[:32], "little")
     a &= (1 << 254) - 8
     a |= (1 << 254)
-    return _encode(_mul(B, a))
+    return _encode_ext(_mul_base(a))
 
 
 def sign(seed: bytes, msg: bytes) -> bytes:
@@ -100,8 +165,8 @@ def sign(seed: bytes, msg: bytes) -> bytes:
     a |= (1 << 254)
     prefix = h[32:]
     r = _hash_int(prefix + msg) % L
-    r_enc = _encode(_mul(B, r))
-    pk = _encode(_mul(B, a))
+    r_enc = _encode_ext(_mul_base(r))
+    pk = _encode_ext(_mul_base(a))
     k = _hash_int(r_enc + pk + msg) % L
     s = (r + k * a) % L
     return r_enc + s.to_bytes(32, "little")
@@ -118,6 +183,6 @@ def verify(pk: bytes, msg: bytes, sig: bytes) -> bool:
             return False
         a_point = _decode(pk)
         k = _hash_int(sig[:32] + pk + msg) % L
-        return _mul(B, s) == _add(r_point, _mul(a_point, k))
+        return _eq_ext(_mul_base(s), _add_ext(_to_ext(r_point), _mul_ext(_to_ext(a_point), k)))
     except (ValueError, OverflowError):
         return False

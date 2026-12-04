@@ -25,7 +25,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -108,6 +108,13 @@ def load_settings():
     cfg.setdefault("retries", 3)
     cfg.setdefault("max_output_tokens", 8000)
     cfg.setdefault("prompt_cache_retention", "24h")
+    cfg.setdefault("cache_ttl_days", 7)
+    _env_ttl = os.environ.get("SR_CACHE_TTL_DAYS", "").strip()
+    if _env_ttl:
+        try:
+            cfg["cache_ttl_days"] = float(_env_ttl)
+        except ValueError:
+            pass
     # v2.2.7：超时从一个数拆成四层，因为一个数判不了三种故障。
     #   连接建不起来（网络/代理/key）——20 秒就该失败
     #   连接建了但一个 token 都没吐（排队中）——120 秒，terra 冷启动约 38 秒
@@ -372,43 +379,113 @@ def cache_prefix_key(payload):
     return f"sr|{model}|{tag}|rv{ver}|{sig}"[:64]
 
 
-def cache_get(key):
+def _default_ttl_days():
+    try:
+        return float(SETTINGS.get("cache_ttl_days", 7))
+    except (TypeError, ValueError):
+        return 7.0
+
+
+def _parse_iso_dt(s):
+    raw = str(s or "").strip()
+    if not raw or raw == "never":
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace(" ", "T"))
+    except ValueError:
+        return None
+
+
+def _ensure_cache_table(conn):
+    """建表并幂等迁移老库：补齐 ver / rubric_ver / expires_at 三列。"""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS cache("
+        "k TEXT PRIMARY KEY, v TEXT, ts TEXT, "
+        "ver TEXT DEFAULT '', rubric_ver TEXT DEFAULT '', expires_at TEXT DEFAULT '')"
+    )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(cache)").fetchall()}
+    for col in ("ver", "rubric_ver", "expires_at"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE cache ADD COLUMN {col} TEXT DEFAULT ''")
+
+
+def cache_get(key, expect_ver="", expect_rubric_ver="", now=None, ttl_days=None):
     """返回 (结果, 是否命中, 该结果的写入时间)。
 
     第三个返回值是 v2.0.7 加的：命中缓存时上层要如实告诉使用者「这份报告是几点的
     结果」，而不是把当前时间写进报告头——以前复用了上午的结果，报告上却印着下午
     的时间，看起来像刚跑过。
+    v2.4.19：补齐 TTL 过期与版本列（policy ver / rubric_ver）匹配，老库自动迁列。
     """
+    ttl = _default_ttl_days() if ttl_days is None else float(ttl_days)
+    _now = now if now is not None else datetime.now()
     with _cache_lock, sqlite3.connect(CACHE_DB) as conn:
-        conn.execute("CREATE TABLE IF NOT EXISTS cache(k TEXT PRIMARY KEY, v TEXT, ts TEXT)")
-        row = conn.execute("SELECT v, ts FROM cache WHERE k=?", (key,)).fetchone()
-    if row:
-        try:
-            return json.loads(row[0]), True, str(row[1] or "")
-        except json.JSONDecodeError:
+        _ensure_cache_table(conn)
+        row = conn.execute(
+            "SELECT v, ts, ver, rubric_ver, expires_at FROM cache WHERE k=?", (key,)
+        ).fetchone()
+        if not row:
             return None, False, ""
-    return None, False, ""
+        val_s, ts_s, row_ver, row_rver, exp_s = row
+        if not (ttl_days is not None and ttl <= 0) and str(exp_s or "").strip() != "never":
+            exp = _parse_iso_dt(exp_s)
+            if exp is None and ttl > 0:
+                ts_dt = _parse_iso_dt(ts_s)
+                if ts_dt is not None:
+                    exp = ts_dt + timedelta(days=ttl)
+            if exp is not None and _now > exp:
+                conn.execute("DELETE FROM cache WHERE k=?", (key,))
+                return None, False, ""
+    exp_v = str(expect_ver or "").strip()
+    exp_rv = str(expect_rubric_ver or "").strip()
+    if exp_v and str(row_ver or "").strip() != exp_v:
+        return None, False, ""
+    if exp_rv and str(row_rver or "").strip() != exp_rv:
+        return None, False, ""
+    try:
+        return json.loads(val_s), True, str(ts_s or "")
+    except json.JSONDecodeError:
+        return None, False, ""
 
 
 def _report_has_score_section(text):
-    """最粗的结构预检：报告里得有「二、整体(审核)?结论」标题（井号可有可无）。
+    """最粗的结构预检：报告里得有「二、整体(审核)?结论」标题（井号可有可无），
+    或 200 集新格式的「评分汇总／本轮总分」＋结论块。
     缺了就是坏报告，不进缓存，让同稿重跑有机会重新生成一份。
     """
-    return bool(re.search(r"^\s*#{0,4}\s*二\s*、\s*整体(?:审核)?结论",
-                          str(text or ""), re.M))
+    s = str(text or "")
+    if re.search(r"^\s*#{0,4}\s*二\s*、\s*整体(?:审核)?结论", s, re.M):
+        return True
+    if re.search(r"评分汇总|本轮总分", s) and (
+        re.search(r"报告结论|关卡状态", s)
+        or re.search(r"^\s*#{0,4}\s*一\s*、\s*整体(?:审核)?结论", s, re.M)
+    ):
+        return True
+    return False
 
 
 def cache_delete(key):
     with _cache_lock, sqlite3.connect(CACHE_DB) as conn:
+        _ensure_cache_table(conn)
         conn.execute("DELETE FROM cache WHERE k=?", (key,))
 
 
-def cache_put(key, value):
+def cache_put(key, value, ver="", rubric_ver="", ttl_days=None):
+    _now = datetime.now()
+    ts_s = _now.isoformat(timespec="seconds")
+    ttl = _default_ttl_days() if ttl_days is None else float(ttl_days)
+    exp_s = (_now + timedelta(days=ttl)).isoformat(timespec="seconds") if ttl > 0 else "never"
     with _cache_lock, sqlite3.connect(CACHE_DB) as conn:
-        conn.execute("CREATE TABLE IF NOT EXISTS cache(k TEXT PRIMARY KEY, v TEXT, ts TEXT)")
-        conn.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)",
-                     (key, json.dumps(value, ensure_ascii=False),
-                      datetime.now().isoformat(timespec="seconds")))
+        _ensure_cache_table(conn)
+        conn.execute(
+            "DELETE FROM cache WHERE expires_at != '' AND expires_at != 'never' AND expires_at < ?",
+            (ts_s,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO cache(k, v, ts, ver, rubric_ver, expires_at) VALUES(?,?,?,?,?,?)",
+            (key, json.dumps(value, ensure_ascii=False), ts_s,
+             str(ver or ""), str(rubric_ver or ""), exp_s),
+        )
 
 
 def build_messages(payload):
@@ -938,7 +1015,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 网关改完代码不会自动重启，使用者只跑 run 时进程还是老的，
                 # 拿不到 cache_ts 就只能写「时间未知」，所以这里显式报能力。
                 # temperature = 2.1.1 起温度由配置决定（默认 1），旧进程仍写死 0.2
-                "caps": ["cache_ts", "temperature", "cache_drop", "sse", "phase"],
+                "caps": ["cache_ts", "temperature", "cache_drop", "sse", "phase", "cache_ttl"],
                 "guard": current_guard_limits(),
                 "usage": usage_snapshot(),
             }
@@ -1002,7 +1079,9 @@ class Handler(BaseHTTPRequestHandler):
 
         key = cache_key(payload)
         rid = payload.get("request_id")
-        cached, hit, cache_ts = cache_get(key)
+        pver = str(payload.get("policy_ver") or "").strip()
+        rver = str(payload.get("rubric_ver") or "").strip()
+        cached, hit, cache_ts = cache_get(key, expect_ver=pver, expect_rubric_ver=rver)
         # v2.1.7 只挡了写入侧：旧版本缓存进来的坏报告（缺整体结论章节）仍在库里，
         # 命中后照样返回、永远卡死。命中侧也要预检：坏缓存删掉当未命中，重新生成。
         if hit and is_prompt and not _report_has_score_section((cached or {}).get("text")):
@@ -1036,7 +1115,7 @@ class Handler(BaseHTTPRequestHandler):
                 other.wait(5 if hb is not None else max(1.0, _wait_until - time.time()))
                 if hb is not None:
                     hb.tick(note="同内容请求仍在生成，等它的结果")
-            cached, hit, cache_ts = cache_get(key)
+            cached, hit, cache_ts = cache_get(key, expect_ver=pver, expect_rubric_ver=rver)
             if hit and is_prompt and not _report_has_score_section((cached or {}).get("text")):
                 cache_delete(key)
                 audit({"event": "cache.drop_invalid_report", "request_id": rid,
@@ -1093,14 +1172,16 @@ class Handler(BaseHTTPRequestHandler):
             # 结构不合格的报告不写缓存：否则同稿重跑会秒命中同一份坏结果，
             # 清缓存也没用，这一关永远出不了分。
             if _report_has_score_section(result):
-                cache_put(key, {"text": result, "usage": usage, "origin_request_id": rid})
+                cache_put(key, {"text": result, "usage": usage, "origin_request_id": rid},
+                          ver=pver, rubric_ver=rver)
             else:
                 audit({"event": "cache.skip_invalid_report", "request_id": rid,
                        "key": key[:12]})
             return self._emit(hb, 200, {"request_id": rid, "cached": False,
                                         "cache_key": key,
                                         "text": result, "usage": usage})
-        cache_put(key, {"issues": result, "usage": usage, "origin_request_id": rid})
+        cache_put(key, {"issues": result, "usage": usage, "origin_request_id": rid},
+                  ver=pver, rubric_ver=rver)
         return self._emit(hb, 200, {"request_id": rid,
                                     "cached": False, "cache_key": key,
                                     "issues": result, "usage": usage})

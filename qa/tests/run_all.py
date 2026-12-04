@@ -13,10 +13,12 @@
 - 同一条用例在三处环境各跑一遍：开发源、分发包解压目录、本机安装版。
 """
 import argparse
+import os
 import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -55,49 +57,87 @@ def run_one(script, target, verbose):
     }
 
 
+def run_target(target, scripts, jobs, verbose):
+    if not (target / "scripts" / "review.py").is_file():
+        print(f"[错误] 目标目录不像技能根：{target}（缺 scripts/review.py）")
+        return 1, 0, 0
+
+    print(f"被测目录：{target}")
+    print(f"用例脚本：{', '.join(s.name for s in scripts)}\n")
+
+    wall_t0 = time.perf_counter()
+    results = []
+    workers = max(1, min(jobs, len(scripts)))
+
+    def _report(r):
+        status = "OK  " if (r["rc"] == 0 and not r["crashed"]) else "FAIL"
+        print(f"[{status}] {r['script']:<14} {r['pass']:>3} 通过"
+              f"{r['fail']:>4} 失败{r['sec']:>7.1f}s", flush=True)
+        if status == "FAIL":
+            tail = r["out"].splitlines()
+            shown = tail if verbose else tail[-25:]
+            print("  " + "\n  ".join(shown), flush=True)
+
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {pool.submit(run_one, s, target, verbose): s for s in scripts}
+            for fut in as_completed(futs):
+                r = fut.result()
+                results.append(r)
+                _report(r)
+        order = {s.name: i for i, s in enumerate(scripts)}
+        results.sort(key=lambda r: order.get(r["script"], 9999))
+    else:
+        for s in scripts:
+            r = run_one(s, target, verbose)
+            results.append(r)
+            _report(r)
+
+    wall = time.perf_counter() - wall_t0
+    serial_sum = sum(r["sec"] for r in results)
+    total_pass = sum(r["pass"] for r in results)
+    total_fail = sum(r["fail"] for r in results)
+    bad = [r["script"] for r in results if r["rc"] != 0 or r["crashed"]]
+    print(f"\n合计：{total_pass} 通过，{total_fail} 失败；"
+          f"{len(results) - len(bad)}/{len(results)} 个脚本全绿；"
+          f"墙钟耗时：{wall:.1f}s（串行累计 {serial_sum:.1f}s，并发 {workers}）")
+    if bad:
+        print("未通过：" + "、".join(bad))
+        return 1, total_pass, total_fail
+    print("全部通过")
+    return 0, total_pass, total_fail
+
+
 def main():
+    default_jobs = min(8, os.cpu_count() or 4)
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", default=str(DEFAULT_TARGET),
                     help="被测的技能目录（默认：本文件所在技能根）")
+    ap.add_argument("--targets", nargs="+",
+                    help="依次跑多个被测目录（指定后覆盖 --target）")
     ap.add_argument("--only", nargs="+", help="只跑名字含这些片段的脚本，如 217 2110")
+    ap.add_argument("-j", "--jobs", type=int, default=default_jobs,
+                    help=f"并发线程数（默认 {default_jobs}，设为 1 退回串行）")
     ap.add_argument("-v", "--verbose", action="store_true", help="失败脚本打印完整输出")
     args = ap.parse_args()
-
-    target = Path(args.target).expanduser().resolve()
-    if not (target / "scripts" / "review.py").is_file():
-        print(f"[错误] 目标目录不像技能根：{target}（缺 scripts/review.py）")
-        return 1
 
     scripts = discover(args.only)
     if not scripts:
         print("[错误] 没找到 test_*.py")
         return 1
 
-    print(f"被测目录：{target}")
-    print(f"用例脚本：{', '.join(s.name for s in scripts)}\n")
+    raw_targets = args.targets if args.targets else [args.target]
+    targets = [Path(t).expanduser().resolve() for t in raw_targets]
+    jobs = max(1, int(args.jobs))
 
-    results = []
-    for s in scripts:
-        r = run_one(s, target, args.verbose)
-        results.append(r)
-        status = "OK  " if (r["rc"] == 0 and not r["crashed"]) else "FAIL"
-        print(f"[{status}] {r['script']:<14} {r['pass']:>3} 通过"
-              f"{r['fail']:>4} 失败{r['sec']:>7.1f}s")
-        if status == "FAIL":
-            tail = r["out"].splitlines()
-            shown = tail if args.verbose else tail[-25:]
-            print("  " + "\n  ".join(shown))
-
-    total_pass = sum(r["pass"] for r in results)
-    total_fail = sum(r["fail"] for r in results)
-    bad = [r["script"] for r in results if r["rc"] != 0 or r["crashed"]]
-    print(f"\n合计：{total_pass} 通过，{total_fail} 失败；"
-          f"{len(results) - len(bad)}/{len(results)} 个脚本全绿")
-    if bad:
-        print("未通过：" + "、".join(bad))
-        return 1
-    print("全部通过")
-    return 0
+    overall_rc = 0
+    for idx, target in enumerate(targets):
+        if idx > 0:
+            print("\n" + "=" * 60 + "\n")
+        rc, _, _ = run_target(target, scripts, jobs, args.verbose)
+        if rc != 0:
+            overall_rc = 1
+    return overall_rc
 
 
 if __name__ == "__main__":

@@ -1,0 +1,102 @@
+# AGENT.md — `script-review` 通用开发与交接指南
+
+> 适用范围：核心模块一（`script-review` / `script-review-expert`）。请勿触碰同工作区其它独立项目（如 `juben-dev/`）。
+
+---
+
+## 1. 仓库与权威源码边界
+
+| 路径 | 角色 | 规则 |
+|---|---|---|
+| `dev-skill-20261031/` 顶层（`scripts/`、`gateway/`、`rubrics/`、`rules/`、`policy/policy.yaml`、`SKILL.md`、`AGENT.md`） | **唯一权威源码** | 所有业务逻辑与文档改动只在顶层完成；顶层 `scripts/policy_guard.py` 必须保持 `DISTRIBUTION_MODE = False`。 |
+| `dev-skill-20261031/build/`（`policy_tool.py`、`publish.py`、`release_pipeline.py`、`tests/`） | **签名、打包、发布与测试权威目录** | 新增或修改测试只动 `build/tests/`；`AGENT.md`、`build/`、`qa/`、`CHANGELOG.md` 均**不会**打进用户分发包。 |
+| `dev-skill-20261031/plugins/script-review-expert/` | **插件镜像与专家定义** | `skills/script-review/` 与 `qa/tests/` 为镜像副本，**禁止直接手改**，统一用 `release_pipeline.py sync` 同步；专家人设 `agents/script-review-expert.md` 可在此编辑后随 `sync --market` 同步。 |
+| `~/WorkBuddy/script-review-market/` | **私有市场 Git 仓库** | 分发仓（Remote: `jessebandjun-hub/script-review-market`），通过 `sync --dist-mode --market` 对齐，通过 `build/publish.py` 发布。 |
+| 本机 3 处安装位 | **运行态插件/技能目录** | `~/.workbuddy/skills/script-review`、`~/.workbuddy/plugins/marketplaces/my-experts/plugins/script-review-expert/skills/script-review`、`~/.workbuddy/plugins/cache/my-experts/script-review-expert/<ver>/skills/script-review`。用 `install-local` 覆盖，**严禁手改 `installed_plugins.json`**。 |
+| `build/dist/` | **临时发版产物** | 仅存 `.zip` 分发包，验证一律使用系统临时目录，禁止在 `build/dist/` 保留长期解压目录。 |
+
+---
+
+## 2. 六条开发红线
+
+1. **10 个受签文件改动必重签**：`scripts/{review,ed25519,policy_guard,envutil,yamlmini,flows,netutil}.py`、`gateway/{server.py,gateway.yaml}`、`SKILL.md` 任一改动后，必须执行 `python build/policy_tool.py sign`（改 `rubrics/*.md` 须先 `policy_tool.py rubrics pack`）。
+2. **换行符严格保真**：`SKILL.md`、`scripts/review.py`、`scripts/flows.py`、`plugin.json`、`marketplace.json` 必须保持 **CRLF**；`policy/policy.yaml`、`gateway/*`、`build/tests/*` 为 LF。同步/复制统一走二进制字节流。
+3. **`DISTRIBUTION_MODE` 边界**：dev 顶层保持 `False`；分发 zip 与同步给市场/专家副本须为 `True`（由 `policy_tool.py pack` 和 `release_pipeline.py sync --dist-mode` 自动切换并各自重签），**绝不把分发包内的 `policy.bundle` / `policy.sig` 反向拷回 dev 顶层**。
+4. **核心业务口径不可擅改**：不动 `rubrics/*.md`（当前 `2026-11-12.9`，18 份）、全流程统一 **90 分** 通过线、每关每日 **2 次**、未出分（`score is None`）不占次数、通过即止，以及老海外/国内 8 流程的既有行为。
+5. **纯离线回归与测试清理**：所有回归测试一律桩掉外网、资料库、企微与真实模型；跑完回归若产生 `gateway/gateway-audit.jsonl`（dev 源或安装位）须清理，避免污染仓库与发布包。
+6. **只维护 `main` 与发版通道**：忽略 `deepseek` / 2.5.0 格点分支；同版本号绝不重发；远端 `script-review-market` 推送与发版统一走 `build/publish.py`（GitHub Data API，绕过本地 OpenSSL/SSH 22 问题）。
+
+---
+
+## 3. 已实现核心架构与功能速查
+
+- **16 流程三线隔离（`scripts/flows.py`）**：
+  - 海外老 4 关：`topic` / `card1` / `card2` / `full`
+  - 国内老 4 关：`topic_cn` / `card1_cn` / `card2_cn` / `full_cn`
+  - 海外 200 集 8 关专线：`s200_apply`（申报表）→ `s200_card1`（单套一卡，声明 `bases=[申报表]` 自动匹配同目录/inbox 基稿）→ `s200_30` → `s200_60` → `s200_90` → `s200_120` → `s200_160` → `s200_200`（`--base-digest` 可选确定性摘要）。全 16 流程统一默认型号 `gpt-6.1-terra`、`pass_score=90`、均支持 `--recheck`。
+- **Ed25519 签名体系（`scripts/ed25519.py`, `policy_guard.py`, `build/policy_tool.py`）**：RFC 8032 §5.1.4 扩展扭曲爱德华射影坐标 + 预计算倍点表（~1–3ms 验签/签名）；代码策略包与 `rubrics/manifest.json` 独立验签。
+- **本地网关与缓存（`gateway/server.py`, `gateway.yaml`）**：SSE 流式消费 + 四层超时（连接 20s / 首字 120s / 无数据 150s / 总长 1800s，客户端 `stall_timeout=180s`），半截断流（≥1500 字）回收至 `_partial-*.md`；本地 SQLite `cache` 表支持 7 天 TTL（`cache_ttl_days` 可配）及 `ver` / `rubric_ver` 版本隔离，不改动 `[model, system, user]` 原始 `cache_key`；客户端传递静态前缀路由 `cache_prefix_key`。
+- **报告判读、200 集重组与三件套落盘（`scripts/review.py`, `md2docx.py`）**：
+  - 支持老格式（`【XX总分】` / `【最终审核结论】`）与 200 集新格式（`评分汇总…总分XX/100` / `报告结论` / `待核`，识别不到结论强制 `allow_blocked=True`）；
+  - `reconcile_review_time()` 归一 `s200_*` 模型头时间与标题日期；`reformat_s200_report()` 增强版 C 在不改审核词前提下将 200 集评分汇总重排至固定「一、审核范围」「二、整体结论（评分汇总）」并保留原始表；
+  - `check_report_math()`、`recheck_verify()`（跳过已修复项、`已修复` 不重复统计、拍摄执行「无法核实」不卡 100 分放行）、`normalize_report_length()`；
+  - 每次 `audit` 自动同步生成 `.md` / `.html` / `.docx` 三件套（直写防丢字 + ≥95% 字数校验）。
+- **关卡状态机与云端同步（`scripts/review.py`）**：
+  - `script_stem()` 幂等去扩展名；`gate_project_key()` 按《剧名》收敛账本（`s200_card1` 按 `《剧名》#01..#10` 独立分桶，后续关聚合一卡全部槽位）；
+  - 云端固定主表写录 + 每日清单 + 积压自动补推（`push_backlog`）+ 关卡账本读写 `结论` / `放行阻断`（带旧表回退兼容）+ 根因折叠问题上报 + 样本归档 + 企微推送与 `resend`。
+
+---
+
+## 4. `scripts/review.py` 模块分段行号索引（共 12,450 行）
+
+| 行号范围 | 职责领域 | 关键入口符号 |
+|---|---|---|
+| `1 – 750` | 常量、配置/策略加载、`script_stem`、`quota_key` (508) | `agent_version`, `load_config`, `quota_key` |
+| `751 – 2230` | WorkBuddy 资料库客户端、固定主表读写、积压补推 | `space_call` (1145), `push_backlog` (2128), `maybe_flush_backlog` (2179) |
+| `2231 – 3808` | 报告/清单上传、样本归档、`resend`、`records` 管理 | `cmd_resend` (2786), `cmd_sample` (3000), `cmd_records` (3064) |
+| `3809 – 5367` | 额度、自更新（含 GitHub 断流重试）、审核词、`gate`/`md2docx`/`policy` | `cmd_quota` (3809), `cmd_update` (4300), `cmd_rubrics` (4979), `cmd_gate` (4998), `cmd_md2docx` (5108), `cmd_policy` (5195) |
+| `5368 – 6360` | 200 集基稿摘要、网关探活/能力、问题上报、企微模板 | `base_digest` (5377), `gateway_caps` (5500), `gateway_alive` (5525), `flush_issues` (6336) |
+| `6361 – 8130` | 结论判读、算术/格式校验、复查对账、`init`/`check`/`menu` | `report_verdict` (7252), `recheck_verify` (7584), `cmd_init` (7816), `cmd_check` (7846), `cmd_menu` (8071) |
+| `8131 – 9454` | 关卡状态机、防改名分桶、云端账本读写 | `gate_project_key` (8500), `gate_state` (8564), `gate_block_reason` (8628) |
+| `9455 – 10772` | 200 集时间归一/版式重组、`cmd_audit` 主流程、总分提取 | `reconcile_review_time` (9455), `reformat_s200_report` (9577), `cmd_audit` (9810), `extract_score` (10714) |
+| `10773 – 12450` | 报告落盘（md/html/docx）、企微渲染、`provider`/`gateway`/`doctor`、`main` | `write_report_html` (10924), `write_report_docx` (10948), `cmd_provider` (11369), `cmd_gateway` (11444), `cmd_doctor` (11559), `main` (12101) |
+
+---
+
+## 5. 高频命令与完整发版 SOP
+
+> Windows PowerShell 提示：复杂多行 Python 校验请用单引号 here-string 管道（`@' ... '@ | python -`），避免双引号转义错误。
+
+```powershell
+# 1. 并发回归测试（当前 29 个核心脚本，默认 -j 8）
+python build/tests/run_all.py
+python build/tests/run_all.py --only 2418 2419
+
+# 2. 修改受签文件或发布前全流水线检查（sync → sign+pack+双环境回归 → 可选安装/发布）
+python build/release_pipeline.py sync --dist-mode --market
+python build/release_pipeline.py pack
+
+# 3. 远端发版（必须先 push 到 origin/main，再 release，最后 check）
+python build/publish.py push -m "vX.Y.Z: 简述变更"
+git -C ~/WorkBuddy/script-review-market reset --mixed HEAD
+python build/publish.py release --tag vX.Y.Z
+python build/publish.py check --tag vX.Y.Z
+
+# 4. 更新本机 3 个安装位 + 自检 + 清理回归审计日志
+python build/release_pipeline.py install-local
+python ~/.workbuddy/skills/script-review/scripts/review.py doctor
+```
+
+*如需把 `dev-skill-20261031` 的 git 提交推至 GitHub（本地直连 22 端口不通时）：*
+`git -c url.https://github.com/.insteadOf=git@github.com: pull --rebase origin main` 后 `push`。
+
+---
+
+## 6. 云端资料库关键 ID 与问题追踪入口
+
+- **WorkBuddy 资料库空间**：`ftpiBViiOrN2MmbR6az5rP`
+  - 审核记录主表：`SNTZppeaSRJ8uCpPxrGtcR`（含 16 流程选项 `WVCjMK8u`）
+  - 关卡账本：`LM18s2K7oCAFUZ8pGst8bn`（含 `结论` `Z6voNWr5`、`放行阻断` `KCIGAVNZ`）
+  - 使用问题汇总表（已归档清零）：`xLh3dyZDnWRavYeeqok1Fa`（所在文件夹 `4DyJUMQfsU51hh4C5LV1qA`）
+  - 问题汇总与遗留追踪文档：云端节点 `vI7yrSs2ZFPqNSd3frySMd` ／ 工作区本地 `C:\Users\zhaojunhai\WorkBuddy\2026-11-01-13-40-42\script-review-问题汇总与遗留追踪-2026-12-04.md`
+- **接口细节备忘**：`space.database.query-database` 返回列表键为 `results`、分页游标为 `startCursor`、行 ID 为 `_id`；推荐优先复用 `review.space_query_all()`。

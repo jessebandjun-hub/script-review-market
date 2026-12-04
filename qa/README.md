@@ -1,29 +1,21 @@
-# qa/ —— 回归测试与用例文档（发布方自用，不进分发包）
+# qa/ —— 回归测试目录（发布方自用，不进分发包）
 
-这个目录是**镜像备份**，不是分发包的一部分：使用者安装插件只拉 Release 里的 zip，
-zip 由 `policy_tool.py pack` 从技能目录生成，打包时 `build/` 已在 `SKIP_DIRS` 里，
-所以这里的测试代码不会出现在任何使用者机器上。
-
-## 权威副本在哪
-
-| 内容 | 权威位置 | 本目录 |
-|---|---|---|
-| 测试脚本 | `script-review-workspace/dev-skill-20261031/build/tests/` | `qa/tests/`（发版时 robocopy /MIR 同步） |
-| 用例文档 | `script-review-workspace/docs/测试用例-v2.1.2至v2.1.9.md` | `qa/docs/`（发版时覆盖） |
-
-改测试请改权威位置，再同步过来；不要直接改这里。
+本目录是 `build/tests/` 的 **1:1 镜像备份**（打包时被 `policy_tool.py` 排除，不会分发给使用者）。
+请只在 `build/tests/` 修改或增删测试，然后通过 `python build/release_pipeline.py sync` 自动镜像同步（支持裁剪已删脚本）。
 
 ## 怎么跑
 
 ```bash
-cd qa/tests
-python run_all.py                                            # 被测目录默认是本文件上两级（此处不对，需显式指定）
-python run_all.py --target ../../plugins/script-review-expert/skills/script-review   # 跑仓库内的插件副本
-python run_all.py --target ~/.workbuddy/skills/script-review                        # 跑本机安装版
+# 开发源并发回归（默认 8 并发，共 29 个核心脚本）
+python build/tests/run_all.py
+
+# 只跑指定版本脚本
+python build/tests/run_all.py --only 2418 2419
+
+# 跑本机已安装目录或临时解压包
+python build/tests/run_all.py --target ~/.workbuddy/skills/script-review
 ```
 
-## 当前基线
+## 当前精简基线（29 个核心回归脚本）
 
-- 7 个脚本 / 178 项断言（`test_217`=32、`test_218`=20、`test_219`=9、`test_2110`=25、`test_2111`=42、`test_2112`=25、`test_2113`=25）
-- 手工用例 86 条 / 11 域（新增 ISS、UPD 域），P0 冒烟集 14 条
-- 最近一次三处全绿：2026-11-04（v2.1.13）
+覆盖：Ed25519 签名与策略包（`2419`）、16 流程与 200 集新线/报告版式/账本防改名（`2417`–`2419`）、缓存路由与 TTL（`2416`, `2419`）、网关 SSE 流式与重连（`227`, `240`, `2419`）、关卡与额度状态机（`224`, `235`, `238`, `242`, `2415`, `2419`）、复查对账与算术/格式/结论校验（`2114`, `2116`, `221`, `246`, `249`, `2414`）、篇幅口径与基稿体检（`223`, `226`, `237`）、三件套落盘与 Word 导出（`234`, `2411`）、资料库主表/当日清单/补传/补发/样本/问题上报（`2111`, `2113`, `230`, `231`, `233`, `239`, `247`）。

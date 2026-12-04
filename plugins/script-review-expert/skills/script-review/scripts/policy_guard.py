@@ -25,7 +25,7 @@ PUBKEY_HEX = "d16e902e7487c920e841fe5b629ac4a10a7ebe898623c0bf285ff65331741786"
 #   False = 开发机（没有策略包也允许跑，方便调试）
 #   True  = 已分发的正式包（策略包缺失即拒绝运行，堵住「删掉策略包退回开发模式」）
 # 该常量由 policy_tool.py pack 在打包副本里自动翻成 True，并重新计入完整性哈希。
-DISTRIBUTION_MODE = False
+DISTRIBUTION_MODE = True
 
 POLICY_REL = Path("policy") / "policy.bundle"
 SIG_REL = Path("policy") / "policy.sig"

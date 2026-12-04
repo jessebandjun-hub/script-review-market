@@ -3,7 +3,7 @@
 
 用法：
     python3 review.py init                                   # 初始化工作区
-    python3 review.py menu                                   # 八个流程的清单与所需材料
+    python3 review.py menu                                   # 十六个流程的清单与所需材料
     python3 review.py audit  --flow 国外选题 --script 选题.docx   # 正式审核
     python3 review.py check                                  # 探测网关存活
 """
@@ -4327,15 +4327,14 @@ def cmd_update(args):
         return 1
 
     # 代码版本不认 releases/latest：审核词包也是 Release，latest 可能指向 rubrics-*。
-    # 只从 tag 形如 v2.0.0 的发布里挑最大的那个。
-    api = f"https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=50"
+    # 只从 tag 形如 v2.0.0 的发布里挑最大的那个；per_page=15 缩小响应体，防直连断流。
+    api = f"https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=15"
     hdr = {"Authorization": f"Bearer {token}",
            "Accept": "application/vnd.github+json",
            "User-Agent": "script-review-updater"}
     proxy, why = netutil.choose("https://api.github.com")
     try:
-        with netutil.open_url(api, headers=hdr, proxy=proxy, timeout=20) as r:
-            rels = json.loads(r.read().decode("utf-8"))
+        rels = _gh_fetch_json(api, hdr, proxy, timeout=20, tries=3)
         cands = [x for x in (rels or [])
                  if str(x.get("tag_name", "")).startswith("v") and not x.get("draft")]
         if not cands:
@@ -4394,14 +4393,24 @@ def cmd_update(args):
             "Authorization": f"Bearer {token}",
             "Accept": "application/octet-stream",
             "User-Agent": "script-review-updater"})
-        try:
-            with netutil.open_url(req, proxy=proxy, timeout=180) as r, open(zpath, "wb") as f:
-                while True:
-                    chunk = r.read(65536)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+        _dl_err = None
+        for _dl_try in range(3):
+            try:
+                with netutil.open_url(req, proxy=proxy, timeout=180) as r, open(zpath, "wb") as f:
+                    while True:
+                        chunk = r.read(65536)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                _dl_err = None
+                break
+            except (http.client.IncompleteRead, http.client.HTTPException,
+                    urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+                _dl_err = e
+                if _dl_try < 2:
+                    time.sleep(1 + _dl_try)
+        if _dl_err is not None:
+            e = _dl_err
             # 网络抖动是常态（GitHub 在大陆经常一顿一顿）。这里必须收成一句话：
             # 抛堆栈给使用者只会让人以为「更新把技能弄坏了」，其实目录一个字没动。
             say(f"[更新] 下载失败（{type(e).__name__}: {e}）。当前版本未动，稍后重试即可。"
@@ -4623,14 +4632,12 @@ UPDATE_CHECK_TTL = 180           # 秒：拦得及时，又不至于每次审核
 
 def _remote_latest_code(token):
     """查远端最新的 v* 代码版本 tag。失败抛异常，由调用方吞掉。"""
-    api = f"https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=50"
+    api = f"https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=15"
     hdr = {"Authorization": f"Bearer {token}",
            "Accept": "application/vnd.github+json",
            "User-Agent": "script-review-updater"}
     proxy, _ = netutil.choose("https://api.github.com")
-    req = urllib.request.Request(api, headers=hdr)
-    with netutil.open_url(req, proxy=proxy, timeout=15) as r:
-        rels = json.loads(r.read().decode("utf-8"))
+    rels = _gh_fetch_json(api, hdr, proxy, timeout=15, tries=3)
     cands = [x for x in (rels or [])
              if str(x.get("tag_name", "")).startswith("v") and not x.get("draft")]
     if not cands:
@@ -4807,19 +4814,33 @@ def cache_static_sig(rubric, gates=""):
     return hashlib.sha256(raw).hexdigest()[:12]
 
 
+def _gh_fetch_json(url, headers, proxy, timeout=20, tries=3):
+    """拉取 GitHub JSON：直连大包偶发 IncompleteRead 时退避重试，避免升级反复中止。"""
+    last = None
+    for i in range(max(1, int(tries))):
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with netutil.open_url(req, proxy=proxy, timeout=timeout) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except (http.client.IncompleteRead, http.client.RemoteDisconnected,
+                ConnectionError, TimeoutError, urllib.error.URLError) as e:
+            last = e
+            if i < tries - 1:
+                time.sleep(1 + i)
+    raise last
+
+
 def _gh_json(url, token, timeout=20):
     hdr = {"Authorization": f"Bearer {token}",
            "Accept": "application/vnd.github+json",
            "User-Agent": "script-review-rubrics"}
     proxy, _ = netutil.choose("https://api.github.com")
-    req = urllib.request.Request(url, headers=hdr)
-    with netutil.open_url(req, proxy=proxy, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
+    return _gh_fetch_json(url, hdr, proxy, timeout=timeout, tries=3)
 
 
 def _latest_rubrics_release(token):
     """在所有 Release 里找 tag 形如 rubrics-YYYY-MM-DD 的最新一个。"""
-    rels = _gh_json(f"https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=50", token)
+    rels = _gh_json(f"https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=15", token)
     cands = [r for r in rels
              if str(r.get("tag_name", "")).startswith(_RUBRICS_TAG_PREFIX)
              and not r.get("draft")]
@@ -5542,6 +5563,10 @@ def save_partial(cfg, payload, text, reason=""):
         return None
 
 
+class _SseInterruptedError(RuntimeError):
+    """网关 SSE 事件流提前结束（未收到完整结果帧）：可由 call_gateway 自动重试。"""
+
+
 def _consume_sse(cfg, resp, payload, started):
     """读网关发来的事件流：心跳打进度，最后一帧才是结果。
 
@@ -5618,7 +5643,7 @@ def _consume_sse(cfg, resp, payload, started):
             say(f"[网关] 已生成的部分已留存：{saved}")
         raise RuntimeError(f"{label + '：' if label else ''}{msg}")
     if result is None:
-        raise RuntimeError("网关没有返回结果（事件流提前结束，可能是网关进程退出了）")
+        raise _SseInterruptedError("网关没有返回结果（事件流提前结束，可能是网关进程退出了）")
     return result
 
 
@@ -5668,18 +5693,22 @@ def call_gateway(cfg, payload):
                 continue
             die(f"网关返回 {e.code}：{detail}")
         except (urllib.error.URLError, TimeoutError, ConnectionError,
-                http.client.HTTPException) as e:
-            # 连接被中途掐断（RemoteDisconnected / IncompleteRead / RST）跟超时
+                http.client.HTTPException, _SseInterruptedError) as e:
+            # 连接被中途掐断（RemoteDisconnected / IncompleteRead / RST / SSE 提前结束）跟超时
             # 是一类问题：都不是使用者配错了，重试就可能好。以前只捕 URLError
             # 和 TimeoutError，这几类直接冒出去打一整屏 traceback。
             last = e
             waited = time.time() - started
             if attempt < retries - 1:
-                tip = "一直是这个状态" if isinstance(e, TimeoutError) else type(e).__name__
+                tip = ("一直是这个状态" if isinstance(e, TimeoutError)
+                       else "事件流提前结束" if isinstance(e, _SseInterruptedError)
+                       else type(e).__name__)
                 say(f"[网关] 第 {attempt + 1} 次失败（已等 {waited:.0f} 秒，{tip}），"
                     f"第 {attempt + 2} 次重试…")
                 time.sleep(2 ** attempt)
                 continue
+            if isinstance(e, _SseInterruptedError):
+                raise
             if isinstance(e, TimeoutError) and use_sse:
                 die(f"网关 {waited:.0f} 秒没有发来任何数据，连心跳都停了（{endpoint}）。\n"
                     "  说明它自己卡住了，不是模型在慢慢写。先 restart 再跑；\n"
@@ -6425,7 +6454,7 @@ _DIM_META_RE = re.compile(
 # 严格名单：名字一看就是元信息，无条件排除；宽松名单只在「没写分母」时排除
 # ——真维度按审核词要求都写「X／Y分」，【卡点得分】20／20 必须保住。
 _META_DIM_STRICT = re.compile(
-    r"(本次得分|上次得分|得分及|得分与|关卡状态|评分等级|通过线|放行判定|"
+    r"(本次得分|上次得分|得分及|得分与|关卡状态|评分等级|通过线|通过标准|放行判定|"
     r"最终.{0,4}结论|审核结论)")
 _META_DIM_LOOSE = re.compile(r"(得分|清单|机会|剩余|总计|合计|小计|状态)")
 _COUNT_LINE_RE = re.compile(r"复查清单\s*(?P<n>\d+)\s*条.{0,80}上次问题\s*(?P<m>\d+)\s*条")
@@ -6972,7 +7001,12 @@ def _score_section(text):
     if not sec:
         return norm
     rest = norm[sec.end():]
-    nxt = re.search(_ANY_SEC_RE, rest, re.M)
+    nxt = re.search(
+        r"(?:" + _ANY_SEC_RE
+        + r"|^(?:#{1,4}\s*)?第[一二三四五六七八九十]+大项"
+        + r"|^\d+[.、．]\s*(?:十个一卡|共用剧情|修改要求))",
+        rest, re.M,
+    )
     return rest[:nxt.start()] if nxt else rest
 
 
@@ -7110,7 +7144,12 @@ _VERDICT_NEG = ("不能直接通过", "无法直接通过", "不予通过", "不
                 "未通过", "未能通过", "难以通过", "不建议进入下一关")
 # 「没有严重合规风险」里的风险词不算数：否定前缀一挡，免得报告明明过了却判成风险
 _NEG_PREFIX = ("没有", "未发现", "未见", "不存在", "不涉及", "未出现", "无", "非")
-_ALLOW_RE = re.compile(r"是否允许进入下一关[^\n]{0,24}?(?P<v>不允许|否|允许|是)")
+_ALLOW_RE = re.compile(
+    r"是否允许进入下一关[^\n]{0,24}?(?P<v>不允许|否|允许|是)"
+    r"|(?:是否放行(?:进入[^：\n\t]{0,8})?|(?:本关|完结)放行(?:状态)?|放行(?:结论|状态))"
+    r"[】\s：:\t—\-]{0,8}(?:本套|本关|本项目|完结初审|初审)?"
+    r"(?P<v2>不予放行|暂不放行|不得放行|不允许|不放行|未放行|暂不通过|不通过|未通过|待核|暂缓|否|准予放行|予以放行|允许|放行|通过|是)"
+)
 # 结论标签的三种写法：
 #   ① 老八关：【最终审核结论】／独占一行「最终审核结论：」
 #   ② 200集专线顶部字段：「报告结论 通过」「本轮结论：…」「最终结论：…」「本关结论 …」
@@ -7240,7 +7279,8 @@ def report_verdict(text):
     allow = None
     m = _ALLOW_RE.search(_score_section(norm)) or _ALLOW_RE.search(norm)
     if m:
-        allow = m.group("v") in ("是", "允许")
+        _av = m.group("v") or m.group("v2")
+        allow = _av in ("是", "允许", "放行", "准予放行", "予以放行", "通过")
     verdict = hit[0] if hit else "unknown"
 
     if is_s200:
@@ -7253,6 +7293,11 @@ def report_verdict(text):
                 verdict = "hold"  # 认不出结论 ≠ 通过，不许静默放行
         if _S200_BLOCK_RE.search(norm) and verdict == "pass":
             verdict = "recheck"  # 字段写通过但正文说不放行，取严的
+        if allow is None and re.search(
+            r"(?:^|[·：:\t\s])(?:不予放行|暂不放行|不得放行|本套暂不放行)(?:$|[·。；;，,\s])",
+            norm, re.M,
+        ):
+            allow = False
     return {
         "verdict": verdict,
         "allow": allow,
@@ -7305,9 +7350,16 @@ def count_prev_issues(text):
     heads = [m.start() for m in _ITEM_HEAD_RE.finditer(norm)]
     if heads:
         n = 0
+        saw_verdict = False
         for i, pos in enumerate(heads):
             end = heads[i + 1] if i + 1 < len(heads) else min(len(norm), pos + 3000)
             seg = norm[pos:end]
+            _vres = _ITEM_RESULT_RE.search(seg)
+            if _vres:
+                saw_verdict = True
+                # 上轮复查已判「已修复」的旧条目不再带入本轮待改基线（v2.4.19 消误报）
+                if _vres.group(1) == "已修复":
+                    continue
             # 定性写在【上次问题】那一行；一刀切到【本次结论】之前，
             # 后面的「放行状态」「本次新发现」「修改优先级」都不属于这一条。
             _stop = re.search(r"【(?:本次结论|本次判定|核实结果)】", seg)
@@ -7317,6 +7369,17 @@ def count_prev_issues(text):
                 seg = seg[:_stop.start()]
             if _has_must_tag(seg):
                 n += 1
+        if saw_verdict:
+            _new_m = re.search(r"(?m)^#{0,4}\s*(?:第[一二三四五六七八九十]+[块项节]、?\s*)?(?:本次新发现|新增问题)", norm)
+            if _new_m:
+                _tail = norm[_new_m.end():]
+                _cut = re.search(r"(?m)^(?:复查清单\s*\d|【复查机器校验】|---)", _tail)
+                _new_sec = _tail[:_cut.start()] if _cut else _tail
+                n += len([
+                    m for m in re.finditer("【必须修改】", _new_sec)
+                    if not _MUST_NEG_PREFIX_RE.search(_new_sec[max(0, m.start() - 8):m.start()])
+                ])
+            return n
         if n:
             return n
     # 老基线没有「复查①」条目：用每条唯一的结构标记，避开会重复的【必须修改】。
@@ -8006,7 +8069,7 @@ def _pad(s, width):
 
 
 def cmd_menu(args):
-    """列出八个可选的流程（清单与元信息），供确实需要挑一份的人看。
+    """列出可选流程（清单与元信息），供确实需要挑一份的人看。
 
     注意：这里只给「有哪些流程、各自要什么材料、通过线多少」，
     **任何情况下都不输出审核词正文、摘要或逐条转述**——审核词是内部资料，
@@ -8015,7 +8078,7 @@ def cmd_menu(args):
     if args.show:
         key, flow = flows_mod.resolve(args.show)
         if not key:
-            die(f"没有这个流程：{args.show}\n  可用编号 1-8，或写中文如「国内二卡」")
+            die(f"没有这个流程：{args.show}\n  可用编号 1-{len(flows_mod.FLOWS)}，或写中文如「国内二卡」「海外200集一卡」")
         path = SKILL_DIR / "rubrics" / flow["rubric"]
         if not path.is_file():
             die(f"审核词缺失：{path}")
@@ -8043,11 +8106,13 @@ def cmd_menu(args):
             for n, k, f in flows_mod.numbered()], ensure_ascii=False, indent=2))
         return 0
 
-    say("剧本审核 · 八个流程（标准固定，选一份就行）")
+    _n_flows = len(flows_mod.FLOWS)
+    say(f"剧本审核 · {_n_flows} 个流程（标准固定，选一份就行）")
     say("")
-    say("说流程名就行（如「国外二卡」「国内二卡」），编号 1–8 也可以。")
-    for group, pred in (("国外", lambda k: not k.endswith("_cn")),
-                        ("国内", lambda k: k.endswith("_cn"))):
+    say(f"说流程名就行（如「国外二卡」「国内二卡」「海外200集一卡」），编号 1–{_n_flows} 也可以。")
+    for group, pred in (("国外", lambda k: not k.endswith("_cn") and not k.startswith("s200_")),
+                        ("国内", lambda k: k.endswith("_cn")),
+                        ("海外200集", lambda k: k.startswith("s200_"))):
         say("")
         say(f"── {group} ──")
         for n, k, f in flows_mod.numbered():
@@ -8127,8 +8192,11 @@ def gate_of(key):
 
 
 def _norm_line(v):
-    """线名统一：老账本里写「海外」，现在统一叫「国外」，读的时候当同一个。"""
-    return "国内" if str(v or "").startswith("国内") else "国外"
+    """线名统一：老账本里写「海外」，现在统一叫「国外」；海外200集独立第三线。"""
+    s = str(v or "").strip()
+    if s == S200_LINE or "200集" in s:
+        return S200_LINE
+    return "国内" if s.startswith("国内") else "国外"
 
 
 def ledger_path():
@@ -8251,7 +8319,8 @@ def _gate_db_create(cfg, space_id):
              {"name": "得分",
               "config": {"number": {"decimalPlaces": 0, "useSeparate": False}}},
              text("复查"), text("作废"), text("账号UID"), text("账号名"),
-             text("时间"), text("报告名"), text("原始文件")]
+             text("时间"), text("报告名"), text("原始文件"),
+             text("结论"), text("放行阻断")]
     d = space_call("space.database.create-database",
                    {"spaceId": space_id, "parentId": space_id,
                     "title": GATE_LEDGER_TITLE, "properties": props}, cfg=cfg)
@@ -8331,7 +8400,7 @@ def gate_remote_rows(cfg=None):
             continue
         sc = r.get("得分")
         out.append({
-            "_proj": script_stem(proj) or proj,
+            "_proj": proj,
             "line": str(r.get("线路") or ""),
             "gate": str(r.get("关卡") or ""),
             "day": str(r.get("日期") or ""),
@@ -8341,6 +8410,8 @@ def gate_remote_rows(cfg=None):
             "void": str(r.get("作废") or "").strip() == "是",
             "report": str(r.get("报告名") or ""),
             "file": str(r.get("原始文件") or ""),
+            "verdict": str(r.get("结论") or "").strip(),
+            "allow_blocked": str(r.get("放行阻断") or "").strip() == "是",
             "attempt": 0,
         })
     _GATE_ROWS = out
@@ -8359,8 +8430,9 @@ def gate_remote_append(project, entry, cfg=None):
     who = whoami(cfg)
     def text(v):
         return {"text": str(v or "")}
+    _gproj = gate_project_key(project, entry.get("gate")) or script_stem(project) or project
     row = {
-        "剧本标识": text(script_stem(project) or project),
+        "剧本标识": text(_gproj),
         "线路": text(entry.get("line")),
         "关卡": text(entry.get("gate")),
         "日期": text(entry.get("day")),
@@ -8371,15 +8443,26 @@ def gate_remote_append(project, entry, cfg=None):
         "时间": text(entry.get("ts")),
         "报告名": text(entry.get("report")),
         "原始文件": text(entry.get("file")),
+        "结论": text(entry.get("verdict") or ""),
+        "放行阻断": text("是" if entry.get("allow_blocked") else "否"),
     }
     if entry.get("score") is not None:
         row["得分"] = {"number": float(entry["score"])}
-    try:
+    def _send(r):
         out = space_call("space.database.batch-add-records",
-                         {"databaseId": db, "records": [row]}, timeout=30, cfg=cfg)
+                         {"databaseId": db, "records": [r]}, timeout=30, cfg=cfg)
         for item in out.get("results") or []:
             if not item.get("success"):
                 raise SpaceError("rejected", str(item.get("error") or "写入被拒"))
+    try:
+        try:
+            _send(row)
+        except SpaceError as e:
+            if "invalid fields" in str(e).lower() and ("结论" in str(e) or "放行阻断" in str(e)):
+                fallback = {k: v for k, v in row.items() if k not in ("结论", "放行阻断")}
+                _send(fallback)
+            else:
+                raise
     except SpaceError as e:
         account_log(f"关卡账本写入失败（{project} · {entry.get('gate')}）：{e}")
         return False
@@ -8387,17 +8470,72 @@ def gate_remote_append(project, entry, cfg=None):
     return True
 
 
-def _proj_entries(data, project):
+_S200_SLOT_PATS = (
+    re.compile(r"#(0?[1-9]|10)(?!\d)"),
+    re.compile(r"(?:一卡|套|入口)[\s\-_]*?(0?[1-9]|10)(?![0-9集话月日.])"),
+    re.compile(r"第[\s\-_]*(0?[1-9]|10)[\s\-_]*(?:套|个一卡|一卡|入口)"),
+    re.compile(r"》[\s\-_+]*?(0?[1-9]|10)(?=$|[\s_+（(【\[修改终定重传vV]|-(?!\d+\s*[集话]))"),
+    re.compile(r"[\s\-_+](0[1-9]|10)(?=$|[\s\-_+（(【\[修改终定重传vV])"),
+)
+
+
+def _s200_card1_slot(name):
+    """从 200 集第二关文件名里提一卡编号（01–10）；提不到返回空串。"""
+    raw = _FILE_SUFFIX.sub("", str(name or "").strip()).strip()
+    if not raw:
+        return ""
+    # 剥掉书名号内部文字（保留右书名号作边界），避免剧名自带数字干扰
+    outside = _BOOK_TITLE.sub("》", raw)
+    outside = re.sub(r"200\s*集", " ", outside)
+    outside = re.sub(r"(?:20)?\d{2}[.\-_]\d{1,2}(?:[.\-_]\d{1,2})?", " ", outside)
+    outside = re.sub(r"第?\d{1,3}\s*[-—–~～至到]\s*\d{1,3}\s*[集话]", " ", outside)
+    outside = re.sub(r"(?<!\d)20\d{6}(?!\d)", " ", outside)
+    for pat in _S200_SLOT_PATS:
+        m = pat.search(outside)
+        if m:
+            return f"{int(m.group(1)):02d}"
+    return ""
+
+
+def gate_project_key(name, gate=""):
+    """关卡账本归并主键：按《剧名》收敛，防改前缀/作者/日期重开额度。
+
+    200 集第二关（s200_card1）同剧有 10 套独立一卡，按「《剧名》#01..#10」分桶，
+    防止 01 通过后把 02–10 一起锁死；无编号与其余 15 个流程一律按《剧名》收敛。
+    """
+    raw = _FILE_SUFFIX.sub("", str(name or "").strip()).strip()
+    if not raw:
+        return ""
+    m = _BOOK_TITLE.search(raw)
+    base = f"《{m.group(1).strip()}》" if m else (script_stem(raw) or raw)
+    if str(gate or "") == "s200_card1":
+        slot = _s200_card1_slot(raw)
+        if slot:
+            return f"{base}#{slot}"
+    return base
+
+
+def _gate_project_match(k, project, gate="", match_all_slots=False):
+    if k == project:
+        return True
+    g_use = "" if match_all_slots else gate
+    if gate_project_key(k, g_use) == gate_project_key(project, g_use):
+        return True
+    if not _BOOK_TITLE.search(str(k or "")) and not _BOOK_TITLE.search(str(project or "")):
+        return script_stem(k) == script_stem(project)
+    return False
+
+
+def _proj_entries(data, project, gate="", match_all_slots=False):
     """按归一化标识收集账本条目。
 
-    v2.0.3 及以前 gate_project 用的是原始文件名，于是「一卡 1-8集」和「一卡 11.02」
-    被当成两个项目，各自有两次机会——实测有人一天把同一关送了 4 次。这里统一按
-    script_stem 归并：老账本不用迁移，匹配时就能对上；新记录也写归一名。
+    v2.0.3 及以前按原始文件名分桶，改日期/后缀会被算成新项目；
+    v2.4.19 改按 gate_project_key（《剧名》，s200_card1 带一卡编号）统一归并，
+    彻底堵住改前缀/作者/短日期刷次数，同时保持 200 集一卡 01–10 互不锁死。
     """
-    want = script_stem(project)
     out = []
     for k, rows in (data.get("projects") or {}).items():
-        if k == project or script_stem(k) == want:
+        if _gate_project_match(k, project, gate=gate, match_all_slots=match_all_slots):
             out.extend(rows or [])
     return out
 
@@ -8423,8 +8561,9 @@ def _entry_passed(e):
     return v == "pass" and not e.get("allow_blocked")
 
 
-def gate_state(data, project, line, gate, day):
-    ents = [e for e in _proj_entries(data, project)
+def gate_state(data, project, line, gate, day, match_all_slots=False):
+    ents = [e for e in _proj_entries(data, project, gate=gate,
+                                     match_all_slots=match_all_slots)
             if _norm_line(e.get("line")) == _norm_line(line) and e.get("gate") == gate]
     # 只把「出了分」的记录算作一次正式机会。未出分（模型中止、格式崩、网关断）
     # 属于系统侧失败，不该让使用者拿当天机会买单——实测一天两次就这样被吃光了。
@@ -8506,7 +8645,8 @@ def gate_block_reason(key, project, recheck, data=None):
         data = ledger_load()
     # 1) 顺序：前置关卡测过且没过 → 拦；从未测过 → 允许直测本关（跳过入口）
     for prev_gate in order[:order.index(gate)]:
-        st = gate_state(data, project, line, prev_gate, day)
+        st = gate_state(data, project, line, prev_gate, day,
+                        match_all_slots=(prev_gate == "s200_card1" and gate != "s200_card1"))
         if st["passed"]:
             continue
         if st["scored"]:
@@ -8525,7 +8665,18 @@ def gate_block_reason(key, project, recheck, data=None):
     cap = gate_cap()
     if st["attempts"] >= cap:
         bonus = f"（含管理员追加 {cap - GATE_TRIES} 次）" if cap > GATE_TRIES else ""
-        return (f"本关卡今日 {cap} 次机会已用完{bonus}，今日不得再次审核；当前得分未达到 90 分，"
+        pool = st["today"] or st["scored"]
+        best = max(pool, key=lambda e: float(e.get("score") or 0), default=None) if pool else None
+        try:
+            best_sc = float(best.get("score")) if best and best.get("score") is not None else None
+        except (TypeError, ValueError):
+            best_sc = None
+        if best_sc is not None and best_sc >= GATE_PASS:
+            status_desc = (f"当前最高 {best_sc:g} 分已达 {GATE_PASS} 分线，但报告结论为"
+                           f"「{verdict_why(best)}」（硬性条件／必须修改项未闭环），未记通过")
+        else:
+            status_desc = "当前得分未达到 90 分"
+        return (f"本关卡今日 {cap} 次机会已用完{bonus}，今日不得再次审核；{status_desc}，"
                 "不得进入下一关。明天机会重新计算（第 1 次正式审核 + 第 2 次复查，"
                 "需要再加机会请找发布方要加额码）。")
     # 4) 第 2 次机会必须是复查：换会话、换文件名、拆分文本都不产生新的正式机会
@@ -8559,8 +8710,8 @@ def gate_record(key, project, score, recheck, attempt_no, report_name,
     }
     # 本地：读原文、写原文。ledger_load() 是合并视图，写回去会把远端行腌进本地文件
     data = _ledger_local()
-    data.setdefault("projects", {}).setdefault(
-        script_stem(project) or project, []).append(dict(entry))
+    _gkey = gate_project_key(project, gate) or script_stem(project) or project
+    data.setdefault("projects", {}).setdefault(_gkey, []).append(dict(entry))
     ledger_save(data)
     gate_remote_append(project, entry)
 
@@ -8607,11 +8758,11 @@ def gate_reopen(project=None, line=None, gate=None, day=None, reason="",
     if not cfg:
         return False, "没有配置，读不到账本。"
     data = ledger_load(cfg)
-    want = script_stem(project) if project else None
     cands, skipped, nofile = [], [], 0
     capped = False
     for name, rows in (data.get("projects") or {}).items():
-        if want and not (name == project or script_stem(name) == want):
+        if project and not _gate_project_match(name, project, gate=gate or "",
+                                               match_all_slots=not gate):
             continue
         for e in rows or []:
             if e.get("void") or e.get("score") is None:
@@ -8737,11 +8888,10 @@ def gate_void(project, line, gate, day=None, reason=""):
         return False, f"今天没有可作废的记录（{gate_name_of(line, gate)} · {day}）。"
 
     # 找当天最近一条未作废的已出分记录
-    want = script_stem(project)
     local = _ledger_local()
     target = None
     for k, rows in (local.get("projects") or {}).items():
-        if not (k == project or script_stem(k) == want):
+        if not _gate_project_match(k, project, gate=gate):
             continue
         for e in rows or []:
             if (e.get("day") == day and e.get("gate") == gate
@@ -8934,7 +9084,7 @@ def format_rule_text(flow_key):
     ])
 
 
-def coverage_rule_text(recheck):
+def coverage_rule_text(recheck, flow_key=""):
     """v2.2.1 A+B：按首次／复查分流的执行口径，追加在 system prompt 末尾。
 
     11-11 微信反馈 + 11-12 国内选题复查实证：第 1 次只列主要问题，作者改完，
@@ -8942,7 +9092,37 @@ def coverage_rule_text(recheck):
     第 2 次结束当天锁定 → 循环。规则本体在 _gates.md 第九节与 _recheck.md
     四、5，这里只把「第 1 次是唯一一次全量审核」等系统侧硬事实讲清楚，
     避免模型把「漏报」当成新一轮可以随便挑的毛病。
+    200 集专线（v2.4.19）：新 8 份词无 _gates.md 第九节 / _recheck.md 四、5 /
+    全量覆盖声明，对 s200_* 剥除老章节引用，只保留系统侧硬事实。
     """
+    if str(flow_key or "").startswith("s200_"):
+        if recheck:
+            return "\n".join([
+                "---",
+                "",
+                "## 复查口径｜新问题分级",
+                "- 上次清单是本次唯一基线。上次报告没有列出的问题，属于审稿方上一轮漏报，"
+                "只作提示，不扣分、不得据此阻断放行或写「修改后再审」。",
+                "- 只有能写清「引入位置」（本次哪一处改动、第几集第几场、哪句原文）"
+                "且属于实质硬伤／阻断级的**可影响放行的新问题**，才可计入评分与放行判据；"
+                "判不准的一律按「仅提示」处理。",
+                "- 上次清单全部「已修复」且无可影响放行的新问题时，按审核词原有维度与 "
+                "90 分线如实给分，不得另找理由卡分。90 分通过线、维度权重、阻断项条件、"
+                f"每关每天 {gate_cap()} 次机会都不变（次数以【送审信息】为准）。",
+            ])
+        return "\n".join([
+            "---",
+            "",
+            "## 首次审核｜唯一一次全量审核",
+            f"- 本关今日共 {gate_cap()} 次机会（以【送审信息】为准，不得以「每天只有 2 次」"
+            "为由拒绝出分）。第 1 次是**唯一一次全量审核**，其后各次只核对上次清单"
+            "是否闭环。请按审核词**全部检查维度**逐集逐项通读，把本次发现的"
+            "**全部不达标事项**（含次要问题、优化建议）一次列全，不得留待下轮再提。",
+            "- **本轮未列出的问题，后续复查不得作为阻断通过的新问题提出**"
+            "（只作「仅提示」）。不要把问题留到下一轮，也不要只挑最严重的几条。",
+            f"- 90 分通过线、评分维度与权重、阻断项条件、每关每天 {gate_cap()} 次机会、"
+            "防规避与当天锁定都不变，本条只约束「一次列全」。",
+        ])
     if recheck:
         return "\n".join([
             "---",
@@ -9263,14 +9443,332 @@ def reconcile_length_facts(report, body, key):
     return fixed, "篇幅数字已按脚本统计归一"
 
 
-def coverage_verify(report, recheck=False):
+_TS_HEADER_SEP_RE = re.compile(r"\r?\n---\r?\n")
+_TS_TITLE_DATE_RE = re.compile(
+    r"([—\-]{1,2})(20\d{2}-\d{2}-\d{2}|20\d{6})(?=\s*$|\s*[（(])")
+_TS_LINE_RE = re.compile(
+    r"^(\s*(?:[-*•·]\s+)?(?:\*\*)?【?审核时间】?(?:\*\*)?)(\s*[：:]\s*|\s+)(.+?)(\s*)$")
+_TS_BODY_STOP_RE = re.compile(
+    r"^\s*(?:[#*]*\s*)?(?:第[一二三四五六七八九十]+大项|[一二三四五]、|【复查对照】|\|\s*:?---)")
+
+
+def reconcile_review_time(report, ts, key=""):
+    """落盘前把 200 集模型正文头部自编的「审核时间」归一到脚本权威时间 ts。
+
+    仅作用于 s200_*（或未传 key 时含「评分汇总／本轮总分」的新格式报告），
+    跳过脚本头与首个 --- 之前内容，只扫模型正文头部窗口（遇到正文大项即停），
+    绝不触碰「上次审核时间」与正文引述，老八关逐字不变。
+    """
+    text = str(report or "")
+    ts_s = str(ts or "").strip()
+    if not ts_s:
+        return text, ""
+    if key:
+        if not str(key).startswith("s200_"):
+            return text, ""
+    elif not _S200_MARK_RE.search(text):
+        return text, ""
+
+    prefix, model_body = "", text
+    sep = _TS_HEADER_SEP_RE.search(text)
+    if sep:
+        head_cand = text[:sep.start()]
+        if (len(head_cand.splitlines()) <= 18
+                and "- 剧本文件：" in head_cand
+                and "- 审核时间：" in head_cand):
+            prefix = text[:sep.end()]
+            model_body = text[sep.end():]
+
+    day_dash = ts_s[:10]
+    day_compact = day_dash.replace("-", "")
+    changed = False
+    stopped = False
+    non_empty = 0
+    out = []
+
+    for idx, ln in enumerate(model_body.splitlines(keepends=True)):
+        if not stopped:
+            eol = ln[len(ln.rstrip("\r\n")):]
+            core = ln[:len(ln) - len(eol)]
+            stripped = core.strip()
+            if idx >= 30 or _TS_BODY_STOP_RE.match(stripped):
+                stopped = True
+            else:
+                m_line = _TS_LINE_RE.match(core)
+                if m_line:
+                    val = m_line.group(3).strip().rstrip("。.")
+                    if val != ts_s:
+                        core = m_line.group(1) + m_line.group(2) + ts_s + m_line.group(4)
+                        ln = core + eol
+                        changed = True
+                elif stripped:
+                    non_empty += 1
+                    if non_empty <= 5:
+                        m_tit = _TS_TITLE_DATE_RE.search(core)
+                        if m_tit:
+                            cur_d = m_tit.group(2)
+                            want_d = day_dash if "-" in cur_d else day_compact
+                            if cur_d != want_d:
+                                core = (core[:m_tit.start(2)] + want_d
+                                        + core[m_tit.end(2):])
+                                ln = core + eol
+                                changed = True
+        out.append(ln)
+
+    if not changed:
+        return text, ""
+    return prefix + "".join(out), f"模型头部审核时间已按脚本时间归一（{ts_s}）"
+
+
+_S200_SCORE_LABELS = {
+    "s200_apply": "申报表总分",
+    "s200_card1": "一卡总分",
+    "s200_30": "11-30集总分",
+    "s200_60": "31-60集总分",
+    "s200_90": "61-90集总分",
+    "s200_120": "91-120集总分",
+    "s200_160": "121-160集总分",
+    "s200_200": "161-200集总分",
+}
+_S200_FMT_DONE_RE = re.compile(r"^\s*#{1,4}\s*二\s*、\s*整体结论（评分汇总）", re.M)
+_S200_FMT_STOP_RE = re.compile(
+    r"^\s*(?:(?:#{1,4}\s*)?(?:第[一二三四五六七八九十]+大项|[一二三四五六七八九十]+、)"
+    r"|\d+[.、．]\s*(?:十个一卡|共用剧情|修改要求)|【复查对照】|\|\s*:?---)"
+)
+_S200_DROP_FIELDS = (
+    "剧本文件", "送审文件／材料", "送审文件/材料", "送审文件", "送审材料",
+    "审核时间", "基稿", "本轮性质", "关卡准入", "关卡状态",
+    "机会及锁定状态", "审核次数",
+)
+_S200_SCOPE_FIELDS = ("审核依据与范围", "审核范围", "实读范围")
+_S200_PASS_FIELDS = ("通过标准", "过关线")
+_S200_VERDICT_FIELDS = ("报告结论", "本轮结论", "本关结论", "最终结论", "【最终审核结论】")
+
+
+def _fmt_s200_num(val):
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        return str(val)
+    return str(int(fv)) if fv == int(fv) else f"{fv:g}"
+
+
+def _split_s200_field(line):
+    """把头部字段行拆成 (字段名, 值)；非字段行返回 ('', stripped)。"""
+    s = line.strip()
+    s = re.sub(r"^(?:[-*•·]\s+)", "", s)
+    s_clean = s.replace("**", "").strip().rstrip("\\").strip()
+    for name in (
+        _S200_DROP_FIELDS + _S200_SCOPE_FIELDS + ("评分汇总", "本轮总分")
+        + _S200_PASS_FIELDS + _S200_VERDICT_FIELDS
+    ):
+        if not s_clean.startswith(name):
+            continue
+        rest = s_clean[len(name):]
+        if rest and rest[0] not in "：: \t／/":
+            continue
+        if rest and rest[0] in ("／", "/") and name == "送审文件":
+            continue
+        val = rest.lstrip("：: \t").strip()
+        return name, val
+    return "", s
+
+
+def reformat_s200_report(report, key=""):
+    """增强版 C 方案：落盘前把 200 集报告模型头部去重并将评分汇总移至整体结论位。
+
+    不动 8 份审核词原文，仅在 s200_* 头部含「评分汇总／本轮总分」时确定性重排：
+    - 保留脚本头与首个 --- 不变；
+    - 剔除模型重复输出的剧本文件/审核时间/基稿/本轮性质/关卡准入/关卡状态等元信息；
+    - 把审核范围移入「## 一、审核范围」，把总分/真实维度/通过标准/报告结论移入
+      「## 二、整体结论（评分汇总）」，用【XX总分】【维度】样式对齐老海外一卡观感；
+    - 从正文大项/编号表格起全部原样保留，且保证前后 score/verdict/math 解析一致、幂等。
+    """
+    text = str(report or "")
+    if key:
+        if not str(key).startswith("s200_"):
+            return text, ""
+    elif not _S200_MARK_RE.search(text):
+        return text, ""
+
+    prefix, model_body = "", text
+    sep = _TS_HEADER_SEP_RE.search(text)
+    if sep:
+        head_cand = text[:sep.start()]
+        if (len(head_cand.splitlines()) <= 18
+                and "- 剧本文件：" in head_cand
+                and "- 审核时间：" in head_cand):
+            prefix = text[:sep.end()]
+            model_body = text[sep.end():]
+
+    if _S200_FMT_DONE_RE.search(model_body[:600]):
+        return text, ""
+
+    lines = model_body.splitlines(keepends=True)
+    first_non_empty = next((ln.strip() for ln in lines if ln.strip()), "")
+    if first_non_empty.startswith("【复查对照】"):
+        return text, ""
+
+    stop_idx = len(lines)
+    for idx, ln in enumerate(lines):
+        if idx >= 40 or _S200_FMT_STOP_RE.match(ln.strip()):
+            stop_idx = idx
+            break
+
+    head_lines = lines[:stop_idx]
+    rest_body = "".join(lines[stop_idx:]).lstrip("\r\n")
+    head_blob = "".join(head_lines)
+    if not _S200_MARK_RE.search(head_blob):
+        return text, ""
+
+    titles = []
+    seen_field = False
+    scope_lines = []
+    dims = []
+    seen_dims = set()
+    total_val = None
+    score_pending = False
+    pass_stds = []
+    verdicts = []
+    legacy_verdicts = []
+    status_blocks = []
+    extra_lines = []
+
+    for raw_ln in head_lines:
+        core = raw_ln.strip().rstrip("\\").strip()
+        if not core:
+            continue
+        fname, fval = _split_s200_field(core)
+        if not fname:
+            # 没归入固定字段的非空行：出现字段前视作报告标题；之后视作补充结论/散文
+            plain = core.lstrip("# ").strip()
+            if not seen_field and len(plain) <= 80 and "评分汇总" not in plain and "总分" not in plain:
+                titles.append(plain)
+            else:
+                extra_lines.append(core)
+                if total_val is None:
+                    tm = _TOTAL_INLINE_RE.search(_norm_scores(core))
+                    if tm:
+                        total_val = extract_score(tm.group(0))
+            continue
+
+        seen_field = True
+        if fname in _S200_DROP_FIELDS:
+            if fname == "关卡状态" and _S200_BLOCK_RE.search(fval):
+                status_blocks.append(fval)
+            continue
+        if fname in _S200_SCOPE_FIELDS:
+            if fval:
+                scope_lines.append(fval)
+            continue
+        if fname == "评分汇总":
+            norm_v = _norm_scores(fval)
+            dims.extend(_dim_parts(norm_v, _DIM_RE_INLINE, seen_dims, meta_re=_DIM_META_RE))
+            tm = _TOTAL_INLINE_RE.search("总分" + norm_v if norm_v.startswith("：") else norm_v)
+            if tm:
+                tv = extract_score(tm.group(0))
+                if tv is not None:
+                    total_val = tv
+            elif re.search(r"总分\s*[：:]?\s*(\d{1,3}(?:\.\d)?)\s*[／/]\s*100", norm_v):
+                m_t = re.search(r"总分\s*[：:]?\s*(\d{1,3}(?:\.\d)?)\s*[／/]\s*100", norm_v)
+                total_val = float(m_t.group(1))
+            if total_val is None and ("暂不形成" in norm_v or "待核" in norm_v):
+                score_pending = True
+            continue
+        if fname == "本轮总分":
+            norm_v = _norm_scores(fval)
+            parts = re.split(r"[；;]\s*(?=过关线|通过标准)", norm_v, maxsplit=1)
+            tv = extract_score("本轮总分：" + parts[0])
+            if tv is not None:
+                total_val = tv
+            elif "暂不形成" in parts[0] or "待核" in parts[0]:
+                score_pending = True
+            if len(parts) > 1:
+                pv = re.sub(r"^(?:过关线|通过标准)\s*[：:]?\s*", "", parts[1]).strip()
+                if pv and pv not in pass_stds:
+                    pass_stds.append(pv)
+            continue
+        if fname in _S200_PASS_FIELDS:
+            if fval and fval not in pass_stds:
+                pass_stds.append(fval)
+            continue
+        if fname in _S200_VERDICT_FIELDS:
+            if not fval:
+                continue
+            if fname == "【最终审核结论】":
+                if fval not in legacy_verdicts:
+                    legacy_verdicts.append(fval)
+            else:
+                if fval not in verdicts:
+                    verdicts.append(fval)
+
+    if not verdicts and legacy_verdicts:
+        verdicts = legacy_verdicts
+    if total_val is None and not score_pending and not dims:
+        # 没有提取到评分信息且非明确待核，稳妥起见不动原文
+        if not any("暂不形成" in x or "待核" in x for x in verdicts + extra_lines):
+            return text, ""
+
+    # 选标题：优先带「审核报告」的行，否则首行
+    title = next((t for t in titles if "审核报告" in t), titles[0] if titles else "海外200集审核报告")
+    score_label = _S200_SCORE_LABELS.get(str(key), "")
+    if not score_label:
+        if "申报" in title or "第一关" in title:
+            score_label = "申报表总分"
+        elif "一卡" in title:
+            score_label = "一卡总分"
+        else:
+            score_label = "本轮总分"
+
+    out_parts = ["", f"# {title}", ""]
+    if scope_lines:
+        out_parts.extend(["## 一、审核范围", "", "\n".join(scope_lines), ""])
+    out_parts.extend(["## 二、整体结论（评分汇总）", ""])
+    if total_val is not None:
+        out_parts.append(f"【{score_label}】{_fmt_s200_num(total_val)}／100分")
+    else:
+        out_parts.append(f"【{score_label}】暂不形成（待核）")
+
+    if dims:
+        out_parts.append("")
+        for dname, dgot, dfull in dims:
+            out_parts.append(f"【{dname}】{_fmt_s200_num(dgot)}／{_fmt_s200_num(dfull)}分")
+
+    if pass_stds:
+        out_parts.extend(["", f"【通过标准】{'；'.join(pass_stds)}"])
+
+    for vline in verdicts:
+        out_parts.extend(["", f"报告结论：{vline}"])
+
+    joined_check = "\n".join(verdicts + extra_lines)
+    for sb in status_blocks:
+        if _S200_BLOCK_RE.search(sb) and not _S200_BLOCK_RE.search(joined_check):
+            out_parts.extend(["", f"关卡放行提示：{sb}"])
+
+    if extra_lines:
+        out_parts.append("")
+        out_parts.extend(extra_lines)
+
+    if rest_body:
+        out_parts.extend(["", "---", "", rest_body.rstrip("\r\n"), ""])
+    else:
+        out_parts.append("")
+
+    rebuilt = "\n".join(out_parts)
+    if prefix:
+        # 避免 prefix 末尾已带 \n 与 out_parts 首行空行叠出过多空行
+        rebuilt = rebuilt.lstrip("\n")
+    return prefix + rebuilt, "已按老格式位置重组200集报告头部与评分汇总（未改动审核标准）"
+
+
+def coverage_verify(report, recheck=False, flow_key=""):
     """全量覆盖声明的**宽松提示**，返回提示文本列表；永不判报告不合格。
 
     v2.1.21 的教训：模型能自由换写法的地方，机器要么放宽识别、要么放弃判定，
     不能把「我没认出来」变成「你不合格」。所以这里只认几种明显写法给一句提醒，
     结果不进 format_verify / struct_bad，不触发重生成、不占机会、不推群。
     """
-    if recheck:
+    if recheck or str(flow_key or "").startswith("s200_"):
         return []
     body = str(report or "")
     if any(p in body for p in _COVERAGE_DECL_PATS):
@@ -9433,6 +9931,13 @@ def cmd_audit(args):
     gate_reason = gate_block_reason(key, gate_project, recheck)
     if gate_reason:
         die(f"[关卡] {gate_reason}")
+    _quota_pre = None
+    if not args.mock and not args.dry_run:
+        quota_ok, quota_msg = check_quota(cfg, stem=quota_key(script_path.name))
+        if not quota_ok:
+            say(f"[额度] {quota_msg}")
+            return 1
+        _quota_pre = quota_msg
     gate_line, gate_name = gate_of(key)
     gate_in_flow = gate_name in gate_order(gate_line)
     _gate_label = gate_name_of(gate_line, gate_name)
@@ -9464,7 +9969,8 @@ def cmd_audit(args):
             _today = datetime.now().strftime("%Y-%m-%d")
             _bits = []
             for _pg in _order[:_gidx]:
-                _pst = gate_state(_ldata, gate_project, gate_line, _pg, _today)
+                _pst = gate_state(_ldata, gate_project, gate_line, _pg, _today,
+                                  match_all_slots=(_pg == "s200_card1" and gate_name != "s200_card1"))
                 _pn = gate_name_of(gate_line, _pg)
                 if _pst["passed"]:
                     _bits.append(f"{_pn}已通过")
@@ -9482,6 +9988,8 @@ def cmd_audit(args):
         f"- 项目标识：{gate_project}",
         f"- 线路与关卡：{_gate_desc}",
     ]
+    if key.startswith("s200_"):
+        user_parts.append(f"- 审核日期：{datetime.now().strftime('%Y-%m-%d')}")
     if gate_in_flow:
         user_parts.append(
             f"- 今日机会：第 {gate_attempt_no} 次（本关每天最多 {gate_cap()} 次，"
@@ -9573,7 +10081,7 @@ def cmd_audit(args):
     system_prompt += format_rule_text(key)
     # v2.2.1：首次讲清「第 1 次是唯一一次全量审核」，复查讲清新问题分级。
     # 放在输出格式硬约束之后，模型不会把它当成新的固定章节。
-    system_prompt += coverage_rule_text(bool(recheck))
+    system_prompt += coverage_rule_text(bool(recheck), key)
     # v2.2.2：完本关补一句「基稿不是完本稿前文」的客观事实，纯追加。
     system_prompt += material_rule_text(len(bases), key)
     # v2.2.6：篇幅数字由脚本精确统计后注入，模型不再自己数（纯追加）。
@@ -9603,11 +10111,14 @@ def cmd_audit(args):
         return 0
 
     if not args.mock:
-        # 先算额度再启网关：已经用完就别把服务拉起来了，也省得等几十秒
-        quota_ok, quota_msg = check_quota(cfg, stem=quota_key(script_path.name))
-        if not quota_ok:
-            say(f"[额度] {quota_msg}")
-            return 1
+        # 额度已在 [关卡] 前核验；此处仅播报并启网关
+        if _quota_pre is None:
+            quota_ok, quota_msg = check_quota(cfg, stem=quota_key(script_path.name))
+            if not quota_ok:
+                say(f"[额度] {quota_msg}")
+                return 1
+        else:
+            quota_msg = _quota_pre
         say(f"[额度] {quota_msg}")
         # 花钱之前先说清「这份报告进不进资料库」。以前是跑完才报错，
         # 用户以为记录已经进表了，过几天发现库里少一条。
@@ -9652,15 +10163,20 @@ def cmd_audit(args):
             _user_used = (user if _attempt == 1 else
                           user + retry_user_note(_retry_notes[-1]
                                                  if _retry_notes else "上一次输出不合格"))
-            resp = call_gateway(cfg, {
-                "request_id": request_id, "model": model, "mode": "prompt", "flow": key,
-                "system": system_prompt, "user": _user_used,
-                # 静态指纹：只按审核词+关卡附录算，不随本次正文/基稿份数漂移。
-                # 网关优先用它做 prompt_cache_key，老调用方不传则回退整段 system 哈希。
-                "cache_sig": cache_static_sig(rubric, _gdoc),
-                "rubric_ver": flow.get("rubric_ver") or "",
-                "recheck": bool(recheck),
-            })
+            try:
+                resp = call_gateway(cfg, {
+                    "request_id": request_id, "model": model, "mode": "prompt", "flow": key,
+                    "system": system_prompt, "user": _user_used,
+                    # 静态指纹：只按审核词+关卡附录算，不随本次正文/基稿份数漂移。
+                    # 网关优先用它做 prompt_cache_key，老调用方不传则回退整段 system 哈希。
+                    "cache_sig": cache_static_sig(rubric, _gdoc),
+                    "rubric_ver": flow.get("rubric_ver") or "",
+                    "policy_ver": agent_version(),
+                    "recheck": bool(recheck),
+                })
+            except _SseInterruptedError as e:
+                die(f"网关事件流提前结束（已自动重试）：{e}\n"
+                    "  请执行 python3 review.py gateway restart 后重跑，本次未占关卡机会。")
             report = (resp.get("text") or "").strip()
             usage = resp.get("usage") or {}
             _tk = int(usage.get("total_tokens") or 0)
@@ -9750,7 +10266,7 @@ def cmd_audit(args):
         break
     # v2.2.1：全量覆盖声明只提醒，不进 fmt_problems / struct_bad。
     # 模型换个写法就判报告作废，等于拿「我没认出来」罚使用者一次机会。
-    for hint in coverage_verify(report, bool(recheck)):
+    for hint in coverage_verify(report, bool(recheck), key):
         say(f"[覆盖范围] ⚠ {hint}")
     if fmt_problems:
         for pb in fmt_problems:
@@ -9875,6 +10391,12 @@ def cmd_audit(args):
     body_text, _len_note = reconcile_length_facts(body_text, body, key)
     if _len_note:
         say(f"[篇幅] {_len_note}")
+    body_text, _ts_note = reconcile_review_time(body_text, ts, key)
+    if _ts_note:
+        say(f"[时间] {_ts_note}")
+    body_text, _fmt200_note = reformat_s200_report(body_text, key)
+    if _fmt200_note:
+        say(f"[版式] {_fmt200_note}")
     report_path.write_text(body_text, encoding="utf-8")
     _html = write_report_html(report_path, title=f"{script_path.stem} · {flow['name']} 审核报告")
     _docx = write_report_docx(report_path)
@@ -10783,7 +11305,7 @@ def gateway_endpoint(cfg):
 
 
 def provider_models(prov):
-    """该供应商下八个流程实际会用的模型，去重保序。"""
+    """该供应商下所有流程实际会用的模型，去重保序。"""
     out = []
     for _k, f in flows_mod.list_all():
         m = flows_mod.model_for(f, prov)
@@ -11195,17 +11717,22 @@ def cmd_doctor(args):
         # 知道了也用不上，只会拿来横向比较，而型号一换分数就不可比。
         if show_model():
             if len(_uniq) == 1:
-                line("流程模型", True, f"[{prov}] 八个流程统一 {_uniq[0]}",
+                line("流程模型", True, f"[{prov}] {len(_all)} 个流程统一 {_uniq[0]}",
                      "换模型改 scripts/flows.py 的 SUPPLIER_DEFAULT，一处全生效")
             else:
                 _ov = [f"{f['name'].replace('审核', '').replace('国内', '')} {_ids[k]}"
-                       for k, f in _all if not k.endswith("_cn")]
+                       for k, f in _all if not k.endswith("_cn") and not k.startswith("s200_")]
                 _cn = [f"{f['name'].replace('审核', '').replace('国内', '')} {_ids[k]}"
                        for k, f in _all if k.endswith("_cn")]
+                _s200 = [f"{f['name'].replace('海外200集', '')} {_ids[k]}"
+                         for k, f in _all if k.startswith("s200_")]
                 line("流程模型", True, f"[{prov}] 国外 " + " · ".join(_ov),
                      "改 scripts/flows.py 的 SUPPLIER_DEFAULT 或单个流程的 models")
                 line("国内流程", True, " · ".join(_cn) if _cn else "未接入",
                      "审核词与代码分开签，改审核词只需重发审核词包，不用升代码版本")
+                if _s200:
+                    line("海外200集", True, " · ".join(_s200),
+                         "审核词与代码分开签，改审核词只需重发审核词包，不用升代码版本")
 
         # 审核词集版本：群里推送、报告都靠它溯源，装的是哪一版必须一眼能看到
         _rb = rubrics_set()
@@ -11280,7 +11807,7 @@ def cmd_doctor(args):
     # 这句话每个新装机器、每次体检都会看到，是使用者学命令的第一来源。
     # 2.x 只有 audit 一条正式通路，写 run 会把人（和他带的 agent）带去旧规则包。
     say('全部就绪。审核：python3 review.py audit --flow 国外选题 --script "稿子.docx"')
-    say("  八个流程与所需材料：python3 review.py menu")
+    say(f"  全部 {len(flows_mod.FLOWS)} 个流程与所需材料：python3 review.py menu")
     return 0
 
 
@@ -11325,7 +11852,7 @@ def _legacy_run_block(args, cfg):
         "run 不是正式审核通路，v2.1.2 起已停用。\n"
         "\n"
         "  run 是 1.x 时代按单个规则包切的旧流程，2.x 不再对外提供：\n"
-        "    不读八流程审核词、不进关卡账本、不占也不还当天的关卡机会；\n"
+        "    不读十六流程审核词、不进关卡账本、不占也不还当天的关卡机会；\n"
         "    报告里只有「规则包」，没有「流程」和「通过线」，\n"
         "    推送到群里的样子（剧本审查/规则包/blocker 计数/绝对路径）就是它，\n"
         "    那不是一次正式审核的结果。\n"
@@ -11333,7 +11860,7 @@ def _legacy_run_block(args, cfg):
         "  正式审核用 audit：\n"
         f"      python3 review.py audit --flow {flow} --script {sample}\n"
         "\n"
-        "  流程不确定：python3 review.py menu   （八个流程的清单、所需材料、通过线）\n"
+        "  流程不确定：python3 review.py menu   （全部流程的清单、所需材料、通过线）\n"
         "  发布方复现旧问题：原命令后加 --legacy（只出报告，不推企业微信）"
     )
 
@@ -11673,7 +12200,7 @@ def main():
     p.add_argument("--config")
     p.add_argument("--workspace")
 
-    p = sub.add_parser("menu", help="审核菜单：八个流程的清单与元信息（不含审核词原文）")
+    p = sub.add_parser("menu", help="审核菜单：全部流程的清单与元信息（不含审核词原文）")
     p.add_argument("--show", help="某一份的元信息：篇幅/指纹/通过线（编号 1-8 或中文/id）")
     p.add_argument("--json", action="store_true", help="输出 JSON，供程序读")
     p.add_argument("--config")

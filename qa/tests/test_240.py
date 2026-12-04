@@ -128,8 +128,10 @@ ok(SRC_TEXT.count("_PARTIAL_ADOPT_MIN") >= 2,
    "TC-CONT-20 下限常量一处定义、一处使用", SRC_TEXT.count("_PARTIAL_ADOPT_MIN"))
 
 print("\n== 5. 版本与说明 ==")
-ok(re.search(r"^version: 2\.4\.\d+$", POLICY_TEXT, re.M) is not None,
-   "TC-CONT-21 策略包版本已升到 2.4.x（v2.4.1 起沿用本条）")
+_vm = re.search(r"^version: (\d+)\.(\d+)\.(\d+)$", POLICY_TEXT, re.M)
+ok(bool(_vm) and tuple(int(x) for x in _vm.groups()) >= (2, 4, 1),
+   "TC-CONT-21 策略包版本不低于 2.4.1（v2.4.1 起本条只要求不倒退）",
+   _vm.group(0) if _vm else "")
 ok("v2.4.0" in POLICY_TEXT and "停住" in POLICY_TEXT, "TC-CONT-22 notes 写清了这次改什么")
 ok("核字数" in SKILL_TEXT and ("md2docx" in SKILL_TEXT or "90%" in SKILL_TEXT),
    "TC-CONT-23 SKILL.md 规定 Word 外发必须核字数（v2.4.1 起改由 md2docx 自带核对）")

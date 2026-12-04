@@ -138,16 +138,27 @@ t2, u3 = G._read_completion(FakeResp([json_body], ctype="application/json"),
 ok(t2 == "整段返回" and u3.get("total_tokens") == 7,
    "TC-TMO-07 上游忽略 stream 直接回 JSON 也能读（兼容老中转）", t2)
 
+import urllib.error  # noqa: E402
 import urllib.request  # noqa: E402
 _dead = urllib.request.Request("http://127.0.0.1:9/v1/chat/completions",
                                data=b"{}", method="POST")
 G.SETTINGS["retries"] = 1
+_orig_get_opener = G.get_opener
+
+
+class _RefusedOpener:
+    def open(self, req, timeout=None):
+        raise urllib.error.URLError(ConnectionRefusedError(10061, "Connection refused"))
+
+
+G.get_opener = lambda: _RefusedOpener()
 try:
     G._fetch_completion(_dead, time.time())
     ok(False, "TC-TMO-08 连不上归为 connect 而不是排队")
 except G.UpstreamTimeout as e:
     ok(e.phase == "connect", "TC-TMO-08 连不上归为 connect 而不是排队", e.phase)
 finally:
+    G.get_opener = _orig_get_opener
     G.SETTINGS["retries"] = 3
 
 ok(G.SETTINGS["idle_timeout"] >= 120,
@@ -222,7 +233,7 @@ class Stub(BaseHTTPRequestHandler):
 def serve(mode):
     Stub.mode = mode
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     return srv, f"http://127.0.0.1:{srv.server_address[1]}"
 
 
@@ -246,6 +257,7 @@ try:
        Stub.seen.get("accept"))
 finally:
     srv.shutdown()
+    srv.server_close()
 
 srv, url = serve("sse_err")
 try:
@@ -263,6 +275,7 @@ try:
        "TC-SSE-06 残稿用 _partial- 前缀，不会被账本/复查当成正式报告")
 finally:
     srv.shutdown()
+    srv.server_close()
 
 srv, url = serve("sse_empty")
 try:
@@ -273,6 +286,7 @@ try:
         ok("没有返回结果" in str(e), "TC-SSE-07 事件流没有结果帧要明确报错", str(e)[:50])
 finally:
     srv.shutdown()
+    srv.server_close()
 
 srv, url = serve("old")
 try:
@@ -284,11 +298,17 @@ try:
        "TC-SSE-10 老网关不请求事件流，两边版本可以不一致")
 finally:
     srv.shutdown()
+    srv.server_close()
 
-ok(R.gateway_alive({"gateway": {"url": "http://127.0.0.1:9"}}, timeout=0.5) is False,
+ok(R.gateway_alive({"gateway": {"url": "http://127.0.0.1:9"}}, timeout=0.05) is False,
    "TC-SSE-11 网关卡死时能立刻判死（重试前探活）")
-ok(R.gateway_caps({"gateway": {"url": "http://127.0.0.1:9"}}) is None,
-   "TC-SSE-12 探测失败返回 None 而不是抛异常（探测不该把审核弄挂）")
+_orig_r_open = R._open
+R._open = lambda req, timeout=None: _orig_r_open(req, timeout=0.05)
+try:
+    ok(R.gateway_caps({"gateway": {"url": "http://127.0.0.1:9"}}) is None,
+       "TC-SSE-12 探测失败返回 None 而不是抛异常（探测不该把审核弄挂）")
+finally:
+    R._open = _orig_r_open
 ok(R.save_partial({"gateway": {}, "_workspace": tmpdir}, {"flow": "x"}, "") is None,
    "TC-SSE-13 空残稿不写文件（不留垃圾）")
 

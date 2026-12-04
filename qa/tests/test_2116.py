@@ -182,7 +182,7 @@ try:
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), gw.Handler)
     port = srv.server_address[1]
-    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     th.start()
     base = f"http://127.0.0.1:{port}"
     # 等服务端真的能 accept 再发第一个请求。Windows 上 serve_forever 刚起时
@@ -297,6 +297,10 @@ _stub = {
                                     "wecom": {}, "model": "m", "records": {}},
     "flush_wecom_outbox": lambda cfg: (0, ""),
     "flush_issues": lambda cfg: (0, 0),
+    "push_backlog": lambda *a, **k: (0, 0, []),
+    "sample_watch_once": lambda *a, **k: 0,
+    "maybe_refresh_rubrics": lambda *a, **k: "",
+    "space_call": lambda *a, **k: (_ for _ in ()).throw(R.SpaceError("offline", "test offline")),
     "check_quota": lambda cfg, stem="": (True, "ok"),
     "ensure_gateway_or_die": lambda cfg: None,
     "call_gateway": fake_gateway,
