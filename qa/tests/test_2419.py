@@ -210,7 +210,10 @@ _no_key_old, _nko_note = _rtime(_OLD_CASE, _TS, "")
 ok(_no_key_old == _OLD_CASE and _nko_note == "",
    "TC-TS-14 key='' 且无新格式信号时原样返回")
 
-_rev_src = (SRC / "scripts" / "review.py").read_text(encoding="utf-8")
+_rev_src = "\n".join(
+    p.read_text(encoding="utf-8")
+    for p in [SRC / "scripts" / "review.py", *sorted((SRC / "scripts").glob("sr_*.py"))]
+)
 _up_start = _rev_src.find("user_parts = [")
 _up_end = _rev_src.find('user = "\\n".join(user_parts)', _up_start)
 _up_block = _rev_src[_up_start:_up_end] if _up_start >= 0 and _up_end > _up_start else ""

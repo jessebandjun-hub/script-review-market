@@ -42,7 +42,10 @@ tmp = Path(tempfile.mkdtemp(prefix="sr-240-"))
 OUT = []
 R.say = lambda m: OUT.append(str(m))
 
-SRC_TEXT = (SRC / "scripts" / "review.py").read_text(encoding="utf-8")
+SRC_TEXT = "\n".join(
+    p.read_text(encoding="utf-8")
+    for p in [SRC / "scripts" / "review.py", *sorted((SRC / "scripts").glob("sr_*.py"))]
+)
 SKILL_TEXT = (SRC / "SKILL.md").read_text(encoding="utf-8")
 YAML_TEXT = (SRC / "gateway" / "gateway.yaml").read_text(encoding="utf-8")
 SERVER_TEXT = (SRC / "gateway" / "server.py").read_text(encoding="utf-8")

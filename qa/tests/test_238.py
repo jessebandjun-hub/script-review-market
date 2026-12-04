@@ -49,7 +49,10 @@ _orig = (R._load_records, R.record_settings, R.space_preflight,
 
 ST = {"space_id": "SP", "database_id": "DB0",
       "fields": {"fingerprint": {"name": "文件指纹"}}}
-SRC_TEXT = (SRC / "scripts" / "review.py").read_text(encoding="utf-8")
+SRC_TEXT = "\n".join(
+    p.read_text(encoding="utf-8")
+    for p in [SRC / "scripts" / "review.py", *sorted((SRC / "scripts").glob("sr_*.py"))]
+)
 
 
 def rec(rid, ts=None, fp="fp1", synced=False, mode="live", **kw):

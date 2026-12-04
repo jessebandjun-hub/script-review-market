@@ -118,7 +118,10 @@ ok(LEGACY in skill and "先看版本" in skill,
 
 # ------------------------------------------------- 5. 文案回退哨兵
 print("\n== 5. 回退哨兵：旧归因文案不许回来 ==")
-src = (SRC / "scripts" / "review.py").read_text(encoding="utf-8")
+src = "\n".join(
+    p.read_text(encoding="utf-8")
+    for p in [SRC / "scripts" / "review.py", *sorted((SRC / "scripts").glob("sr_*.py"))]
+)
 ok("发布方修好上报配置" not in src,
    "TC-VER-15 review.py 里已无「发布方修好上报配置」这句")
 ok("python3 review.py update 升级到最新版" in src,

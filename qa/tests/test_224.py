@@ -51,6 +51,9 @@ def ok(cond, name, extra=""):
 
 def rd(rel):
     p = SRC / rel
+    if rel == "scripts/review.py":
+        files = [p, *sorted((SRC / "scripts").glob("sr_*.py"))]
+        return "\n".join(f.read_text(encoding="utf-8") for f in files if f.is_file())
     return p.read_text(encoding="utf-8") if p.is_file() else ""
 
 

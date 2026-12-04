@@ -57,6 +57,9 @@ def text(name):
 
 def code(name):
     p = SRC / "scripts" / name
+    if name == "review.py":
+        files = [p, *sorted((SRC / "scripts").glob("sr_*.py"))]
+        return "\n".join(f.read_text(encoding="utf-8") for f in files if f.is_file())
     return p.read_text(encoding="utf-8") if p.is_file() else ""
 
 
@@ -228,8 +231,9 @@ ok(len(files) == 18 and all((files.get(n) or {}).get("sha256") == sha(n)
 bsha = (b.get("rubrics") or {}).get("sha") or {}
 ok(len(bsha) == 18 and all(bsha.get(n) == sha(n) for n in PREV_SHA),
    "TC-COV-46 bundle 快照与十八份实际文件逐份一致")
-ok(len(b.get("integrity") or {}) == 10,
-   "TC-COV-47 受签代码文件仍为 10 个", len(b.get("integrity") or {}))
+_want_signed = 10 + len(list((SRC / "scripts").glob("sr_*.py")))
+ok(len(b.get("integrity") or {}) == _want_signed,
+   f"TC-COV-47 受签代码文件仍为 {_want_signed} 个", len(b.get("integrity") or {}))
 
 print(f"\nOK {PASS} / FAIL {FAIL}")
 sys.exit(1 if FAIL else 0)

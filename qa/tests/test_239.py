@@ -41,7 +41,10 @@ OUT = []
 R.say = lambda m: OUT.append(str(m))
 
 TODAY = datetime.now().strftime("%Y-%m-%d")
-SRC_TEXT = (SRC / "scripts" / "review.py").read_text(encoding="utf-8")
+SRC_TEXT = "\n".join(
+    p.read_text(encoding="utf-8")
+    for p in [SRC / "scripts" / "review.py", *sorted((SRC / "scripts").glob("sr_*.py"))]
+)
 SKILL_TEXT = (SRC / "SKILL.md").read_text(encoding="utf-8")
 
 FMAP = {"ts": {"name": "审核时间"}, "user": {"name": "使用者"},

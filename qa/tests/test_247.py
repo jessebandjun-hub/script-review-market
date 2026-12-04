@@ -42,7 +42,10 @@ def ok(cond, name, extra=""):
         print(f"  FAIL  {name}" + (f" -> {extra}" if extra else ""))
 
 
-SRC_TEXT = (SRC / "scripts" / "review.py").read_text(encoding="utf-8")
+SRC_TEXT = "\n".join(
+    p.read_text(encoding="utf-8")
+    for p in [SRC / "scripts" / "review.py", *sorted((SRC / "scripts").glob("sr_*.py"))]
+)
 
 if not hasattr(R, "_cos_put") or not hasattr(R, "maybe_flush_backlog"):
     print("(目标版本没有 v2.4.7 的上传加固，整卷跳过)")

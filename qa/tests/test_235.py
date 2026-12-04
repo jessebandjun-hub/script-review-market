@@ -200,7 +200,10 @@ ok(_got.get("env", {}).get("SR_AUTO_UPDATED") == "1",
 
 # ------------------------------------------------- 9. 源码哨兵
 print("\n== 9. 哨兵：旧行为不许回来 ==")
-src = (SRC / "scripts" / "review.py").read_text(encoding="utf-8")
+src = "\n".join(
+    p.read_text(encoding="utf-8")
+    for p in [SRC / "scripts" / "review.py", *sorted((SRC / "scripts").glob("sr_*.py"))]
+)
 ok("不是最新版本，拒绝运行" not in src,
    "TC-UPD-31 不再「拒绝运行、让人自己 update」")
 ok('== "restart"' in src and "_restart_self()" in src,

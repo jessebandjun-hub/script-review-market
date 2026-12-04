@@ -19,7 +19,7 @@
 
 ## 2. 六条开发红线
 
-1. **10 个受签文件改动必重签**：`scripts/{review,ed25519,policy_guard,envutil,yamlmini,flows,netutil}.py`、`gateway/{server.py,gateway.yaml}`、`SKILL.md` 任一改动后，必须执行 `python build/policy_tool.py sign`（改 `rubrics/*.md` 须先 `policy_tool.py rubrics pack`）。
+1. **15 个受签文件改动必重签**：`scripts/{review,sr_updater,sr_gateway,sr_space,sr_gate,sr_report,ed25519,policy_guard,envutil,yamlmini,flows,netutil}.py`、`gateway/{server.py,gateway.yaml}`、`SKILL.md` 任一改动后，必须执行 `python build/policy_tool.py sign`（改 `rubrics/*.md` 须先 `policy_tool.py rubrics pack`）。
 2. **换行符严格保真**：`SKILL.md`、`scripts/review.py`、`scripts/flows.py`、`plugin.json`、`marketplace.json` 必须保持 **CRLF**；`policy/policy.yaml`、`gateway/*`、`build/tests/*` 为 LF。同步/复制统一走二进制字节流。
 3. **`DISTRIBUTION_MODE` 边界**：dev 顶层保持 `False`；分发 zip 与同步给市场/专家副本须为 `True`（由 `policy_tool.py pack` 和 `release_pipeline.py sync --dist-mode` 自动切换并各自重签），**绝不把分发包内的 `policy.bundle` / `policy.sig` 反向拷回 dev 顶层**。
 4. **核心业务口径不可擅改**：不动 `rubrics/*.md`（当前 `2026-11-12.9`，18 份）、全流程统一 **90 分** 通过线、每关每日 **2 次**、未出分（`score is None`）不占次数、通过即止，以及老海外/国内 8 流程的既有行为。
@@ -47,19 +47,18 @@
 
 ---
 
-## 4. `scripts/review.py` 模块分段行号索引（共 12,450 行）
+## 4. `scripts/review.py` + 5 个核心子模块职责索引
 
-| 行号范围 | 职责领域 | 关键入口符号 |
-|---|---|---|
-| `1 – 750` | 常量、配置/策略加载、`script_stem`、`quota_key` (508) | `agent_version`, `load_config`, `quota_key` |
-| `751 – 2230` | WorkBuddy 资料库客户端、固定主表读写、积压补推 | `space_call` (1145), `push_backlog` (2128), `maybe_flush_backlog` (2179) |
-| `2231 – 3808` | 报告/清单上传、样本归档、`resend`、`records` 管理 | `cmd_resend` (2786), `cmd_sample` (3000), `cmd_records` (3064) |
-| `3809 – 5367` | 额度、自更新（含 GitHub 断流重试）、审核词、`gate`/`md2docx`/`policy` | `cmd_quota` (3809), `cmd_update` (4300), `cmd_rubrics` (4979), `cmd_gate` (4998), `cmd_md2docx` (5108), `cmd_policy` (5195) |
-| `5368 – 6360` | 200 集基稿摘要、网关探活/能力、问题上报、企微模板 | `base_digest` (5377), `gateway_caps` (5500), `gateway_alive` (5525), `flush_issues` (6336) |
-| `6361 – 8130` | 结论判读、算术/格式校验、复查对账、`init`/`check`/`menu` | `report_verdict` (7252), `recheck_verify` (7584), `cmd_init` (7816), `cmd_check` (7846), `cmd_menu` (8071) |
-| `8131 – 9454` | 关卡状态机、防改名分桶、云端账本读写 | `gate_project_key` (8500), `gate_state` (8564), `gate_block_reason` (8628) |
-| `9455 – 10772` | 200 集时间归一/版式重组、`cmd_audit` 主流程、总分提取 | `reconcile_review_time` (9455), `reformat_s200_report` (9577), `cmd_audit` (9810), `extract_score` (10714) |
-| `10773 – 12450` | 报告落盘（md/html/docx）、企微渲染、`provider`/`gateway`/`doctor`、`main` | `write_report_html` (10924), `write_report_docx` (10948), `cmd_provider` (11369), `cmd_gateway` (11444), `cmd_doctor` (11559), `main` (12101) |
+> 批次 3 已将原 12,450 行单文件拆为 5 个无环依赖子模块 + `review.py` 门面（`_ReviewFacade` 自动 re-export 并同步 monkeypatch）。
+
+| 模块文件 | 行数 | 职责领域 | 关键入口符号 |
+|---|---|---|---|
+| `scripts/review.py` | 2,982 行 | 门面与主编排、配置/策略加载、`script_stem`/`quota_key`、剧本解析/`base_digest`、CLI 路由 | `load_config`, `base_digest`, `material_sanity`, `cmd_audit`, `cmd_menu`, `cmd_doctor`, `main`, `_ReviewFacade` |
+| `scripts/sr_updater.py` | 983 行 | 自更新、GitHub JSON/zip 断流重试、版本闸门、审核词独立更新、审核/更新锁 | `cmd_update`, `version_gate`, `check_latest_code`, `_gh_fetch_json`, `cmd_rubrics`, `cache_static_sig` |
+| `scripts/sr_gateway.py` | 1,013 行 | 本地网关启停与探活、SSE 流式消费与重连、残稿回收、企微推送与补发、`provider`/`gateway` | `gateway_caps`, `ensure_gateway`, `stop_gateway`, `call_gateway`, `_consume_sse`, `push_wecom`, `wecom_summary`, `cmd_gateway` |
+| `scripts/sr_space.py` | 3,350 行 | WorkBuddy 资料库同步、固定主表与当日清单、积压补推、报告上传、样本归档、`resend`/`records`/问题上报 | `space_call`, `upload_report`, `push_backlog`, `maybe_flush_backlog`, `day_brief_markdown`, `cmd_resend`, `cmd_records`, `flush_issues`, `cmd_issue` |
+| `scripts/sr_gate.py` | 1,633 行 | 配额与加额码、跨机对账、关卡状态机、防改名分桶、云端关卡账本读写 | `load_quota`, `check_quota`, `cmd_quota`, `gate_project_key`, `gate_state`, `gate_block_reason`, `gate_record`, `gate_reopen`, `cmd_gate` |
+| `scripts/sr_report.py` | 2,686 行 | 报告总分与结论判读、复查对账、算术/格式校验、200 集版式/时间归一、三件套落盘 | `extract_score`, `report_verdict`, `recheck_verify`, `check_report_math`, `reconcile_review_time`, `reformat_s200_report`, `write_report_html`, `write_report_docx` |
 
 ---
 
@@ -68,9 +67,9 @@
 > Windows PowerShell 提示：复杂多行 Python 校验请用单引号 here-string 管道（`@' ... '@ | python -`），避免双引号转义错误。
 
 ```powershell
-# 1. 并发回归测试（当前 29 个核心脚本，默认 -j 8）
+# 1. 并发回归测试（当前 30 个核心脚本，默认 -j 8）
 python build/tests/run_all.py
-python build/tests/run_all.py --only 2418 2419
+python build/tests/run_all.py --only 2419 2420
 
 # 2. 修改受签文件或发布前全流水线检查（sync → sign+pack+双环境回归 → 可选安装/发布）
 python build/release_pipeline.py sync --dist-mode --market

@@ -389,7 +389,10 @@ except SystemExit as e:
 ok(code == 1 and "--all" in buf.getvalue(), "全量扫描必须显式给 --all", buf.getvalue()[:80])
 
 print("== 30. TC-REOP-13 gate 子命令认识 reopen ==")
-ap_src = (SRC / "scripts" / "review.py").read_text(encoding="utf-8", errors="replace")
+ap_src = "\n".join(
+    p.read_text(encoding="utf-8", errors="replace")
+    for p in [SRC / "scripts" / "review.py", *sorted((SRC / "scripts").glob("sr_*.py"))]
+)
 ok('choices=["status", "void", "reopen"]' in ap_src, "argparse 三个动作都在")
 ok("def gate_reopen(" in ap_src and "def _gate_reopen_cmd(" in ap_src, "函数都在")
 

@@ -42,7 +42,10 @@ def load_md2docx():
     return m
 
 
-REVIEW_TEXT = (SRC / "scripts" / "review.py").read_text(encoding="utf-8")
+REVIEW_TEXT = "\n".join(
+    p.read_text(encoding="utf-8")
+    for p in [SRC / "scripts" / "review.py", *sorted((SRC / "scripts").glob("sr_*.py"))]
+)
 SKILL_TEXT = (SRC / "SKILL.md").read_text(encoding="utf-8")
 
 print("== TC-DOCX-A 自动出 Word 入口 ==")
