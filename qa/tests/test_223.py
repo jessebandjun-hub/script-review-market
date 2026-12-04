@@ -146,7 +146,7 @@ _set = str((b.get("rubrics") or {}).get("set_version") or "")
 _min = str(b.get("rubrics_min") or "")
 ok(vtuple(man.get("version")) >= vtuple("2026-11-12.5"),
    "TC-LEN-18 审核词集清单版本不低于 2026-11-12.5", man.get("version"))
-ok(len(man.get("files") or {}) == 10, "TC-LEN-19 清单仍是 10 个审核词文件",
+ok(len(man.get("files") or {}) == 18, "TC-LEN-19 清单是 18 个审核词文件（含200集8份）",
    len(man.get("files") or {}))
 ok(bool(_set) and vtuple(_set) >= vtuple("2026-11-12.5"),
    "TC-LEN-20 策略包内审核词快照不低于 .5", _set)
@@ -170,13 +170,13 @@ print("== 5. TC-LEN-24..26 快照与磁盘逐份一致（重签生效）==")
 
 sha_map = (b.get("rubrics") or {}).get("sha") or {}
 mf = man.get("files") or {}
-ok(len(sha_map) == 10, "TC-LEN-24 策略包内存了 10 份审核词 sha", len(sha_map))
+ok(len(sha_map) == 18, "TC-LEN-24 策略包内存了 18 份审核词 sha（含200集8份）", len(sha_map))
 if py:
     bad = [n for n in TEN if sha_map.get(n) != sha(n)]
     ok(not bad, "TC-LEN-25 10 份 sha 与磁盘完全一致（未重签会 rc=3）", ",".join(bad))
 else:
-    ok(len(mf) == 10,
-       "TC-LEN-25 分发包按独立审核词清单校验（bundle 快照不参与）", len(mf))
+    ok(len(mf) == 18,
+       "TC-LEN-25 分发包按独立审核词清单校验（18份，bundle 快照不参与）", len(mf))
 bad2 = [n for n in TEN if (mf.get(n) or {}).get("sha256") != sha(n)]
 ok(not bad2, "TC-LEN-26 清单 sha 与磁盘完全一致", ",".join(bad2))
 

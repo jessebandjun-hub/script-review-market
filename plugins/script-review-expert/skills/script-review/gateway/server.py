@@ -344,18 +344,32 @@ def cache_key(payload):
 def cache_prefix_key(payload):
     """给「前缀相同」的请求打同一个 key，提升 OpenAI 侧提示词缓存命中率。
 
-    只由 model + 前缀标识决定，不含时间、正文、request_id。
-    前缀一变（换审核词、换模型）key 自动变，不会误命中旧缓存。
+    v2.4.16：key 由 model + flow@轮次 + 词集版本 + 静态前缀指纹组成。
+    静态指纹由 review.py 按「审核词全文 + 关卡附录」算好传进来，不含随正文
+    变化的 length_facts / material_rule / coverage_rule / format_rule 四段，
+    也不含 recheck_doc（轮次由 recheck 字段单独区分）。这样同一流程的请求
+    稳定路由到同一台上游机器，缓存能持续被访问。换词集或换模型 key 自动变。
+
+    老调用方（没传 cache_sig）回退到整段 system 哈希，行为与旧版逐字一致。
     """
     model = str(payload.get("model") or SETTINGS.get("model") or "")
     if payload.get("mode") == "prompt":
-        tag = str(payload.get("flow") or "prompt")
-        sig = hashlib.sha256((payload.get("system") or "").encode("utf-8")).hexdigest()[:12]
+        flow = str(payload.get("flow") or "prompt")
+        round_bit = "2" if payload.get("recheck") else "1"
+        tag = f"{flow}@{round_bit}"
+        ver = str(payload.get("rubric_ver") or "").strip()
+        sig = str(payload.get("cache_sig") or "").strip()
+        if not sig:
+            # 回退：老调用方不带新字段，连 key 格式一起保持旧样，逐字不变。
+            old_sig = hashlib.sha256(
+                (payload.get("system") or "").encode("utf-8")).hexdigest()[:12]
+            return f"sr|{model}|{flow}|{old_sig}"[:64]
     else:
+        # 维度/map 模式不走审核词缓存，key 格式保持原样，避免无谓漂移。
         rp = payload.get("rulepack") or {}
         tag = f"{rp.get('id') or 'rule'}-v{rp.get('version') or '0'}"
-        sig = ""
-    return f"sr|{model}|{tag}|{sig}"[:64]
+        return f"sr|{model}|{tag}|"[:64]
+    return f"sr|{model}|{tag}|rv{ver}|{sig}"[:64]
 
 
 def cache_get(key):
@@ -733,6 +747,8 @@ def call_openai(payload, on_progress=None):
                        "tokens": usage.get("total_tokens"),
                        "prompt_tokens": prompt_n, "cached_tokens": cached_n,
                        "cache_key": req_body.get("prompt_cache_key"),
+                       "cache_static_sig": str(payload.get("cache_sig") or ""),
+                       "rubric_ver": str(payload.get("rubric_ver") or ""),
                        "seconds": round(time.time() - started, 1)})
                 return content or "", usage
             parsed = json.loads(content)

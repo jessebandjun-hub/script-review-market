@@ -198,8 +198,10 @@ ok(q.get("daily_scripts") == 2 and q.get("total") == 0,
 ok(q.get("count_mode") == "script" and q.get("enforcement") == "hard",
    "TC-COV-37 按同一部剧计数 / 强约束未变", q)
 flows = code("flows.py")
-ok(flows.count('"pass_score": 90') == 8,
-   "TC-COV-38 八道关卡通过线仍统一 90", flows.count('"pass_score": 90'))
+# v2.4.17：老八流程 + 海外200集八关 = 16 道流程，全部 90 分线。
+# 200 集是独立新线，老四关顺序与老流程口径一字未动。
+ok(flows.count('"pass_score": 90') == 16,
+   "TC-COV-38 十六道流程通过线仍统一 90", flows.count('"pass_score": 90'))
 ok("GATE_TRIES = 2" in rv, "TC-COV-39 每关每天仍是 2 次机会")
 ok("防规避" in gt and "当天锁定" in gt, "TC-COV-40 防规避与当天锁定未动")
 ok("不得给出全部维度满分" in rc and "未闭环" in rc,
@@ -220,12 +222,12 @@ print("== 6. TC-COV-44..47 十份审核词确实重签、三处哈希一致 ==")
 
 ok(all(sha(n) != old for n, old in PREV_SHA.items()),
    "TC-COV-44 十份审核词均与 2026-11-11 旧基线不同（确实重签）")
-ok(len(files) == 10 and all((files.get(n) or {}).get("sha256") == sha(n)
+ok(len(files) == 18 and all((files.get(n) or {}).get("sha256") == sha(n)
                             for n in PREV_SHA),
-   "TC-COV-45 清单里的 sha 与十份实际文件逐份一致")
+   "TC-COV-45 清单 sha 与十八份实际文件逐份一致（含200集8份）")
 bsha = (b.get("rubrics") or {}).get("sha") or {}
-ok(len(bsha) == 10 and all(bsha.get(n) == sha(n) for n in PREV_SHA),
-   "TC-COV-46 bundle 快照与十份实际文件逐份一致")
+ok(len(bsha) == 18 and all(bsha.get(n) == sha(n) for n in PREV_SHA),
+   "TC-COV-46 bundle 快照与十八份实际文件逐份一致")
 ok(len(b.get("integrity") or {}) == 10,
    "TC-COV-47 受签代码文件仍为 10 个", len(b.get("integrity") or {}))
 

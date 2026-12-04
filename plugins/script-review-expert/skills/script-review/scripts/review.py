@@ -4796,6 +4796,17 @@ def apply_rubrics_versions():
     return ver
 
 
+def cache_static_sig(rubric, gates=""):
+    """上游提示词缓存的稳定指纹：只取审核词全文 + 关卡附录，12 位十六进制。
+
+    不含 recheck_doc，也不含 format/coverage/material/length 四段动态文本——
+    它们随本次正文、基稿份数、首审复查而变，进指纹会让同一流程散出多个 key，
+    server.py 按 key 路由后各自冷启动。轮次由 payload 的 recheck 单独区分。
+    """
+    raw = f"{rubric or ''}\n\n---\n\n{gates or ''}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:12]
+
+
 def _gh_json(url, token, timeout=20):
     hdr = {"Authorization": f"Bearer {token}",
            "Accept": "application/vnd.github+json",
@@ -4998,17 +5009,17 @@ def _gate_status(args):
         for name in groups[key]:
             for e in projects[name] or []:
                 k = (_norm_line(e.get("line")), e.get("gate"))
-                if e.get("gate") in GATE_ORDER and k not in pairs:
+                if e.get("gate") in gate_order(k[0]) and k not in pairs:
                     pairs.append(k)
         if not pairs:
             continue
         shown += 1
         say(f"  {key}")
-        for line, gate in sorted(pairs, key=lambda k: GATE_ORDER.index(k[1])):
+        for line, gate in sorted(pairs, key=lambda k: gate_order(k[0]).index(k[1])):
             st = gate_state(data, key, line, gate, today)
             state = "已通过" if st["passed"] else f"今日 {st['attempts']}/{cap}"
             tail = f" · 今日作废 {st['voids']} 次" if st["voids"] else ""
-            say(f"    {line}线 · {GATE_NAMES[gate]:<4} {state}{tail}")
+            say(f"    {line}线 · {gate_name_of(line, gate):<8} {state}{tail}")
     if not shown:
         say("  没有匹配的项目（--script 只按归一后的剧本标识匹配）。")
     return 0
@@ -5021,7 +5032,7 @@ def _gate_void_cmd(args):
     if not key:
         die(f"未知流程：{args.flow}")
     line, gate = gate_of(key)
-    if gate not in GATE_ORDER:
+    if gate not in gate_order(line):
         die(f"{flow['name']} 不是关卡流程，没有次数可作废。")
     project = Path(args.script).stem
     ok, msg = gate_void(project, line, gate, reason=getattr(args, "reason", "") or "")
@@ -5031,7 +5042,7 @@ def _gate_void_cmd(args):
                         datetime.now().strftime("%Y-%m-%d"))
         cap = gate_cap()
         left = max(0, cap - st["attempts"])
-        say(f"[关卡] {GATE_NAMES[gate]} 今日已用 {st['attempts']}/{cap}，剩余 {left} 次"
+        say(f"[关卡] {gate_name_of(line, gate)} 今日已用 {st['attempts']}/{cap}，剩余 {left} 次"
             + ("（第 2 次必须是复查：加 --recheck）" if st["attempts"] == 1 else ""))
     return 0 if ok else 1
 
@@ -5054,7 +5065,7 @@ def _gate_reopen_cmd(args):
         if not key:
             die(f"未知流程：{args.flow}")
         line, gate = gate_of(key)
-        if gate not in GATE_ORDER:
+        if gate not in gate_order(line):
             die(f"{flow['name']} 不是关卡流程，没有通过记录可改判。")
         flow_name = flow["name"]
     if getattr(args, "script", None):
@@ -5331,6 +5342,68 @@ def read_text(path):
         except UnicodeDecodeError:
             continue
     return raw.decode("utf-8", "ignore")
+
+
+# ── 基稿摘要（v2.4.17，A+B 方案的 B）──────────────────────────────────
+# 200 集分段关默认不传基稿（A）。使用者显式要跨关核对时，--base-digest 走这里：
+# 纯本地、确定性、不调模型，把上一关正文压到 1500 字以内。抽不出来的宁可少给，
+# 不编造；摘要进 user，本地结果缓存 key 自然按内容区分，不会串报告。
+_DIGEST_LIMIT = 1500
+_DIGEST_KEYS = ("承诺", "协议", "证据", "真相", "反转", "受伤", "身份", "约定",
+                "目标", "代价", "揭开", "销毁", "证实", "解决", "决定")
+
+
+def base_digest(text, label=""):
+    """从基稿正文提取确定性摘要（≤1500 字），供 200 集分段关跨关核对用。
+
+    抽取顺序：开头（起点局面）→ 含关键承诺词的场次 → 每个集号的首场 → 结尾（停点）。
+    结果是原文片段的拼接，不改写一个字；短稿直接原样返回。不调用模型。
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    if len(raw) <= _DIGEST_LIMIT:
+        return raw
+    # 按行切，保留原文行；空行丢掉
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if not lines:
+        return raw[:_DIGEST_LIMIT]
+    picked, seen = [], set()
+
+    def add(idx):
+        if idx not in seen and 0 <= idx < len(lines):
+            seen.add(idx)
+            picked.append(idx)
+
+    add(0)                       # 起点
+    add(len(lines) - 1)          # 停点
+    # 关键承诺场：命中关键词的行，最多 12 条
+    key_hits = [i for i, ln in enumerate(lines) if any(k in ln for k in _DIGEST_KEYS)]
+    for i in key_hits[:12]:
+        add(i)
+    # 每个集号首场：正则认「第N集」，每个 N 只留第一次出现的行，最多补到覆盖全文节奏
+    import re as _re
+    ep_first = {}
+    for i, ln in enumerate(lines):
+        m = _re.search(r"第\s*(\d{1,3})\s*集", ln)
+        if m and m.group(1) not in ep_first:
+            ep_first[m.group(1)] = i
+    for i in ep_first.values():
+        add(i)
+
+    ordered = [lines[i] for i in sorted(picked)]
+    out = []
+    total = 0
+    head = f"【{label}｜脚本摘要，原文片段，非全文】" if label else "【脚本摘要，原文片段，非全文】"
+    if len(head) + 1 < _DIGEST_LIMIT:
+        out.append(head)
+        total = len(head) + 1
+    for ln in ordered:
+        if total + len(ln) + 1 > _DIGEST_LIMIT:
+            break
+        out.append(ln)
+        total += len(ln) + 1
+    return "\n".join(out)
 
 
 def split_scenes(text):
@@ -7924,8 +7997,28 @@ def cmd_menu(args):
 
 GATE_ORDER = ("topic", "card1", "card2", "full")
 GATE_NAMES = {"topic": "选题", "card1": "一卡", "card2": "二卡", "full": "三卡"}
+# 海外200集八关（2026-12-04）：独立一条线，与老四关完全隔离。
+# 关卡 key 直接用流程 key，线名固定「海外200集」，账本按 line 分线互不干扰。
+GATE_ORDER_S200 = ("s200_apply", "s200_card1", "s200_30", "s200_60",
+                   "s200_90", "s200_120", "s200_160", "s200_200")
+GATE_NAMES_S200 = {
+    "s200_apply": "申报表", "s200_card1": "一卡",
+    "s200_30": "11-30集", "s200_60": "31-60集", "s200_90": "61-90集",
+    "s200_120": "91-120集", "s200_160": "121-160集", "s200_200": "161-200集",
+}
+S200_LINE = "海外200集"
 GATE_PASS = 90
 GATE_TRIES = 2      # 每关每天的基础机会：第 1 次正式审核 + 第 2 次复查
+
+
+def gate_order(line):
+    """按线取关卡顺序：海外200集线走八关，其余（国内/国外老线）走老四关。"""
+    return GATE_ORDER_S200 if str(line) == S200_LINE else GATE_ORDER
+
+
+def gate_name_of(line, gate):
+    """按线取关卡显示名。老四关的名字表一个字不动。"""
+    return (GATE_NAMES_S200 if str(line) == S200_LINE else GATE_NAMES).get(gate, gate)
 
 
 def gate_cap():
@@ -7945,10 +8038,17 @@ def gate_cap():
 
 
 def gate_of(key):
-    """flow key → (线, 关卡)。国内线 = key 以 _cn 结尾，两线互不影响。"""
-    if key.endswith("_cn"):
-        return "国内", key[:-3]
-    return "国外", key
+    """flow key → (线, 关卡)。
+
+    国内线 = key 以 _cn 结尾；海外200集 = key 以 s200_ 开头，独立第三线；
+    其余走国外老线。三线账本按 line 分区，互不影响。
+    """
+    k = str(key or "")
+    if k.startswith("s200_"):
+        return S200_LINE, k
+    if k.endswith("_cn"):
+        return "国内", k[:-3]
+    return "国外", k
 
 
 def _norm_line(v):
@@ -8284,7 +8384,7 @@ def gate_status_line(project, line, gate, attempt_no, score, cap, attempts_after
        未出分、结构不合格这些「这次不算成绩」的情形由调用方不 +1。
     「第 N 次机会复查」也不再写死第 2 次——追加额度下会被算成第三次、第四次。
     """
-    mine = f"项目 {project} · {line}线 · {GATE_NAMES[gate]} · 第 {attempt_no} 次"
+    mine = f"项目 {project} · {line}线 · {gate_name_of(line, gate)} · 第 {attempt_no} 次"
     left = max(cap - attempts_after, 0)
     if score is not None and score >= GATE_PASS and not blocked:
         return (f"- 关卡状态：{mine} · 本次 {score:g} 分 ≥ {GATE_PASS}（唯一通过线），"
@@ -8311,33 +8411,40 @@ def gate_status_line(project, line, gate, attempt_no, score, cap, attempts_after
             f"未达 {GATE_PASS}（唯一通过线）→ 不放行，不得进入下一关{extra}")
 
 
-def gate_block_reason(key, project, recheck):
+def gate_block_reason(key, project, recheck, data=None):
     """审核前的强制检查（统一审核词第七节的检查顺序）。返回阻断原因，None = 放行。
 
     顺序规则（v1.3.21）：默认按 选题→一卡→二卡→三卡 串行；但前置关卡**从未测过**
     时允许直接测后面的关（直测入口）；前置关卡**测过而未达 90 分**则后面全部拦截。
     账本（projects.json）就是「有没有从一卡测上来」的上下文。
+
+    v2.4.17：海外200集八关按 GATE_ORDER_S200 走独立顺序，老四关逻辑不变。
+    data 参数仅供离线测试注入账本视图；正常调用留空走 ledger_load()。
     """
     line, gate = gate_of(key)
-    if gate not in GATE_ORDER:
+    order = gate_order(line)
+    if gate not in order:
         return None
+    gname = gate_name_of(line, gate)
     day = datetime.now().strftime("%Y-%m-%d")
-    data = ledger_load()
+    if data is None:
+        data = ledger_load()
     # 1) 顺序：前置关卡测过且没过 → 拦；从未测过 → 允许直测本关（跳过入口）
-    for prev_gate in GATE_ORDER[:GATE_ORDER.index(gate)]:
+    for prev_gate in order[:order.index(gate)]:
         st = gate_state(data, project, line, prev_gate, day)
         if st["passed"]:
             continue
         if st["scored"]:
-            return (f"前置关卡未通过：本项目（{line}线）的{GATE_NAMES[prev_gate]}已测过 "
+            pn = gate_name_of(line, prev_gate)
+            return (f"前置关卡未通过：本项目（{line}线）的{pn}已测过 "
                     f"{len(st['scored'])} 次但未达到 {GATE_PASS} 分，"
-                    f"不能审核{GATE_NAMES[gate]}。先把{GATE_NAMES[prev_gate]}改到 "
-                    f"{GATE_PASS} 分，才能进入{GATE_NAMES[gate]}。")
+                    f"不能审核{gname}。先把{pn}改到 "
+                    f"{GATE_PASS} 分，才能进入{gname}。")
         # 从未测过（或只跑过没出分的失败）→ 放行，继续看更前面的前置关
     # 2) 当前关卡：通过即止
     st = gate_state(data, project, line, gate, day)
     if st["passed"]:
-        return (f"该关卡已通过：本项目（{line}线）的{GATE_NAMES[gate]}此前已达到 "
+        return (f"该关卡已通过：本项目（{line}线）的{gname}此前已达到 "
                 f"{GATE_PASS} 分，按规则通过即止，不再重复审核，也不为刷分重跑。")
     # 3) 当天锁定：今天的机会用完了（基础 2 次 + 管理员追加）
     cap = gate_cap()
@@ -8364,7 +8471,7 @@ def gate_record(key, project, score, recheck, attempt_no, report_name,
     本地和远端各写一份：本地供离线时用，远端供换机器时用。
     """
     line, gate = gate_of(key)
-    if gate not in GATE_ORDER:
+    if gate not in gate_order(line):
         return
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     entry = {
@@ -8480,7 +8587,8 @@ def gate_reopen(project=None, line=None, gate=None, day=None, reason="",
                     "已跳过；确认要按分数改判请加 --force。")
         return False, msg
 
-    rows_txt = [f"  · {e.get('day')} {e.get('line')}·{GATE_NAMES.get(e.get('gate'), e.get('gate'))} "
+    rows_txt = [f"  · {e.get('day')} {e.get('line')}·"
+                f"{gate_name_of(e.get('line'), e.get('gate'))} "
                 f"{float(e.get('score')):g} 分 · {e.get('report')} · {why}"
                 for _, e, why in cands]
     if not apply:
@@ -8551,7 +8659,7 @@ def gate_void(project, line, gate, day=None, reason=""):
                        "  再误操作请把情况说明发给发布方，由人工核对账本处理；"
                        "不要靠改文件名重来——那是绕过规则，账本会记下来。")
     if not st["today"]:
-        return False, f"今天没有可作废的记录（{GATE_NAMES[gate]} · {day}）。"
+        return False, f"今天没有可作废的记录（{gate_name_of(line, gate)} · {day}）。"
 
     # 找当天最近一条未作废的已出分记录
     want = script_stem(project)
@@ -9118,21 +9226,25 @@ def cmd_audit(args):
             f"别把复查当成第一次审")
 
     # 基稿按声明顺序对应：第一个 --base 就是一卡正文，第二个是二卡正文
-    bases, missing = [], []
+    bases, missing, bases_full = [], [], []
     declared = flow["bases"]
     for i, bp in enumerate(args.base or []):
         p = Path(bp).expanduser()
         if not p.is_file():
             die(f"基稿不存在：{p}")
         label = declared[i][1] if i < len(declared) else f"基稿{i + 1}"
-        bases.append((label, read_text(p)))
+        full = read_text(p)
+        bases_full.append((label, full))
+        # 摘要只改送模型的文本；体检（集号范围重叠）仍用全文，避免误判。
+        txt = base_digest(full, label) if getattr(args, "base_digest", False) else full
+        bases.append((label, txt))
     for _, label in declared[len(bases):]:
         missing.append(label)
 
     # ---- 送审前体检：明显是操作失误的，调模型之前就拦下（不记账、不扣机会）----
     # 放在关卡检查前面：机会用完的提示会把「其实是你附件选错了」盖掉，
     # 使用者以为是额度问题，转头去改文件名重来，反倒踩进规避规则。
-    _bad = material_sanity(body, flow, missing) or base_scope_mismatch(body, bases)
+    _bad = material_sanity(body, flow, missing) or base_scope_mismatch(body, bases_full)
     if _bad:
         if getattr(args, "force", False):
             say("[体检] 有疑点，但用了 --force，按现有材料继续。出分若明显偏低，"
@@ -9148,13 +9260,14 @@ def cmd_audit(args):
     if gate_reason:
         die(f"[关卡] {gate_reason}")
     gate_line, gate_name = gate_of(key)
-    gate_in_flow = gate_name in GATE_ORDER
+    gate_in_flow = gate_name in gate_order(gate_line)
+    _gate_label = gate_name_of(gate_line, gate_name)
     if gate_in_flow:
         _gst = gate_state(ledger_load(), gate_project, gate_line, gate_name,
                           datetime.now().strftime("%Y-%m-%d"))
         gate_attempt_no = _gst["attempts"] + 1
         _cap_now = gate_cap()
-        say(f"[关卡] {gate_project} · {gate_line}线 · {GATE_NAMES[gate_name]} · "
+        say(f"[关卡] {gate_project} · {gate_line}线 · {_gate_label} · "
             f"第 {gate_attempt_no} 次（今日剩余 {max(_cap_now - gate_attempt_no, 0)} 次）")
     else:
         gate_attempt_no = 0
@@ -9165,24 +9278,26 @@ def cmd_audit(args):
     # user 消息此前只有一段匿名正文。指令遵循强的模型会照附录办事——查不了就停下来索要，
     # 实测 Administrator 输出 406 tok（7.7 秒）、HUAWEI 482/715/1122 tok，三次全部未出分，
     # 一天机会被吃光。修法：脚本查完直接告诉它，模型只做比对、不再自行取证。
-    _gate_desc = (f"{gate_line}线 · {GATE_NAMES[gate_name]}" if gate_in_flow
+    _gate_desc = (f"{gate_line}线 · {_gate_label}" if gate_in_flow
                   else f"{flow['name']}（非关卡流程，不涉及关卡顺序与次数）")
     if gate_in_flow:
-        _gidx = GATE_ORDER.index(gate_name)
+        _order = gate_order(gate_line)
+        _gidx = _order.index(gate_name)
         if _gidx == 0:
             _prev_gate = "本关为首关，无前置关卡"
         else:
             _ldata = ledger_load()
             _today = datetime.now().strftime("%Y-%m-%d")
             _bits = []
-            for _pg in GATE_ORDER[:_gidx]:
+            for _pg in _order[:_gidx]:
                 _pst = gate_state(_ldata, gate_project, gate_line, _pg, _today)
+                _pn = gate_name_of(gate_line, _pg)
                 if _pst["passed"]:
-                    _bits.append(f"{GATE_NAMES[_pg]}已通过")
+                    _bits.append(f"{_pn}已通过")
                 elif _pst["entries"]:
-                    _bits.append(f"{GATE_NAMES[_pg]}测过未达 {GATE_PASS} 分")
+                    _bits.append(f"{_pn}测过未达 {GATE_PASS} 分")
                 else:
-                    _bits.append(f"{GATE_NAMES[_pg]}从未测过")
+                    _bits.append(f"{_pn}从未测过")
             _prev_gate = "、".join(_bits)
     else:
         _prev_gate = ""
@@ -9366,6 +9481,11 @@ def cmd_audit(args):
             resp = call_gateway(cfg, {
                 "request_id": request_id, "model": model, "mode": "prompt", "flow": key,
                 "system": system_prompt, "user": _user_used,
+                # 静态指纹：只按审核词+关卡附录算，不随本次正文/基稿份数漂移。
+                # 网关优先用它做 prompt_cache_key，老调用方不传则回退整段 system 哈希。
+                "cache_sig": cache_static_sig(rubric, _gdoc),
+                "rubric_ver": flow.get("rubric_ver") or "",
+                "recheck": bool(recheck),
             })
             report = (resp.get("text") or "").strip()
             usage = resp.get("usage") or {}
@@ -9602,27 +9722,28 @@ def cmd_audit(args):
         _gst2 = gate_state(ledger_load(), gate_project, gate_line, gate_name,
                            datetime.now().strftime("%Y-%m-%d"))
         if struct_bad:
-            say(f"[关卡] 本次不计入 {GATE_NAMES[gate_name]}（报告结构不合格），"
+            say(f"[关卡] 本次不计入 {_gate_label}（报告结构不合格），"
                 "这一关的次数与通过状态都没有变化")
         elif _gst2["passed"]:
-            _idx = GATE_ORDER.index(gate_name)
-            _nxt = GATE_ORDER[_idx + 1] if _idx + 1 < len(GATE_ORDER) else None
+            _order = gate_order(gate_line)
+            _idx = _order.index(gate_name)
+            _nxt = _order[_idx + 1] if _idx + 1 < len(_order) else None
             _sc = f"{score:g} 分" if score is not None else "见报告"
-            say(f"[关卡] {GATE_NAMES[gate_name]} 已通过（{_sc}）"
-                + (f"，下一关：{GATE_NAMES[_nxt]}" if _nxt else "。本项目本线全部关卡完成"))
+            say(f"[关卡] {_gate_label} 已通过（{_sc}）"
+                + (f"，下一关：{gate_name_of(gate_line, _nxt)}" if _nxt else "。本项目本线全部关卡完成"))
         elif score is not None and score >= GATE_PASS:
             # 分数够、结论不放行：这一档必须单独说清楚，否则用户看到「已达通过线」
             # 却进不了下一关，会以为脚本坏了（实测就是这一类投诉最多）。
             _why = verdict_why(_verdict)
-            say(f"[关卡] {GATE_NAMES[gate_name]} 本次 {score:g} 分已达 {GATE_PASS} 分线，"
+            say(f"[关卡] {_gate_label} 本次 {score:g} 分已达 {GATE_PASS} 分线，"
                 f"但报告结论为「{_why}」（硬性条件／必须修改项未全达标）→ 本关不记通过"
                 + ("；今日机会已用完，明天重新计算" if _gst2["attempts"] >= gate_cap()
                    else "；按报告改完后用第 2 次机会复查"))
         elif _gst2["attempts"] >= gate_cap():
-            say(f"[关卡] {GATE_NAMES[gate_name]} 今日 {gate_cap()} 次机会已用完，明天机会重新计算")
+            say(f"[关卡] {_gate_label} 今日 {gate_cap()} 次机会已用完，明天机会重新计算")
         else:
             _left = gate_cap() - _gst2["attempts"]
-            say(f"[关卡] {GATE_NAMES[gate_name]} 今日剩余 {_left} 次"
+            say(f"[关卡] {_gate_label} 今日剩余 {_left} 次"
                 + ("（第 2 次必须是复查 --recheck）" if _left == 1 else ""))
     if score is not None and not struct_bad:
         if recheck and prev["score"] is not None:
@@ -11292,6 +11413,8 @@ def main():
     p.add_argument("--flow", required=True, help="流程：编号 1-8、英文 id 或中文（如「国外二卡」「国内二卡」）")
     p.add_argument("--script", required=True, help="待审正文路径")
     p.add_argument("--base", action="append", help="基稿路径，可多次传（顺序：一卡、二卡）")
+    p.add_argument("--base-digest", action="store_true",
+                   help="基稿走脚本确定性摘要（≤1500字，不调模型）；200集分段关跨关核对用")
     p.add_argument("--model", help="（内部）覆盖本次使用的引擎，发布方排障用")
     p.add_argument("--mock", action="store_true", help="模拟模式，不调网关")
     p.add_argument("--dry-run", action="store_true", help="只组装提示词并显示规模，不调用")

@@ -124,8 +124,8 @@ except Exception:  # noqa: BLE001
     man = {}
 ok(vt(man.get("version")) >= vt("2026-11-12.4"),
    "TC-GCAP-20 审核词集版本不低于 2026-11-12.4（本版为 .5）", man.get("version"))
-ok(len(man.get("files") or {}) == 10,
-   "TC-GCAP-21 清单仍是 10 个审核词文件", len(man.get("files") or {}))
+ok(len(man.get("files") or {}) == 18,
+   "TC-GCAP-21 清单是 18 个审核词文件（含200集8份）", len(man.get("files") or {}))
 ok(vt(man.get("version")) > vt("2026-11-12.3"),
    "TC-GCAP-22 审核词集严格大于 .3（防旧包被当最新）")
 _mf = man.get("files") or {}
@@ -153,8 +153,8 @@ ok(vt(_set) >= vt("2026-11-12.4"),
 ok(vt(b.get("rubrics_min")) == vt(_set),
    "TC-GCAP-29 rubrics_min 与内置审核词集同步（口径变了必须一起提，防回滚）",
    f"{b.get('rubrics_min')} vs {_set}")
-ok(len((b.get("rubrics") or {}).get("sha") or {}) == 10,
-   "TC-GCAP-30 bundle 内存了 10 份审核词 sha",
+ok(len((b.get("rubrics") or {}).get("sha") or {}) == 18,
+   "TC-GCAP-30 bundle 内存了 18 份审核词 sha（含200集8份）",
    len((b.get("rubrics") or {}).get("sha") or {}))
 ok(len((b.get("policy") or {}).get("protected") or (b.get("integrity") or {}).get("files") or {}) >= 0,
    "TC-GCAP-31 策略包结构完整可解析")
