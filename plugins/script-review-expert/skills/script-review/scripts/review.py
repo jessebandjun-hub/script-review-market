@@ -6405,6 +6405,20 @@ _DIM_RE_LOOSE = re.compile(
     r"(?P<got>\d{1,3}(?:\.\d)?)\s*"
     r"(?:[／/]\s*(?P<full>\d{1,3})\s*分?|分(?!钟))"
 )
+# 第三路（v2.4.18）：200集专线把维度分写在「评分汇总」一行里，格式是
+# 「开篇13/15；框架与推进12/15；…；总分86/100」或 tab 表格「开篇 13 15」。
+# 上面两路都要求「名字：X／Y分」，一行都认不到 → dims=0，加总校验整段空转。
+# 只在这一行/这类表格行里认：名字必须是中文词组、后面紧跟「数字/数字」，
+# 且明确排除「总分/合计/通过标准/第N集/审核次数」等元信息。分母必须是
+# 该维度的满分（≤100），「总分86/100」由 name 排除，不进加和。
+_DIM_RE_INLINE = re.compile(
+    r"(?P<name>[\u4e00-\u9fa5][\u4e00-\u9fa5、与及和·]{1,19}?)"
+    r"[ \t]*\*{0,2}[：:\t]?[ \t]*\*{0,2}"
+    r"(?P<got>\d{1,3}(?:\.\d)?)\s*[／/]\s*(?P<full>\d{1,3})(?![0-9])"
+)
+_DIM_META_RE = re.compile(
+    r"(?:^总分$|合计|小计|得分|通过线|过关线|通过标准|审核次数|"
+    r"剩余机会|集数|字数|分钟|关卡状态|放行|第[0-9一二三四五六七八九十]+集)")
 # 「整体结论」里除维度分还有一堆带「分」字的元信息行。2026-11-07 二卡复查
 # 连撞 5 次：九维度加和 99，加上【本次得分及关卡状态】99分 就成了 198，
 # 被报「维度分与总分不一致」。这些不是维度，不能进加和。
@@ -6929,14 +6943,20 @@ def _header_ts(text):
 
 
 def _report_total(text):
-    """报告里的总分（取【XX总分】那一行）。没有数字返回 None。"""
+    """报告里的总分：先认【XX总分】，认不到再走 extract_score 的宽松口径。
+
+    v2.4.18：200集专线报告写「总分86/100」，没有方括号标签。加总校验、
+    复查基线、拒答判定都靠这里取值，只认老标签会让新流程的分数在这些
+    链路里凭空消失（报告明明出了 86 分，基线却当成没出分）。回退路径
+    带往次引述过滤，不会把「上次总分82/100」读成本次成绩。
+    """
     m = _TOTAL_RE.search(_norm_scores(text))
-    if not m:
-        return None
-    try:
-        return float(m.group("got"))
-    except ValueError:
-        return None
+    if m:
+        try:
+            return float(m.group("got"))
+        except ValueError:
+            pass
+    return extract_score(text)
 
 
 def _score_section(text):
@@ -6956,7 +6976,7 @@ def _score_section(text):
     return rest[:nxt.start()] if nxt else rest
 
 
-def _dim_parts(sec, pattern, seen):
+def _dim_parts(sec, pattern, seen, meta_re=None):
     """按给定写法抽维度分；名字已抽过（seen）的不再重复计入。
 
     名字统一去空白、去加粗星号、去引号后再比：同一份报告里既用【】复述、
@@ -6969,6 +6989,8 @@ def _dim_parts(sec, pattern, seen):
         if not name or name in seen:
             continue
         if name.endswith("总分") or ("合计" in name) or ("小计" in name):
+            continue
+        if meta_re is not None and meta_re.search(name):
             continue
         if _META_DIM_STRICT.search(name):
             continue
@@ -6998,14 +7020,28 @@ def check_report_math(text):
     sec = _score_section(text)
     seen = set()
     uniq = _dim_parts(sec, _DIM_RE, seen) + _dim_parts(sec, _DIM_RE_LOOSE, seen)
+    inline_only = False
+    # 第三路只扫「评分汇总／本轮总分」所在行与 tab 评分表行：新词把九项维度
+    # 全挤在一行，全文放开扫会把「第1—10集」「审核次数 2 次」当维度。
+    if not uniq:
+        lines = [ln for ln in _norm_scores(text).splitlines()
+                 if "评分汇总" in ln or "本轮总分" in ln
+                 or (ln.count("\t") >= 2 and re.search(r"\d+\s*/\s*\d+", ln))]
+        blob = "\n".join(lines)
+        uniq += _dim_parts(blob, _DIM_RE_INLINE, seen, meta_re=_DIM_META_RE)
+        inline_only = True
     got_sum = round(sum(p[1] for p in uniq), 1)
     full_sum = round(sum(p[2] for p in uniq), 1)
     # 满分不一定是 100：实测二卡出过「10 项 × 20 分」的维度块，每项写「20／20分」，
     # 加和 200，被判「维度分与总分不一致」直接不计成绩——钱花了、报告废了，
     # 而报告本身一处没算错。满分明显不是百分制时先按比例折算，折算后仍对不上
     # 才算真错。容差给 3 分：折算会引入四舍五入误差，卡 0.5 会误伤。
+    #
+    # 200集专线的「评分汇总」一行本身就是百分制：分母相加恒为 100。若只抽到
+    # 片段（例如复查报告只列了 3 项、满分 45），折算成 93.3 再跟 42 分比会
+    # 凭空制造不自洽——这类片段不做折算，直接按读到的原始加总比对。
     cmp_sum, tol, scale = got_sum, 0.5, ""
-    if full_sum and abs(full_sum - 100) > 10:
+    if full_sum and abs(full_sum - 100) > 10 and not inline_only:
         cmp_sum = round(got_sum * 100.0 / full_sum, 1)
         tol = 3.0
         scale = f"维度块满分为 {full_sum:g}，已折算为百分制 {cmp_sum:g} 分"
@@ -7042,8 +7078,10 @@ _VERDICT_WORDS = (
     ("risk", ("严重合规风险", "严重风险", "重大风险", "合规风险", "涉嫌违规", "不可送审")),
     ("rebuild", ("重大问题需重修", "重大问题", "需重修", "推倒重来", "重新创作", "重写")),
     ("hold", ("材料待补", "待补材料", "材料不全", "材料不足", "材料缺失",
-              "待补充材料", "暂缓", "暂不核定", "暂不评分", "无法评分", "不具备审核条件")),
+              "待补充材料", "待核", "放行待核", "完结放行待核",
+              "暂缓", "暂不核定", "暂不评分", "无法评分", "不具备审核条件")),
     ("recheck", ("修改后复审", "修改后再审", "修改后重审", "修改后送审", "补充后复审",
+                 "修改后重新送审", "重新送审",
                  "需修改", "修改后", "复审", "再审", "重审")),
     ("pass", ("直接通过", "审核通过", "予以通过", "准予通过", "通过",
               "可进入下一关", "进入下一关", "可进下一关")),
@@ -7073,14 +7111,28 @@ _VERDICT_NEG = ("不能直接通过", "无法直接通过", "不予通过", "不
 # 「没有严重合规风险」里的风险词不算数：否定前缀一挡，免得报告明明过了却判成风险
 _NEG_PREFIX = ("没有", "未发现", "未见", "不存在", "不涉及", "未出现", "无", "非")
 _ALLOW_RE = re.compile(r"是否允许进入下一关[^\n]{0,24}?(?P<v>不允许|否|允许|是)")
-# 结论标签的两种写法：【最终审核结论】… 与独占一行（可带 markdown 装饰、可带引号）
-# 的「最终审核结论：」。实测 <Mark bold> 导出形态两种都会出现，只认【】会漏。
+# 结论标签的三种写法：
+#   ① 老八关：【最终审核结论】／独占一行「最终审核结论：」
+#   ② 200集专线顶部字段：「报告结论 通过」「本轮结论：…」「最终结论：…」「本关结论 …」
+#   ③ 卡片/表格里的「最终结论」「本关放行」行（新词第五大项修改清单表）
+# 只认①会让 200 集新格式的结论一个字都读不出来（v2.4.18 实测）。
 _VERDICT_LABEL_RE = re.compile(
     r"【(?:最终审核结论|最终结论)】"
     r"|^[ \t>#*\-|]*(?:<Mark[^>]*>)?[ \t*]*(?:最终审核结论|最终结论)"
-    r"[ \t*]*(?:</Mark>)?[ \t]*(?:[：:]|$)",
+    r"[ \t*]*(?:</Mark>)?[ \t]*(?:[：:]|$)"
+    # 新格式：字段可带冒号也可不带，值跟在同行；「最终结论」在表格里常带 tab
+    r"|^[ \t>#*\-|]*(?:报告结论|本轮结论|本关结论|最终结论|本关放行)"
+    r"[ \t]*[：:\t]?[ \t]*",
     re.M,
 )
+# 200集专线独有的顶部字段，作为「这是新格式报告」的可靠信号。老八关审核词
+# 里没有这两个词（已在 8 份老词里逐份核对），所以不会误伤老流程。
+_S200_MARK_RE = re.compile(r"(?:评分汇总|本轮总分)")
+# 新格式结论里常见的放行/阻断直白说法，优先级高于词表：
+# 「本套暂不放行，不允许进入下一关」这类散文写法比字段里的档位词更硬。
+_S200_BLOCK_RE = re.compile(
+    r"(?:不予|暂不|不得|不允许|不|未)(?:放行|进入下一关|进入第|通过本关)"
+    r"|(?:本套|本关|本项目)(?:暂)?不放行")
 _MARK_TAG_RE = re.compile(r"</?Mark[^>]*>")
 # 「未发现严重合规风险」不是风险结论：先把这类否定前置的整段抠掉再判档位。
 # 11-25 电子蝴蝶实测：结论写「直接通过」，紧跟着【主要扣分原因】里一句
@@ -7161,10 +7213,17 @@ def _verdict_of_tail(tail):
 def report_verdict(text):
     """读报告正文自己给出的放行结论，返回 {verdict, allow, allow_blocked, text}。
 
-    只在「整体结论」章节里找（引述上一轮报告的地方也带【最终审核结论】，
-    全文扫会把上次的结论当成这次的）；章节里找不到才退回全文取最后一处。
+    老八关：只在「整体结论」章节里找【最终审核结论】（引述上一轮报告的地方也带
+    这个标签，全文扫会把上次的结论当成这次的），章节里找不到才退回全文取最后一处。
+
+    200集专线（v2.4.18）：新 8 份词没有该标签，用的是「报告结论／本轮结论／
+    最终结论」字段，实测《顶不住》还写成散文「修改后复审……本套暂不放行」。
+    只按老口径会把三档结论全判 unknown，而 unknown 在关卡账本里被当成通过——
+    93 分明写「修改后再审」却放行，是误放行。所以新格式单独走一套识别，
+    且识别不到结论时**不许静默放行**（返回 hold）。
     """
     norm = _MARK_TAG_RE.sub("", _norm_scores(text))
+    is_s200 = bool(_S200_MARK_RE.search(norm))
 
     def _scan(blob, last=False):
         hits = []
@@ -7183,6 +7242,17 @@ def report_verdict(text):
     if m:
         allow = m.group("v") in ("是", "允许")
     verdict = hit[0] if hit else "unknown"
+
+    if is_s200:
+        # 新格式的结论字段在顶部，_scan 取第一处正好是它；表格里的「最终结论」
+        # 行若先出现也无所谓，档位一致。散文式结论（无字段）靠全文找放行说法兜底。
+        if verdict == "unknown":
+            if _S200_BLOCK_RE.search(norm):
+                verdict = "recheck"
+            else:
+                verdict = "hold"  # 认不出结论 ≠ 通过，不许静默放行
+        if _S200_BLOCK_RE.search(norm) and verdict == "pass":
+            verdict = "recheck"  # 字段写通过但正文说不放行，取严的
     return {
         "verdict": verdict,
         "allow": allow,
@@ -7458,6 +7528,11 @@ def recheck_verify(prev_text, new_text, prev_score=None):
     cnt_lines = parse_recheck_lines(new_text)
     cnt = cnt_lines[-1] if cnt_lines else None
     _flat = _norm_scores(new_text)
+    # 200集专线（v2.4.18）：新 8 份词没有【复查对照】章节、没有结尾核对行，
+    # 结论与问题清单都在「修改清单与本关结论」表格里。按老八关模板找这三样
+    # 必然报「缺章节／缺核对行／没读到维度分」，全是机器没认出来，不是稿子
+    # 不合格。这类报告只保留客观算术与逐条对账，不追老结构。
+    _is_s200_recheck = bool(_S200_MARK_RE.search(_flat))
     # 条目数按「行首 复查+序号」数，与 count_item_labels 同源，不再用字符集
     # 逐个 in 判断——那种写法只要序号超出字符集就永远数不过 35。
     marks = len(_ITEM_HEAD_RE.findall(_flat))
@@ -7486,7 +7561,7 @@ def recheck_verify(prev_text, new_text, prev_score=None):
         _p = f"报告里有 {len(cnt_lines)} 处核对行且互相矛盾：{_desc}"
         problems.append(_p)
         hard.append(_p)
-    if not math_ok["dims"]:
+    if not math_ok["dims"] and not _is_s200_recheck:
         # 一条维度分都没读到。多半是模型换了写法（表格、全角、加粗都算），
         # 也可能是压根没写维度分。不核对就放过等于没校验，必须说出来。
         problems.append("没读到各维度得分（【XX】x／y 分、【XX】：x/分、【XX】x 分等写法都认），无法核对总分是否等于维度之和")
@@ -7499,11 +7574,11 @@ def recheck_verify(prev_text, new_text, prev_score=None):
         hard.append(_p)
     # 章节名模型有时写成「【复查对照】」，有时写成「## 三、复查对照」。
     # 只认带方括号的那种会把规范分节的报告误判成缺章节，复查校验天天报红。
-    if "复查对照" not in new_text:
+    if "复查对照" not in new_text and not _is_s200_recheck:
         problems.append("缺【复查对照】章节")
-    if not cnt:
+    if not cnt and not _is_s200_recheck:
         problems.append("缺结尾核对行（复查清单 N 条｜… ｜上次问题 M 条）")
-    else:
+    elif cnt:
         parts = [cnt.get(k) for k in ("fixed", "partial", "unfixed", "unknown")]
         if all(v is not None for v in parts) and sum(parts) != cnt["n"]:
             _p = (f"核对行自相矛盾：{cnt['n']} 条 ≠ "
@@ -8713,6 +8788,83 @@ def gates_doc():
 # 明显不完整的材料（那种分数对改稿没有任何指导意义）。
 _MIN_BODY_CHARS = 1500
 
+# 海外200集第二关的基稿标签。审核词第一大项要求本项目申报表，报告顶部还要
+# 「写明实际文件名」，所以标签里带文件名；其余七个流程不受影响。
+_APPLY_BASE_WORD = "申报表"
+
+
+def auto_apply_base(script_path, cfg=None):
+    """海外200集第二关申报表基稿的自动定位，只在能确定归属时才返回路径。
+
+    审核词原文：「申报表已经在当前对话中提供且能够完整读取的，不要求重复上传；
+    换到其他平台或新对话审核时，应一并提供。」脚本把「当前对话中已提供」落实为
+    送审剧本同目录或工作区 inbox 里能找到的申报表文件。
+
+    归属判定宁可多问一句，也绝不猜一份别部剧的申报表去送审：
+      - 候选 = 文件名含「申报表」＋可读格式＋非空壳，两个目录去重；
+      - 唯一候选：自带剧名线索却与正文对不上时不带；通用名（「申报表.docx」）可带；
+      - 多份候选：只认剧名对得上且仍然唯一的那一份。
+    返回 None 时调用方落到 missing，由 material_sanity 明确要求使用者 --base。
+    """
+    p = Path(script_path)
+    roots = [p.parent]
+    ws = (cfg or {}).get("_workspace")
+    if ws:
+        inbox = Path(ws) / "inbox"
+        try:
+            if inbox.is_dir() and inbox.resolve() != p.parent.resolve():
+                roots.append(inbox)
+        except OSError:
+            pass
+    exts = TEXT_EXT | DOCX_EXT
+    seen, cands = set(), []
+    try:
+        rp_self = str(p.resolve())
+    except OSError:
+        rp_self = ""
+    for d in roots:
+        if not d.is_dir():
+            continue
+        for f in sorted(d.iterdir()):
+            if not f.is_file() or f.suffix.lower() not in exts:
+                continue
+            if _APPLY_BASE_WORD not in f.name or f.name.startswith("~$"):
+                continue
+            try:
+                rp = str(f.resolve())
+                if rp == rp_self or rp in seen or f.stat().st_size < 20:
+                    continue
+            except OSError:
+                continue
+            seen.add(rp)
+            cands.append(f)
+    if not cands:
+        return None
+    title = quota_key(p.name).strip("《》").strip()
+    pairs = [(f, script_stem(f.name)) for f in cands]
+
+    def _generic(stem):
+        # 文件名除了「申报表」没别的剧名线索：如「申报表.docx」「海外200集申报表」。
+        return not stem.replace(_APPLY_BASE_WORD, "").strip(
+            "《》（）() -_—·0123456789集")
+
+    def _titled(stem):
+        return bool(title) and title in stem
+
+    if len(cands) == 1:
+        f, stem = pairs[0]
+        return f if (_generic(stem) or _titled(stem)) else None
+    hit = [f for f, stem in pairs if _titled(stem)]
+    return hit[0] if len(hit) == 1 else None
+
+
+def base_label(declared, i, path):
+    """按声明顺序取基稿标签。申报表按审核词要求带实际文件名，其余逐字不变。"""
+    label = declared[i][1] if i < len(declared) else f"基稿{i + 1}"
+    if label == _APPLY_BASE_WORD:
+        return f"{_APPLY_BASE_WORD}（{Path(path).name}）"
+    return label
+
 
 def material_sanity(body, flow, missing):
     """送审前体检：只拦确定性高的操作失误，返回提示文本，None = 放行。
@@ -8730,6 +8882,13 @@ def material_sanity(body, flow, missing):
                 "截段打出来的分不能作为关卡依据）。")
     if missing:
         want = "、".join(missing)
+        if want == _APPLY_BASE_WORD:
+            return (f"缺申报表基稿：{flow['name']}必须对照本项目申报表（审核词第一大项）。\n"
+                    "  脚本已在剧本同目录和工作区 inbox 找过，没找到能确定归属的申报表。\n"
+                    "  没有调用审核，也没有扣今天的机会。请显式传：\n"
+                    "    --script \"一卡正文路径\" --base \"本项目申报表路径\"\n"
+                    "  或把申报表文件放到与正文同一目录（文件名含「申报表」）。\n"
+                    "  确实没有申报表：加 --force（报告会标注缺基稿，相关项按「无法核实」处理）。")
         return (f"缺基稿：{flow['name']}需要同时提供 {want}，这次没传。\n"
                 "  没有调用审核，也没有扣今天的机会。\n"
                 f"  带上基稿重跑，例如：--base \"{want}的路径\"\n"
@@ -8943,6 +9102,10 @@ def base_scope_mismatch(body, bases):
         return None
     s_lo, s_hi = s_spans[0][0], s_spans[-1][0]
     for label, text in (bases or []):
+        if _APPLY_BASE_WORD in label:
+            # 申报表不是分集正文，里面「第1—10集／第11—200集」是范围说明。
+            # 按分集区间去比对会把合规申报表误判成材料角色错位，直接跳过。
+            continue
         b_spans = _ep_spans(text)
         if not b_spans:
             continue
@@ -9225,14 +9388,25 @@ def cmd_audit(args):
             f"如果那次是复查，这次请带 --recheck 重跑——首审和复查的结论口径不同，"
             f"别把复查当成第一次审")
 
-    # 基稿按声明顺序对应：第一个 --base 就是一卡正文，第二个是二卡正文
+    # 基稿按声明顺序对应：第一个 --base 就是一卡正文，第二个是二卡正文。
+    # 第二关申报表例外：审核词允许「已在当前对话中能完整读取」不重复上传，
+    # 脚本先自动从正文同目录 / 工作区 inbox 带；带不到就落到 missing，由
+    # material_sanity 明确要求使用者 --base，绝不静默按缺基稿送审。
     bases, missing, bases_full = [], [], []
     declared = flow["bases"]
-    for i, bp in enumerate(args.base or []):
+    provided = list(args.base or [])
+    if (not provided and len(declared) == 1
+            and declared[0][1] == _APPLY_BASE_WORD):
+        _auto = auto_apply_base(script_path, cfg)
+        if _auto is not None:
+            provided = [str(_auto)]
+            say(f"[材料] 自动带申报表基稿：{_auto.name}（{_auto.parent}）"
+                "；要指定别的文件请显式 --base \"路径\"。")
+    for i, bp in enumerate(provided):
         p = Path(bp).expanduser()
         if not p.is_file():
             die(f"基稿不存在：{p}")
-        label = declared[i][1] if i < len(declared) else f"基稿{i + 1}"
+        label = base_label(declared, i, p)
         full = read_text(p)
         bases_full.append((label, full))
         # 摘要只改送模型的文本；体检（集号范围重叠）仍用全文，避免误判。
@@ -9942,11 +10116,26 @@ _PREV_HINTS = ("上次", "上轮", "上回", "上一次", "上一版", "先前",
                "基线", "往次", "前次", "同上次", "较上次")
 
 
+# 200集专线（v2.4.18）：新 8 份审核词的总分写法是「评分汇总：…；总分86/100」
+# 「本轮总分：91／100分」，既没有【XX总分】方括号标签，也不在行首。
+# 只认「总分」二字紧邻数字且带 /100 分母的片段；裸的「78／100分」仍然不认
+# ——v2.1.3 那份拒答报告就是被裸分兜底读成 78 分的。片段逐条查前缀，
+# 「上次总分82/100」不收，「总分86/100（较上次 +7）」照收。
+_TOTAL_INLINE_RE = re.compile(
+    r"(?:本轮|本次)?总分\s*[：:]?\s*\d{1,3}(?:\.\d)?\s*[／/]\s*100\s*分?")
+# 「较上次 +7，总分86/100」是本次成绩，只是拿往次做对比；不是引述往次。
+_COMPARE_HINTS = ("较", "比", "相比", "提升", "下降", "回升", "+")
+# 只给新写法的片段判定用：往次词还有「上一轮」「前一轮」这类说法，
+# 不扩全局 _PREV_HINTS，免得改动老八关 labelled 行的既有口径。
+_PREV_INLINE_HINTS = _PREV_HINTS + ("上一轮", "前一轮", "上一回", "上一稿",
+                                   "旧版", "原版")
+
 _SCORE_PATS = (
     r"【[^】\n]*总分】\s*[：:]?\s*(\d{1,3}(?:\.\d)?)\s*(?:分)?\s*[／/]\s*100",
     r"【[^】\n]*总分】\s*[：:]?\s*(\d{1,3}(?:\.\d)?)\s*分",
     r"^[\s\-—•·>#|]*总分\s*[：:]\s*(\d{1,3}(?:\.\d)?)",
     r"^[\s\-—•·>#|]*评分\s*[：:]\s*(\d{1,3}(?:\.\d)?)",
+    r"(?:本轮|本次)?总分\s*[：:]?\s*(\d{1,3}(?:\.\d)?)\s*[／/]\s*100\s*分?",
 )
 
 
@@ -9959,9 +10148,11 @@ def _score_scope(report):
     未达标 @。报告明写「尚未评分」，系统却记了一个成绩。这是最坏的一种错：
     它伪造的是一份看起来正常的记录，事后没人会怀疑。
 
-    所以只留两种行：带【XX总分】括号标签的，和以「总分：」「评分：」开头的。
-    「上次总分：78」以「上次」开头，自然被排除；而「【选题总分】85／100分
-    （较上次 +7）」带括号标签，仍然照收。
+    所以老口径只留两种行：带【XX总分】括号标签的，和以「总分：」「评分：」
+    开头的。「上次总分：78」以「上次」开头，自然被排除；而「【选题总分】
+    85／100分（较上次 +7）」带括号标签，仍然照收。
+    v2.4.18 再收第三种：200集专线的「评分汇总：…；总分86/100」——只把
+    「总分86/100」这一段收进来，逐段检查前缀，引述往次的不收。
     """
     keep = []
     for ln in _norm_scores(report).splitlines():
@@ -9970,23 +10161,43 @@ def _score_scope(report):
         body = ln.strip().lstrip("-—•·>#| \t")
         bracket = "总分】" in ln
         labelled = bool(re.match(r"^(总分|评分)\s*[：:]", body))
-        if not (bracket or labelled):
+        if bracket or labelled:
+            # 引述往次的行整行弃用；带【XX总分】括号标签的行保留——
+            # 「【选题总分】85／100分（较上次 +7）」是本次成绩，不能因为
+            # 括号里提了一句上次就丢掉。
+            if bracket or not any(h in ln for h in _PREV_HINTS):
+                keep.append(ln)
             continue
-        # 引述往次的行整行弃用；带【XX总分】括号标签的行保留——
-        # 「【选题总分】85／100分（较上次 +7）」是本次成绩，不能因为
-        # 括号里提了一句上次就丢掉。
-        if not bracket and any(h in ln for h in _PREV_HINTS):
-            continue
-        keep.append(ln)
+        # 200集专线的新写法：只把「总分86/100」这类片段单独收进来，不收整行。
+        # 逐片段区分「本次成绩」与「引述往次」：提到往次不等于引述往次
+        # （复查报告常写「较上次 +7，总分86/100」），而「上次总分82/100」
+        # 「上轮正式结果（总分82/100）」必须丢——v2.1.3 就是把拒答报告里的
+        # 往次裸分读成本次 78 分，记了一份看起来正常的假记录。
+        dropped_prev = False
+        for m in _TOTAL_INLINE_RE.finditer(ln):
+            piece = m.group(0)
+            before = ln[:m.start()]
+            prev = any(h in before for h in _PREV_INLINE_HINTS)
+            compare = any(c in before for c in _COMPARE_HINTS)
+            if piece.startswith(("本次", "本轮")) or (prev and compare):
+                keep.append(piece)
+                continue
+            if prev and not dropped_prev:
+                dropped_prev = True
+                continue
+            keep.append(piece)
     return "\n".join(keep)
 
 
 def extract_score(report):
     """从报告里抓总分，只做取值，不做规则判断。
 
-    只认**带标签**的写法（【XX总分】/「总分：」/「评分：」），不再拿裸的
-    「x／100分」兜底——裸文本分不清是本次成绩还是引述往次，宁可记成未评分，
-    也不能记一个假分。模型不总是给数字（「暂不形成正式总分」「总分待补」），
+    只认**带标签**的写法（【XX总分】/「总分：」/「评分：」/ v2.4.18 起的
+    「总分86/100」「本轮总分：91／100分」），不再拿裸的「x／100分」兜底——
+    裸文本分不清是本次成绩还是引述往次，宁可记成未评分，也不能记一个假分。
+    200集专线那 8 份审核词规定的就是这种带「总分」标签、带 /100 分母的写法，
+    以前只认老八关的方括号标签，报告出了 86 分却判「本次未出分」。
+    模型不总是给数字（「暂不形成正式总分」「总分待补」），
     这种情况返回 None，记录里显示为未评分，不要伪造 0 分。
     """
     for scope in (_score_scope(report),):
@@ -10003,14 +10214,29 @@ def extract_score(report):
 
 
 def extract_verdict(report):
+    """结论原文，供群消息 / 终端展示。老八关只认【最终审核结论】；
+    200集专线补「报告结论／本轮结论／最终结论／本关结论」字段，
+    取不到时返回空字符串（调用方已有「见报告」兜底，不伪造结论）。
+    """
     m = re.search(r"【最终审核结论】\s*([^\n【]+)", report)
+    if m:
+        return m.group(1).strip()
+    m = re.search(
+        r"(?m)^[ \t>#*\-|]*(?:报告结论|本轮结论|最终结论|本关结论)"
+        r"[ \t]*[：:\t]?[ \t]*([^\n\t|]{1,60})", report)
     return m.group(1).strip() if m else ""
 
 
 def mock_report(flow, filename, chars, nbase, missing, key=""):
     # 总分行按流程的固定标签写（选题/一卡/二卡/完本），与真实报告和机器校验一致。
-    # 不要拿显示名截前两个字——「国外选题」截出来是「国外总分」，校验会对不上。
-    tok = SCORE_TOKENS.get(key) or f"{flow['name'][:2]}总分"
+    # 不要拿显示名截前两个字——「国外选题」截出来是「国外总分」，校验会对不上；
+    # 200集专线截出来更会是「海外总分」，既不是任何一份审核词规定的写法。
+    tok = SCORE_TOKENS.get(key)
+    if not tok:
+        if str(key or "").startswith("s200_"):
+            tok = "200集总分"
+        else:
+            tok = f"{flow['name'][:2]}总分"
     return (
         f"> 模拟模式产出，未实际审核。真实审核请配置 OpenAI Key 后重跑。\n\n"
         f"【审核范围】{filename}，共 {chars:,} 字，基稿 {nbase} 份"

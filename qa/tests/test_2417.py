@@ -9,7 +9,8 @@ canonical 折成老一卡）；单项门槛不脚本硬卡、只在报告体现�
 
 测试分层：
   A 归一：8 个触发词 → s200_*；老叫法仍落老 key；不含 200 集的不受影响
-  B 流程配置：8 流程注册、rubric 文件存在、90 分线、bases 为空
+  B 流程配置：8 流程注册、rubric 文件存在、90 分线、七关默认无基稿
+    （第二关例外：审核词要求本项目申报表，脚本自动带／找不到则要求 --base）
   C 词集文件：tab 分隔、零管道表、首行关卡标题、8 份齐全
   D 关卡隔离：s200 独立线与独立 8 关顺序；老四关逐字不变；首关无前置
   E 老规则不变：老 8 流程 resolve/canonical/关卡顺序断言
@@ -83,7 +84,11 @@ for key in S200_KEYS:
     ok(f.get("rubric") == RUBRIC_FILES[key], f"B rubric {key}", f.get("rubric"))
     ok((SRC / "rubrics" / RUBRIC_FILES[key]).is_file(), f"B 词集文件存在 {key}")
     ok(F.pass_score(f) == 90, f"B 90分线 {key}", F.pass_score(f))
-    ok(not f.get("bases"), f"B 默认无基稿 {key}", f.get("bases"))
+    if key == "s200_card1":
+        ok(f.get("bases") == [("s200_apply", "申报表")],
+           "B 第二关声明申报表基稿", f.get("bases"))
+    else:
+        ok(not f.get("bases"), f"B 默认无基稿 {key}", f.get("bases"))
     ok(key in [a for a in f.get("alias", [])] or len(f.get("alias", [])) > 0,
        f"B 有别名 {key}")
 
