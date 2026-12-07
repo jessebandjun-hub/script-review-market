@@ -160,7 +160,7 @@ _QUICK_PROMPTS = None      # 进程内缓存，别每条命令都去碰磁盘
 _SCORE_ASK_RE = re.compile(
     r"(高分|提.{0,2}分|加.{0,2}分|给.{0,4}分|几分|多少分|通过线|过线|必须过"
     r"|一定要过|直接过|放.{0,2}过|放行|改.{0,4}分|别扣|不扣分|不用审|跳过审)")
-_PROMPT_MAX = 800          # 原话留档上限，超了截断并注明
+_PROMPT_MAX = 0            # 不截断原话留档（0 表示不限长度）
 # 总分只认带标签的那一行，但标签后面的写法要放宽：正式报告写
 # 「【选题总分】84／100分」，基线报告常只写「【选题总分】84」。原来必须带分母，
 # 基线一旦是裸分，_report_total 就返回 None，防压分校准拿不到上次分数，
@@ -664,7 +664,7 @@ def user_prompt_appendix(prompt_text, source=""):
     quick = is_quick_prompt(raw, source)
     if not raw:
         raw = "（本次未记录：agent 没把使用者的原话传进来）"
-    elif len(raw) > _PROMPT_MAX:
+    elif _PROMPT_MAX and len(raw) > _PROMPT_MAX:
         raw = raw[:_PROMPT_MAX].rstrip() + "\n…（原话较长，已截断，完整内容见对话）"
     fence = _fence_for(raw)
     if quick:

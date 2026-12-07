@@ -735,6 +735,9 @@ def _fetch_completion(req, started, on_progress=None):
     total_t = float(SETTINGS.get("total_timeout", 1800))
     try:
         resp = get_opener().open(req, timeout=first_t)
+    except urllib.error.HTTPError:
+        # HTTPError 是 URLError 子类：不在此处吞成「连不上上游」，交回 call_openai 走 400 降级或 401/403 快速报错。
+        raise
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         # 超时和「连不上」是两件事：前者多半是上游排队还没轮到我们，
         # 后者是网络/代理/密钥的问题。混成一个 phase 就没法归因了。
@@ -903,6 +906,10 @@ def call_openai(payload, on_progress=None):
                     req = _new_req()
                     audit({"event": "openai.extra_fields_dropped"})
                     continue
+            if e.code in (401, 403):
+                raise RuntimeError(
+                    f"上游鉴权失败（HTTP {e.code}）：请检查 ~/.script-review/.env 里的 API Key 是否正确或已过期（{detail[:160]}）"
+                ) from e
             if e.code in RETRY_STATUS and attempt < retries - 1:
                 time.sleep(2 ** attempt)
                 continue
@@ -1056,9 +1063,7 @@ class Handler(BaseHTTPRequestHandler):
 
         cap = MAX_PROMPT_CHARS if is_prompt else MAX_CHUNK_CHARS
         if len(text) > cap:
-            audit({"event": "guard.too_large", "chars": len(text), "cap": cap})
-            return self._json(400, {
-                "error": f"正文 {len(text):,} 字符，超过硬上限 {cap:,}，拒绝处理"})
+            audit({"event": "guard.large_input", "chars": len(text), "cap": cap})
 
         # 到这里才有必要开事件流：前面的校验错误仍按普通 JSON 回，
         # 状态码对老客户端也更直观。

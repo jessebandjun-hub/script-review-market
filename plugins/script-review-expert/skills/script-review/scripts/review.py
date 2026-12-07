@@ -570,9 +570,9 @@ def cmd_peek(args):
         except (KeyError, zipfile.BadZipFile, OSError):
             pass
     say("")
-    if n < 1500:
-        say("⚠️  不到 1500 字：送审会被当场拦下（不扣额度、不占当天机会）。")
-        say("   常见原因：扫描件/纯图片、文字全排在图形里、文档只有目录或提纲、"
+    if n == 0:
+        say("⚠️  未读到任何正文文字（0 字）：送审会被拦下（不扣额度、不占当天机会）。")
+        say("   常见原因：空文件、扫描件/纯图片、文字全排在图形里、"
             "存成了没内嵌字体的 PDF 转图。")
         say("")
     head = lines[:max(1, int(args.lines))]
@@ -1204,10 +1204,9 @@ def gates_doc():
     return p.read_text(encoding="utf-8") if p.is_file() else ""
 
 
-# 一卡正文低于这个字数，基本可以断定是片段、粘错或附件选错——真正的一卡正文按集
-# 写，再精简也过不了几千字。宁可拦一次让人确认，也不该拿当天两次机会去验一份
-# 明显不完整的材料（那种分数对改稿没有任何指导意义）。
-_MIN_BODY_CHARS = 1500
+# 不设正文最低字数硬拦（已取消 1500 字下限，仅在 cmd_audit 拦截 0 字空文件），
+# 避免片段、短测试或精简稿被卡在流程门口；保留符号名兼容已有测试与子模块引用。
+_MIN_BODY_CHARS = 0
 
 # 海外200集第二关的基稿标签。审核词第一大项要求本项目申报表，报告顶部还要
 # 「写明实际文件名」，所以标签里带文件名；其余七个流程不受影响。
@@ -1295,7 +1294,7 @@ def material_sanity(body, flow, missing):
     机会 + 一份误导读者的报告），所以宁可拦。
     """
     n = len((body or "").strip())
-    if n < _MIN_BODY_CHARS:
+    if _MIN_BODY_CHARS and n < _MIN_BODY_CHARS:
         return (f"材料太短：正文只有 {n} 字。\n"
                 "  看起来是片段、附件选错了，或者粘贴时被截断。\n"
                 "  没有调用审核，也没有扣今天的机会——改好重跑即可。\n"
@@ -1688,6 +1687,10 @@ def cmd_audit(args):
             except _SseInterruptedError as e:
                 die(f"网关事件流提前结束（已自动重试）：{e}\n"
                     "  请执行 python3 review.py gateway restart 后重跑，本次未占关卡机会。")
+            except RuntimeError as e:
+                if "上游鉴权失败" in str(e):
+                    die(f"{e}\n  改好 ~/.script-review/.env 后跑 python3 review.py gateway restart 再重审（本次未占关卡机会）。")
+                raise
             report = (resp.get("text") or "").strip()
             usage = resp.get("usage") or {}
             _tk = int(usage.get("total_tokens") or 0)
@@ -2224,7 +2227,10 @@ def cmd_doctor(args):
     _base = str(pspec.get("base_url") or "")
     _host = _base.split("//")[-1].split("/")[0] or "接入点"
     reachable, why = probe_openai(pxy, _base)
-    if prov == "openai":
+    if "heliumlabz.com" in _base.lower():
+        _fix = (f"{_host} 是已下线的旧中转域名（v2.1.10 前遗留），请删掉 ~/.script-review/config.yaml "
+                f"或 .env 里手写的 providers/base_url 覆盖项，再跑 gateway restart 与 doctor")
+    elif prov == "openai":
         _fix = (f"当前代理 {netutil.mask(pxy) or '(直连)'} 连不上 {_host} —— 检查代理软件是否启动，"
                 f"或在 gateway.yaml 换一个能出去的端口")
     else:

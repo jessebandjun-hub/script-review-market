@@ -92,9 +92,11 @@ ok(fn(script(21, 60), [("一卡正文", "没有任何集标的一段话。" * 40
 ok(fn("没有任何集标的一段话。" * 40, [("一卡正文", script(1, 7))]) is None,
    "TC-BASE-13 正文认不出集标 → 不拦")
 
-print("\n== 5. 老行为不变 ==")
-ok(R.material_sanity("太短", R.flows_mod.FLOWS["card2"], []) is not None,
-   "TC-BASE-14 正文过短仍然拦（material_sanity 原逻辑没被改坏）")
+print("\n== 5. 字数下限取消与缺基稿拦截 ==")
+ok(R.material_sanity("太短", R.flows_mod.FLOWS["card2"], []) is None,
+   "TC-BASE-14 正文再短只要非空也不再硬拦（已取消 1500 字下限）")
+ok(R.material_sanity("太短", R.flows_mod.FLOWS["card2"], ["一卡正文"]) is not None,
+   "TC-BASE-14b 缺基稿仍然按原逻辑拦下")
 
 print("\n== 6. 接到审前体检上 ==")
 src = (SRC / "scripts" / "review.py").read_text(encoding="utf-8", errors="ignore")

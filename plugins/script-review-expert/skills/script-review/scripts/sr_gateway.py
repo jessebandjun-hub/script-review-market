@@ -189,7 +189,8 @@ def _consume_sse(cfg, resp, payload, started):
         saved = save_partial(cfg, payload, partial, reason=phase or "error")
         if saved:
             say(f"[网关] 已生成的部分已留存：{saved}")
-        raise RuntimeError(f"{label + '：' if label else ''}{msg}")
+        prefix = f"{label}：" if (label and not msg.startswith(label)) else ""
+        raise RuntimeError(f"{prefix}{msg}")
     if result is None:
         raise _SseInterruptedError("网关没有返回结果（事件流提前结束，可能是网关进程退出了）")
     return result

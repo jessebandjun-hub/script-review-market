@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.4.20",
-  "issued_at": "2026-12-04T21:41:59+08:00",
+  "version": "2.4.21",
+  "issued_at": "2026-12-07T12:09:18+08:00",
   "issuer": "sandy",
-  "notes": "v2.4.20：批次 3 代码模块化重构（纯结构拆分，不改任何审核业务逻辑与 CLI 接口）。\n\n一、将原 ~12,450 行单文件 scripts/review.py 按职责拆分为 5 个独立受签子模块 + 门面主编排：\n  1) scripts/sr_updater.py：自更新、GitHub API 断流重试、版本闸门与审核词独立更新；\n  2) scripts/sr_gateway.py：本地网关启停与探活、SSE 流式消费与重连、企微推送与配置；\n  3) scripts/sr_space.py：WorkBuddy 资料库同步、主表与当日清单、积压补推、问题上报与样本归档；\n  4) scripts/sr_gate.py：账号额度与加额码、关卡状态机、防改名分桶与云端关卡账本；\n  5) scripts/sr_report.py：报告总分与结论判读、复查对账、算术/格式校验、200 集版式/时间归一与三件套落盘；\n  6) scripts/review.py：保留核心配置、剧本解析、cmd_audit / cmd_doctor / main 入口，通过 _ReviewFacade 与完整符号 re-export 保持 100% 向后兼容。\n二、安全与完整性：新增 5 个 sr_*.py 全部纳入 Ed25519 受签清单（15 个受签文件）。\n三、边界不变：SKILL.md、18 份审核词（仍 2026-11-12.9）、90 分通过线、配额、关卡规则及全部 CLI/报告格式一字未动。",
+  "notes": "v2.4.21：全面取消卡流程字数限制、锁定报告全文原样输出与巡检稳定性修复。\n\n一、取消流程/输出字数与字符数硬限制：\n  1) 送审正文不再设 1500 字最低硬拦（_MIN_BODY_CHARS=0，仅拦截 0 字空文件）；\n  2) 对话输出报告取消 8000 字截断，并明确优先于平台 50–70 行回复限制、禁止压缩/改写报告；\n  3) 网关取消 60 万/2 万字符 HTTP 400 硬拒收（仅审计记录 guard.large_input）；\n  4) 送审原话留档取消 800 字截断（_PROMPT_MAX=0）。\n二、巡检稳定性修复：\n  1) gateway/server.py 放行 HTTPError（不再被吞成「连不上上游」），401/403 立即提示检查 API Key；\n  2) sr_gateway._consume_sse 去除「连不上上游：连不上上游：」重复前缀；\n  3) cmd_doctor 识别已下线的 heliumlabz.com 域名并给出清理覆盖项提示。",
   "policy": {
     "quota": {
       "total": 0,
@@ -32,21 +32,21 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "937c6bd30320a81edb765515ea07ad2cfa3d33afbbae7d1559e461a8a6ccc079",
+    "scripts/review.py": "fbf0a18532073a67bd39e299b0a3f55bee828724f3ebd9099ee104242a09063d",
     "scripts/sr_updater.py": "b0905fdabe71e58d440ad74cba836c3e5b1451d4f285173e06fdbbb717d3fd86",
-    "scripts/sr_gateway.py": "868f05c924cd1556f07a2038575b820687dbe59e29fc67f0118af8301a76c05c",
+    "scripts/sr_gateway.py": "f37467285d8e373a51080f053cfb372ce8c8b4ebb1726f9004f8ca5f601519b1",
     "scripts/sr_space.py": "dd750edcfe205601d27103fee69908e2b260d94b07f333c9f199583611623ffc",
     "scripts/sr_gate.py": "d9a70fe391331abc3208744ce43d21aca3c871e465696186ac7de88838252026",
-    "scripts/sr_report.py": "dd65db5542457e76297e9b6133432022fa8bc62da8f516af7bbab6674519ada8",
+    "scripts/sr_report.py": "edd92109451c576715a7045fdbc3d46f5a033d7b78fba6bb35ffff0de6bda134",
     "scripts/ed25519.py": "a0a6351e24b9652c37f3b7f43930018f568db71c57aa260d5c9b3e154aa29f30",
     "scripts/policy_guard.py": "9173ae3b36dc6dbc4c9fb7cc3542804e7f1414502296ae080b15a42e010cae5f",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "dd04a59e8b23c4160dc2c21c9e01b5233b6ac47dd871d7c4fe0956b08980aea3",
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
-    "gateway/server.py": "c9c03efa91c1d55079ebf2287d75480b0a1e307a9032036949bcd5740442e624",
+    "gateway/server.py": "20347b9a0cdbf071d16e19ac18180ac860b6fbc46b3f37580bdf6a92fe926e7e",
     "gateway/gateway.yaml": "b411fe33e33be225f1d266234a89ee8a4771ee54b246ad2fbdaeef8ada77238b",
-    "SKILL.md": "b11a7924bdfc1c463ea8aaa619106ab7c9a3974eddd19c0e8d437e87c1ab34e4"
+    "SKILL.md": "0a30f40b2eecbeb3135fe4679c3a23e33391bab91dc5c187a919887859a040fe"
   },
   "rubrics": {
     "set_version": "2026-11-12.9",
