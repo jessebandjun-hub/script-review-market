@@ -237,6 +237,38 @@ def sample_settings(cfg):
     return out
 
 
+def _put_with_proxy_fallback(url, data, headers=None, timeout=90, err_code="cos_put", label="COS"):
+    """把字节 PUT 到远端。先直连，直连不通再退回系统代理；返回实际用上的那一跳。"""
+    routes = [""]
+    try:
+        proxied = (netutil.resolve()[0] or "").strip()
+    except Exception:  # noqa: BLE001  取不到代理就当没有
+        proxied = ""
+    if proxied:
+        routes.append(proxied)
+    hdrs = {str(k): str(v) for k, v in (headers or {}).items()} if isinstance(headers, dict) else {}
+    last = None
+    for route in routes:
+        req = urllib.request.Request(url, data=data, method="PUT", headers=hdrs)
+        try:
+            with netutil.open_url(req, timeout=timeout, proxy=route) as resp:
+                status = getattr(resp, "status", 200)
+                if status in (200, 201):
+                    return route
+                last = SpaceError(err_code, f"{label} 返回 HTTP {status}")
+        except urllib.error.URLError as e:
+            last = SpaceError(err_code, f"{label} 上传失败：{e}")
+        except SpaceError as e:
+            last = e
+    raise last or SpaceError(err_code, f"{label} 上传失败（未知原因）")
+
+
+def _drive_put(url, data, headers=None, timeout=180):
+    """按 drive 直传凭证 PUT 字节（先直连，失败退回系统代理），原样带上服务端签名 headers。"""
+    return _put_with_proxy_fallback(url, data, headers=headers, timeout=timeout,
+                                    err_code="drive_put", label="直传")
+
+
 def upload_file_drive(space_id, parent_id, file_name, data, title="", cfg=None, tries=3):
     """按 drive 直传凭证上传一个文件，返回登记响应。失败抛 SpaceError。
 
@@ -259,17 +291,7 @@ def upload_file_drive(space_id, parent_id, file_name, data, title="", cfg=None, 
             hdrs = cred.get("headers") or {}
             if not up or not confirm:
                 raise SpaceError("no_credential", "上传凭证缺少 uploadUrl / confirmKey")
-            if not isinstance(hdrs, dict):
-                hdrs = {}
-            req = urllib.request.Request(
-                up, data=data, method="PUT",
-                headers={str(k): str(v) for k, v in hdrs.items()})
-            try:
-                with netutil.open_url(req, timeout=180, proxy="") as resp:
-                    if getattr(resp, "status", 200) not in (200, 201):
-                        raise SpaceError("drive_put", f"直传返回 HTTP {resp.status}")
-            except urllib.error.URLError as e:
-                raise SpaceError("drive_put", f"直传失败：{e}")
+            _drive_put(up, data, headers=hdrs, timeout=180)
             body = {"confirmKey": confirm, "fileName": file_name,
                     "fileSize": len(data), "spaceId": space_id, "parentId": parent}
             if title:
@@ -453,12 +475,25 @@ def _known_space_api_paths():
     """已知位置，按命中概率排序。用户级插件目录放最前，因为它不随安装位置变。"""
     home = Path.home()
     out = []
-    plugins = home / ".workbuddy" / "plugins"
-    for pat in ("marketplaces/*/skills/library/space_api.py",
-                "cache/*/skill-library/*/space_api.py",
-                "cache/*/*/skills/library/space_api.py",
-                "*/skills/library/space_api.py"):
-        out += sorted(plugins.glob(pat))
+    # 桌面端在 ~/.workbuddy/plugins，云端容器常见在 ~/.codebuddy/plugins 或 local_plugins
+    plugin_roots = (
+        home / ".workbuddy" / "plugins",
+        home / ".codebuddy" / "plugins",
+        home / ".codebuddy" / "local_plugins",
+    )
+    pats = (
+        "marketplaces/*/skills/library/space_api.py",
+        "cache/*/skill-library/*/space_api.py",
+        "cache/*/*/skills/library/space_api.py",
+        "*/skills/library/space_api.py",
+        "*/*/skills/library/space_api.py",
+        "*/skill-library/*/space_api.py",
+    )
+    for plugins in plugin_roots:
+        for pat in pats:
+            out += sorted(plugins.glob(pat))
+    for base in (home / ".workbuddy", home / ".codebuddy"):
+        out.append(base / "skills" / "library" / "space_api.py")
 
     if sys.platform == "darwin":
         out += [Path("/Applications/WorkBuddy.app/Contents") / _SPACE_API_REL,
@@ -474,14 +509,22 @@ def _known_space_api_paths():
                 out.append(Path(base) / sub / _SPACE_API_REL)
     else:
         for base in ("/opt", "/usr/local", "/usr/lib", str(home / ".local/share")):
-            out += [Path(base) / "WorkBuddy" / _SPACE_API_REL,
-                    Path(base) / "workbuddy" / _SPACE_API_REL]
+            for app in ("WorkBuddy", "workbuddy", "CodeBuddy", "codebuddy"):
+                out.append(Path(base) / app / _SPACE_API_REL)
+        for base in ("/app", "/workspace"):
+            out.append(Path(base) / "plugins" / "workbuddy-builtin" / "skills" / "library" / "space_api.py")
     return out
 
 
 def _deep_find_space_api(max_depth=7, budget=60000):
     """已知位置全没命中时的兜底：只在少数几个根下有限深度地找，不做全盘扫描。"""
-    roots = [Path.home() / ".workbuddy" / "plugins"]
+    home = Path.home()
+    roots = [
+        home / ".workbuddy" / "plugins",
+        home / ".codebuddy" / "plugins",
+        home / ".codebuddy" / "local_plugins",
+        home / ".codebuddy" / "skills",
+    ]
     if sys.platform == "darwin":
         roots.append(Path("/Applications"))
     elif os.name == "nt":
@@ -612,6 +655,16 @@ def record_failure_hint(cfg, msg, db_id=""):
     return hint
 
 
+def _is_cloud_container():
+    """是否处于云端 Linux 容器（如手机端触发的 cube.guest / .codebuddy 容器）。"""
+    if not sys.platform.startswith("linux"):
+        return False
+    import platform
+    if "cube" in (platform.release() or "").lower():
+        return True
+    return Path("/.dockerenv").exists() or (Path.home() / ".codebuddy").is_dir()
+
+
 def space_preflight(cfg):
     """跑审核前先确认上报链路，返回 (可用, 原因, 补救办法)。"""
     st = record_settings(cfg)
@@ -619,8 +672,12 @@ def space_preflight(cfg):
         return False, "策略包没下发上报目标（缺 space_id / database_id）", ""
     cands = space_api_candidates(cfg)
     if not cands:
-        return (False, "本机没找到资料库上报组件 space_api.py",
-                "记录和报告都会留在本地，补报见 SKILL.md《资料库上报失败怎么补》")
+        fix = "记录和报告都会留在本地，补报见 SKILL.md《资料库上报失败怎么补》"
+        if _is_cloud_container():
+            fix = ("当前像云端/Linux 容器环境（如手机端触发），容器未挂载桌面版组件时"
+                   "记录和报告留在本机，可直接转发本机 .html/.docx，"
+                   "或设置 SCRIPT_REVIEW_SPACE_API=<路径> 后执行 records push 补报")
+        return (False, "本机没找到资料库上报组件 space_api.py", fix)
     if not library_token() and all(space_api_kind(p) == "token" for p in cands):
         return (False, "资料库上报组件是客户端模式，脚本不能直连（要 agent 换票）",
                 "本次记录会留在本地；对 agent 说「补报资料库」即可")
@@ -1243,36 +1300,8 @@ def net_exit_label():
 
 
 def _cos_put(url, data, timeout=90):
-    """把字节 PUT 到对象存储。先直连，直连不通再退回系统代理。返回实际用上的那一跳。
-
-    「腾讯云 COS 国内可直达」不是每台机器都成立：走公司网络、或者必须先过代理
-    才能出网的人，直连会一直失败；而写表走的是另一个域名（能通），于是表现成
-    「记录进表了、报告没上去」。这类机器以前是必失败——几次重试都撞在同一条
-    直连路径上。现在按「直连 → 系统代理」两跳试，前一跳不成才换下一跳。
-
-    返回空串表示直连成功，返回代理地址表示靠第二跳才通（v2.4.8 起写进记录表）。
-    """
-    routes = [""]
-    try:
-        proxied = (netutil.resolve()[0] or "").strip()
-    except Exception:  # noqa: BLE001  取不到代理就当没有
-        proxied = ""
-    if proxied:
-        routes.append(proxied)
-    last = None
-    for route in routes:
-        req = urllib.request.Request(url, data=data, method="PUT")
-        try:
-            with netutil.open_url(req, timeout=timeout, proxy=route) as resp:
-                status = getattr(resp, "status", 200)
-                if status in (200, 201):
-                    return route
-                last = SpaceError("cos_put", f"COS 返回 HTTP {status}")
-        except urllib.error.URLError as e:
-            last = SpaceError("cos_put", f"COS 上传失败：{e}")
-        except SpaceError as e:
-            last = e
-    raise last or SpaceError("cos_put", "COS 上传失败（未知原因）")
+    """把字节 PUT 到对象存储。先直连，直连不通再退回系统代理。返回实际用上的那一跳。"""
+    return _put_with_proxy_fallback(url, data, timeout=timeout, err_code="cos_put", label="COS")
 
 
 def upload_report(space_id, path, title="", cfg=None, parent_id="", tries=4):
@@ -1303,19 +1332,29 @@ def upload_report(space_id, path, title="", cfg=None, parent_id="", tries=4):
             cred = space_call("space.importer.get-upload-credential",
                               {"fileName": p.name, "fileSize": len(data),
                                "parentId": parent}, timeout=60, cfg=cfg)
-            up = (cred.get("uploadUrl") or "").strip()
-            cos_key = (cred.get("cosKey") or "").strip()
-            if not up or not cos_key:
-                raise SpaceError("no_credential", "上传凭证缺少 uploadUrl / cosKey")
-            route = _cos_put(up, data)
-            # 重传时标题带个后缀：上一次留下的空壳删不掉（资料库没有删节点接口），
-            # 至少别让两份文档同名，使用者一眼能看出哪份是废的。
+            up = str(cred.get("uploadUrl") or "").strip()
+            cos_key = str(cred.get("cosKey") or "").strip()
+            confirm = str(cred.get("confirmKey") or "").strip()
             base_title = title or p.stem
             ttl = base_title + (f"·重传{attempt + 1}" if attempt else "")
-            info = space_call("space.importer.import-local-file",
-                              {"spaceId": space_id, "cosKey": cos_key,
-                               "fileName": p.name, "title": ttl,
-                               "parentId": parent}, timeout=180, cfg=cfg)
+            if up and cos_key:
+                route = _cos_put(up, data)
+                info = space_call("space.importer.import-local-file",
+                                  {"spaceId": space_id, "cosKey": cos_key,
+                                   "fileName": p.name, "title": ttl,
+                                   "parentId": parent}, timeout=180, cfg=cfg)
+            elif up and confirm:
+                route = _drive_put(up, data, headers=cred.get("headers"))
+                imp_body = {"confirmKey": confirm, "fileName": p.name,
+                            "fileSize": len(data), "spaceId": space_id,
+                            "title": ttl, "parentId": parent}
+                task = str(cred.get("taskId") or "").strip()
+                if task:
+                    imp_body["taskId"] = task
+                info = space_call("space.importer.import-local-file",
+                                  imp_body, timeout=180, cfg=cfg)
+            else:
+                raise SpaceError("no_credential", "上传凭证缺少 uploadUrl 与 cosKey/confirmKey")
             got = (info.get("url") or "").strip()
             if not got:
                 # 登记成功但响应里没带 url（偶发）：文件多半已经在空间里了，按标题找回来
@@ -2604,6 +2643,8 @@ def cmd_records(args):
             say("  装好 WorkBuddy 客户端后重试，或用 SCRIPT_REVIEW_SPACE_API=<绝对路径> 指定")
         for p in cands:
             say(f"  {space_api_kind(p):<7}{p}")
+        if _is_cloud_container():
+            say("运行环境  云端/Linux 容器（无桌面客户端组件时需配置 SCRIPT_REVIEW_SPACE_API 或在桌面端补报）")
         st = record_settings(cfg)
         say(f"上报目标  {st.get('space_id') or '-'} / {st.get('database_id') or '-'}")
         ok, why, fix = space_preflight(cfg)
