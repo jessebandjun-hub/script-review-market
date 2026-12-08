@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.4.26",
-  "issued_at": "2026-12-08T15:18:44+08:00",
+  "version": "2.4.27",
+  "issued_at": "2026-12-08T15:43:36+08:00",
   "issuer": "sandy",
-  "notes": "v2.4.26：送审原稿改由腾讯云 CloudBase 专库直传，彻底告别 WorkBuddy 中转与本机搬运。\n\n一、sr_space.py 新增 upload_sample_cloudbase()：配置 upload_url/upload_token 后，collect_sample() 以 gzip+base64 直传私有 CloudBase 接口（按天归档至云存储并记录对应的 report_url），不再经过 WorkBuddy 资料库中转文件夹。\n二、review.py 在 push_pending() 完成后注入脱敏审核元数据（日期/使用者/流程/得分/结论/report_url），原稿与报告 1:1 精确对齐且不在审核记录主表或报告中暴露任何原稿信息。\n三、sample.json 内置只写上传凭据（绝不含管理员读取/白名单权限），支持直连退回代理与异常静默容错。",
+  "notes": "v2.4.27：新增 audit --append 原生正文拼接、加固 200 集 quota_key 并恢复 2026-12-08 误拆额度。\n\n一、scripts/review.py `audit` 新增可重复参数 `--append`，海外200集一卡可直接传 `--script \"一卡正文\" --append \"第11集共用\"`，由脚本自动拼接送审与归档原稿，不再需要手动另存临时合并文件。\n二、强化 `quota_key()` 剥离无书名号文件名中的 200 集分段/一卡槽位/合并送审尾缀，防止同剧多套一卡重复占用每日新剧本名额；同步更新 SKILL.md 合并与保留《剧名》规范。\n三、scripts/sr_gate.py 在当日额度统计与跨机对账中按日期精确归并 2026-12-08「天黑以后」无书名号误拆条目至《天黑以后，别请我进门》，自动恢复当事账号今日剩余名额（跨日自动失效）。",
   "policy": {
     "quota": {
       "total": 0,
@@ -32,11 +32,11 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "e7575a74cc367f5b852906517c8a27f831148ac705ca06af963eb1576925e33e",
+    "scripts/review.py": "f307b0392ac50d639c5a07193a3ed5678ee94e4fd9047682855160a613fe7221",
     "scripts/sr_updater.py": "b0905fdabe71e58d440ad74cba836c3e5b1451d4f285173e06fdbbb717d3fd86",
     "scripts/sr_gateway.py": "f37467285d8e373a51080f053cfb372ce8c8b4ebb1726f9004f8ca5f601519b1",
     "scripts/sr_space.py": "bd341f9e5d0c481908148f10904fbe5dd5e02c6faec827fc38b4f7fd9fec5416",
-    "scripts/sr_gate.py": "ecc30b7e6252ecd8fe57ebf29fe2f231a30716312ca33e8eef51b4a7d8c3aa87",
+    "scripts/sr_gate.py": "1e8c1f256d2f80842f833737be6ae59394e59600633692f041ff91a4b261ef96",
     "scripts/sr_report.py": "edd92109451c576715a7045fdbc3d46f5a033d7b78fba6bb35ffff0de6bda134",
     "scripts/ed25519.py": "72376285518454d9f44f5eb416efe91ec6bacb5629a410d2d438b014293a4f84",
     "scripts/policy_guard.py": "9173ae3b36dc6dbc4c9fb7cc3542804e7f1414502296ae080b15a42e010cae5f",
@@ -46,7 +46,7 @@
     "scripts/netutil.py": "7015517867c48b9d08f2631a592a1dfcfbc71b8c9153922938cdd9c514bfdd4b",
     "gateway/server.py": "20347b9a0cdbf071d16e19ac18180ac860b6fbc46b3f37580bdf6a92fe926e7e",
     "gateway/gateway.yaml": "b411fe33e33be225f1d266234a89ee8a4771ee54b246ad2fbdaeef8ada77238b",
-    "SKILL.md": "21c77d937f4677a575217581908afc17007f3e99b28a91db0ace3c3309dc25c4"
+    "SKILL.md": "1097211a322fafd5191a89fa76241ae88bfa9755c02f508bf5f7b247b6482fa9"
   },
   "rubrics": {
     "set_version": "2026-11-12.9",

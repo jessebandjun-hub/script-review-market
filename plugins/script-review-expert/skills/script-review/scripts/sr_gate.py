@@ -166,6 +166,21 @@ def quota_identity(cfg):
 # 查不到（没网、没权限、客户端模式、老记录没写 uid）就只算本地，绝不拦人。
 _DAY_SCRIPTS_MEM = {}
 
+# v2.4.27 历史误拆额度归并修复表：{(YYYY-MM-DD, quota_key): 真实剧名主键}
+# 仅对 2026-12-08 当天「天黑以后-海外200集一卡02/03-第1至11集-合并送审」误拆为多个新剧本生效，
+# 自动归并回《天黑以后，别请我进门》，使本机与云端对账均收敛为 1/2，跨日自动失效。
+_QUOTA_KEY_REMAP = {
+    ("2026-12-08", "天黑以后"): "《天黑以后，别请我进门》",
+}
+
+
+def _quota_day_key(raw_name, day):
+    v = str(raw_name or "").strip()
+    if not v:
+        return ""
+    k = quota_key(v) or v
+    return _QUOTA_KEY_REMAP.get((str(day or "")[:10], k), k)
+
 
 def remote_day_scripts(cfg=None, uid=None, day=None):
     """远端：这个账号今天审过的剧本标识集合。
@@ -195,7 +210,7 @@ def remote_day_scripts(cfg=None, uid=None, day=None):
                 if str(r.get("账号UID") or "").strip() != tag:
                     continue
                 name = str(r.get("剧本文件") or "").strip()
-                key = quota_key(name) or str(r.get("文件指纹") or "").strip()
+                key = _quota_day_key(name, day) or str(r.get("文件指纹") or "").strip()
                 if key:
                     out.add(key)
     except SpaceError as e:
@@ -244,7 +259,7 @@ def quota_state(cfg, user=None):
             "SELECT DISTINCT COALESCE(NULLIF(stem,''), file) FROM usage"
             " WHERE user=? AND day=? AND COALESCE(NULLIF(status,''),'done')='done'",
             (user, today)).fetchall()
-        scripts_today = sorted({_norm_key(r[0]) for r in today_keys if _norm_key(r[0])})
+        scripts_today = sorted({_quota_day_key(r[0], today) for r in today_keys if _quota_day_key(r[0], today)})
     # 跨机对账：同一账号在别的电脑上今天已经审过的剧本，也要占今天的名额。
     # 这一句就是「换台电脑还有额度」的补丁：本地没有、远端有，合起来才完整。
     remote_today = remote_day_scripts(cfg)
@@ -426,8 +441,10 @@ def check_quota(cfg, quiet=False, user=None, stem=None):
     ds_eff = st["daily_scripts_eff"] or ds
     extra = f"（含追加 {ds_eff - ds}）" if ds_eff > ds else ""
     if ds_eff and stem and st["mode"] == "script":
+        _today_str = datetime.now().strftime("%Y-%m-%d")
+        _stem_eff = _quota_day_key(stem, _today_str)
         today_stems = set(st["scripts_today"])
-        if stem not in today_stems and len(today_stems) >= ds_eff:
+        if _stem_eff not in today_stems and len(today_stems) >= ds_eff:
             hit.append(f"今日剧本额度已用完（每天最多 {ds_eff} 个新剧本{extra}，"
                        f"今日已审 {len(today_stems)} 个：{'、'.join(sorted(today_stems))}）。"
                        "明天名额重新计算；当天已审过的剧本可继续走后续关卡")

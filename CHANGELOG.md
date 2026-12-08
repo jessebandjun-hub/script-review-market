@@ -2,6 +2,11 @@
 
 > 仅记录已实现并上线的功能与口径变更（不进分发包）；最新发版说明见 `policy/policy.yaml`。
 
+## v2.4.27（已正式发布）
+- **`audit --append` 原生正文拼接**：`scripts/review.py` `cmd_audit()` 新增 `--append`（可重复），支持在保留 `--script` 原始文件名（含《剧名》与一卡编号）的前提下将第 11 集（共用）等附带文件拼入送审正文与原稿归档，`flow_material_guard()` 与 `SKILL.md` 同步引导优先使用 `--append` 或原样保留完整《剧名》。
+- **200 集 `quota_key()` 无书名号兜底**：新增 `_QUOTA_S200_TAIL` 剥离 `-海外200集一卡02` / `-第1至11集` / `-合并送审` 等尾缀，防止无书名号合并临时文件将同一部剧拆成多个每日新剧本名额。
+- **2026-12-08 误拆额度代码层恢复**：`scripts/sr_gate.py` 新增 `_QUOTA_KEY_REMAP` 与 `_quota_day_key()`，在 `remote_day_scripts()`、`quota_state()` 与 `check_quota()` 中仅对 `2026-12-08` 将无书名号「天黑以后」误拆记录精确归并回《天黑以后，别请我进门》，自动恢复当事账号当日剩余名额且跨日自动失效。
+
 ## v2.4.26（已正式发布）
 - **原稿直传腾讯云 CloudBase，告别中转与本机搬运**：`scripts/sr_space.py` 新增 `upload_sample_cloudbase()`，`sample.json` 默认指向腾讯云 CloudBase 环境 `zhenlaihepai-d0gi2w1r022167bf2` 只写 `/upload` 接口（`gzip+base64` 压缩 + `X-Upload-Token`，零 WorkBuddy 中转写操作），`collect_sample()` 保持 4 参签名与静默容错。
 - **原稿与报告 1:1 实时对齐**：`scripts/review.py` 在 `push_pending()` 拿到 `report_url` 后通过 `cfg["_sample_meta"]` 传入送审时间/使用者/流程/得分/结论/`report_url`；CloudBase 按 `scripts/YYYY-MM-DD/` 存原稿并在管理员白名单短信验证看板（`/script-archive-admin/`）中实现 1:1 对照查看。

@@ -483,6 +483,15 @@ def script_stem(name):
 # 没书名号的退回 script_stem，再顺手把「第01集」这类分集尾缀剥掉。
 _BOOK_TITLE = re.compile(r"《([^》]{1,80})》")
 _EP_TAIL = re.compile(r"([-_ ]*第?\d{1,4}[集话])+$")
+# 无书名号时额外剥离 200 集分段/一卡槽位/合并送审后缀（v2.4.27），
+# 防止同剧多套一卡（如「天黑以后-海外200集一卡02-第1至11集-合并送审」）被拆成多个新剧本。
+_QUOTA_S200_TAIL = re.compile(
+    r"([-_ ]*(?:合并送审|合并稿|合并版|送审稿|送审版))+$"
+    r"|([-_ ]*第?\d{1,3}\s*(?:至|到|-|—|–|~|～)\s*\d{1,3}\s*[集话])+$"
+    r"|([-_ ]*(?:海外|国内)?\s*200\s*集\s*(?:申报表|一卡|二卡|三卡)?\s*(?:0?[1-9]|10)?)+$"
+    r"|([-_ ]*(?:一卡|二卡|三卡)\s*(?:0?[1-9]|10))+$"
+    r"|(#(?:0?[1-9]|10))+$"
+)
 
 
 def quota_key(name):
@@ -498,9 +507,11 @@ def quota_key(name):
     if m:
         return f"《{m.group(1).strip()}》"
     out = base
-    for _ in range(3):
-        new = _EP_TAIL.sub("", out).strip()
-        if new == out or not new:
+    for _ in range(8):
+        new = _QUOTA_S200_TAIL.sub("", out).strip()
+        if new == out:
+            new = _EP_TAIL.sub("", out).strip()
+        if not new or new == out:
             break
         out = new
     return out or base
@@ -1339,8 +1350,8 @@ def flow_material_guard(key, flow, script_path, base_paths=None, user_prompt="")
         if len(bpaths) > 1 or any(("11集" in n or "第11" in n or "共用" in n) for n in bpaths):
             return ("材料组合错误：海外200集一卡只需 1 份 --base（本项目申报表）。\n"
                     "  第 11 集（共用）若放在 --base 会被模型当成基稿拒评分。\n"
-                    "  没有调用审核，也没有扣今天的机会。请把第 1–10 集与第 11 集（共用）"
-                    "合并成一个文件传给 --script，--base 只传申报表。\n"
+                    "  没有调用审核，也没有扣今天的机会。请用 --append \"第11集路径\" 由脚本自动拼接正文"
+                    "（或保留原《剧名》合并成一个文件传给 --script），--base 只传申报表。\n"
                     "  确实要强行送审：加 --force。")
     return None
 
@@ -1399,6 +1410,20 @@ def cmd_audit(args):
     body = read_text(script_path)
     if not body.strip():
         die(f"正文为空或无法读取：{script_path}")
+    append_paths = []
+    for ap_raw in (getattr(args, "append", None) or []):
+        ap = Path(ap_raw).expanduser()
+        if not ap.is_file():
+            die(f"追加正文不存在：{ap}")
+        part = read_text(ap)
+        if not part.strip():
+            die(f"追加正文为空或无法读取：{ap}")
+        append_paths.append(ap)
+        body = body.rstrip() + "\n\n" + part.lstrip()
+    if append_paths:
+        say(f"[材料] 已将 {len(append_paths)} 份追加正文拼接至送审正文："
+            + "、".join(p.name for p in append_paths)
+            + f"（项目归属保留主文件：{script_path.name}）")
 
     # 复查：同一份稿子第二次及以后送审。--recheck 主动开，--prev-report 指定基线。
     # 二卡/完本找到上次报告时只提示、不自动切换——首审和复查的价格、结论口径都不同，
@@ -2735,6 +2760,8 @@ def main():
     p = sub.add_parser("audit", help="按流程审核：选题 / 一卡 / 二卡 / 全本")
     p.add_argument("--flow", required=True, help="流程：编号 1-8、英文 id 或中文（如「国外二卡」「国内二卡」）")
     p.add_argument("--script", required=True, help="待审正文路径")
+    p.add_argument("--append", action="append",
+                   help="追加拼进待审正文的文件路径，可多次传（如海外200集一卡把第11集共用拼进正文，保留 --script 原文件名与《剧名》）")
     p.add_argument("--base", action="append", help="基稿路径，可多次传（顺序：一卡、二卡）")
     p.add_argument("--base-digest", action="store_true",
                    help="基稿走脚本确定性摘要（≤1500字，不调模型）；200集分段关跨关核对用")
