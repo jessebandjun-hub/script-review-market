@@ -9,7 +9,7 @@
 | 路径 | 角色 | 规则 |
 |---|---|---|
 | `dev-skill-20261031/` 顶层（`scripts/`、`gateway/`、`rubrics/`、`rules/`、`policy/policy.yaml`、`SKILL.md`、`AGENT.md`） | **唯一权威源码** | 所有业务逻辑与文档改动只在顶层完成；顶层 `scripts/policy_guard.py` 必须保持 `DISTRIBUTION_MODE = False`。 |
-| `dev-skill-20261031/build/`（`policy_tool.py`、`publish.py`、`release_pipeline.py`、`tests/`） | **签名、打包、发布与测试权威目录** | 新增或修改测试只动 `build/tests/`；`AGENT.md`、`build/`、`qa/`、`CHANGELOG.md` 均**不会**打进用户分发包。 |
+| `dev-skill-20261031/build/`（`policy_tool.py`、`publish.py`、`release_pipeline.py`、`ops_archive.py`、`ops_patrol.py`、`tests/`） | **签名、打包、发布、运维与测试权威目录** | 新增或修改测试只动 `build/tests/`；`ops_archive.py`（归档）与 `ops_patrol.py`（`巡检任务执行` 总入口）仅发布方单机运行；`AGENT.md`、`build/`、`qa/`、`CHANGELOG.md` 均**不会**打进用户分发包。 |
 | `dev-skill-20261031/plugins/script-review-expert/` | **插件镜像与专家定义** | `skills/script-review/` 与 `qa/tests/` 为镜像副本，**禁止直接手改**，统一用 `release_pipeline.py sync` 同步；专家人设 `agents/script-review-expert.md` 可在此编辑后随 `sync --market` 同步。 |
 | `~/WorkBuddy/script-review-market/` | **私有市场 Git 仓库** | 分发仓（Remote: `jessebandjun-hub/script-review-market`），通过 `sync --dist-mode --market` 对齐，通过 `build/publish.py` 发布。 |
 | 本机 3 处安装位 | **运行态插件/技能目录** | `~/.workbuddy/skills/script-review`、`~/.workbuddy/plugins/marketplaces/my-experts/plugins/script-review-expert/skills/script-review`、`~/.workbuddy/plugins/cache/my-experts/script-review-expert/<ver>/skills/script-review`。用 `install-local` 覆盖，**严禁手改 `installed_plugins.json`**。 |
@@ -84,6 +84,11 @@ python build/publish.py check --tag vX.Y.Z
 # 4. 更新本机 3 个安装位 + 自检 + 清理回归审计日志
 python build/release_pipeline.py install-local
 python ~/.workbuddy/skills/script-review/scripts/review.py doctor
+
+# 5. 发布方单机运维归档与定时巡检（口令「巡检任务执行」）
+python build/ops_patrol.py --daytime-only     # 定时任务口径（每日 11:00 / 18:00）
+python build/ops_patrol.py                    # 随时手动「巡检任务执行」
+python build/ops_archive.py --daytime-only --quiet-idle
 ```
 
 *如需把 `dev-skill-20261031` 的 git 提交推至 GitHub（本地直连 22 端口不通时）：*

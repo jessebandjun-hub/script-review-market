@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SRC = Path(os.environ.get("SR_TARGET") or Path(__file__).resolve().parents[2]).resolve()
@@ -71,6 +72,7 @@ print("== Layer 1: 无循环导入 / 符号签名等价 / Monkeypatch 双向同�
 for sub in SUBMOD_NAMES:
     ok((SCRIPTS_DIR / f"{sub}.py").is_file(), f"TC-MOD-01 子模块 {sub}.py 存在")
 
+_layer1_jobs = []
 for label, order in [
     ("正向", SUBMOD_NAMES + ["review"]),
     ("逆向", list(reversed(SUBMOD_NAMES)) + ["review"]),
@@ -80,15 +82,23 @@ for label, order in [
         + "; ".join(f"import {m}" for m in order)
         + "; import review; print('OK', len(review._SUBMODS))"
     )
-    pr = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8")
-    ok(pr.returncode == 0 and "OK 5" in pr.stdout, f"TC-MOD-02 {label}导入零循环依赖", pr.stderr[:200])
+    _layer1_jobs.append(("mod02", label, code))
 
 for sub in SUBMOD_NAMES:
-    pr = subprocess.run(
-        [sys.executable, "-c", f"import sys; sys.path.insert(0, {str(SCRIPTS_DIR)!r}); import {sub}"],
+    _layer1_jobs.append(("mod03", sub, f"import sys; sys.path.insert(0, {str(SCRIPTS_DIR)!r}); import {sub}"))
+
+with ThreadPoolExecutor(max_workers=7) as _ex1:
+    _l1_futs = [(kind, tag, _ex1.submit(
+        subprocess.run, [sys.executable, "-c", code],
         capture_output=True, text=True, encoding="utf-8",
-    )
-    ok(pr.returncode == 0, f"TC-MOD-03 单独导入 {sub} 无顶层依赖错误", pr.stderr[:200])
+    )) for kind, tag, code in _layer1_jobs]
+
+for kind, tag, fut in _l1_futs:
+    pr = fut.result()
+    if kind == "mod02":
+        ok(pr.returncode == 0 and "OK 5" in pr.stdout, f"TC-MOD-02 {tag}导入零循环依赖", pr.stderr[:200])
+    else:
+        ok(pr.returncode == 0, f"TC-MOD-03 单独导入 {tag} 无顶层依赖错误", pr.stderr[:200])
 
 missing_syms = []
 sig_mismatch = []
@@ -222,52 +232,56 @@ with tempfile.TemporaryDirectory(prefix="sr-cli-smoke-") as _cd:
             cwd=str(cpath), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
 
-    r_help = run_cli("--help")
-    ok(r_help.returncode == 0 and "audit" in r_help.stdout, "TC-CLI-01 --help 跨目录正常退出", r_help.stderr[:200])
-
-    r_pol = run_cli("policy", "info", "--workspace", str(ws))
-    cur_ver = R.agent_version()
-    ok(r_pol.returncode == 0 and cur_ver in r_pol.stdout and "15 个文件" in r_pol.stdout,
-       f"TC-CLI-02 policy info 显示 v{cur_ver} 与 15 个受签文件", r_pol.stdout[:200])
-
-    r_menu = run_cli("menu", "--workspace", str(ws))
-    ok(r_menu.returncode == 0 and "海外200集" in r_menu.stdout and "16" in r_menu.stdout,
-       "TC-CLI-03 menu 展示 16 个流程与海外200集分组", r_menu.stderr[:200])
-
-    r_show = run_cli("menu", "--show", "海外200集一卡", "--workspace", str(ws))
-    ok(r_show.returncode == 0 and "s200_card1" in r_show.stdout and "overseas-200-card1.md" in r_show.stdout,
-       "TC-CLI-04 menu --show 海外200集一卡 正常展示", r_show.stderr[:200])
-
     r_init = run_cli("init", "--workspace", str(ws))
     ok(r_init.returncode == 0 and (ws / "reports").is_dir(),
        "TC-CLI-05 init 在隔离工作区完成初始化", r_init.stderr[:200])
 
     sample_md = cpath / "sample_rep.md"
     sample_md.write_text("# 测试报告\n\n## 一、整体结论\n\n通过。总分92/100。\n" + "正文内容。\n" * 40, encoding="utf-8")
-    r_peek = run_cli("peek", "--file", str(sample_md))
-    ok(r_peek.returncode == 0 and "测试报告" in r_peek.stdout, "TC-CLI-06 peek 读取报告正常", (r_peek.stdout + r_peek.stderr)[:200])
-
-    r_m2d = run_cli("md2docx", "--file", str(sample_md), "--check-only")
-    ok(r_m2d.returncode in (0, 2) and "unrecognized" not in r_m2d.stderr,
-       "TC-CLI-06b md2docx CLI 路由正常", (r_m2d.returncode, r_m2d.stderr[:200]))
-
     topic_doc = cpath / "测试选题稿.txt"
     topic_doc.write_text("《测试选题》\n第一场：女主在雨夜当场拆穿反派阴谋，冲突爆发。\n" * 80, encoding="utf-8")
-    r_mock1 = run_cli("audit", "--mock", "--no-records", "--offline", "--flow", "国外选题",
-                      "--script", str(topic_doc), "--workspace", str(ws))
-    mds1 = list((ws / "reports").glob("*.md"))
-    htmls1 = list((ws / "reports").glob("*.html"))
-    ok(r_mock1.returncode == 0 and len(mds1) >= 1 and len(htmls1) >= 1,
-       "TC-CLI-07 audit --mock --flow 国外选题 跨目录落盘 .md/.html 正常", r_mock1.stderr[:300])
-
     apply_doc = cpath / "申报表_霸总.txt"
     apply_doc.write_text("项目申报表：十套一卡入口与11-200共线规划。\n" + "设定说明。\n" * 120, encoding="utf-8")
     card1_doc = cpath / "第01套一卡《测试200集》.txt"
     card1_doc.write_text("第1集\n开篇强冲突。\n" * 180, encoding="utf-8")
-    r_mock2 = run_cli("audit", "--mock", "--no-records", "--offline", "--flow", "海外200集一卡",
-                      "--script", str(card1_doc), "--base", str(apply_doc), "--workspace", str(ws))
-    ok(r_mock2.returncode == 0 and len(list((ws / "reports").glob("*s200_card1*.md"))) >= 1,
-       "TC-CLI-08 audit --mock --flow 海外200集一卡 --base 落盘正常", r_mock2.stderr[:300])
+
+    with ThreadPoolExecutor(max_workers=8) as _ex3:
+        f_help = _ex3.submit(run_cli, "--help")
+        f_pol = _ex3.submit(run_cli, "policy", "info", "--workspace", str(ws))
+        f_menu = _ex3.submit(run_cli, "menu", "--workspace", str(ws))
+        f_show = _ex3.submit(run_cli, "menu", "--show", "海外200集一卡", "--workspace", str(ws))
+        f_peek = _ex3.submit(run_cli, "peek", "--file", str(sample_md))
+        f_m2d = _ex3.submit(run_cli, "md2docx", "--file", str(sample_md), "--check-only")
+        f_mock1 = _ex3.submit(run_cli, "audit", "--mock", "--no-records", "--offline", "--flow", "国外选题",
+                              "--script", str(topic_doc), "--workspace", str(ws))
+        f_mock2 = _ex3.submit(run_cli, "audit", "--mock", "--no-records", "--offline", "--flow", "海外200集一卡",
+                              "--script", str(card1_doc), "--base", str(apply_doc), "--workspace", str(ws))
+
+        r_help = f_help.result()
+        ok(r_help.returncode == 0 and "audit" in r_help.stdout, "TC-CLI-01 --help 跨目录正常退出", r_help.stderr[:200])
+        r_pol = f_pol.result()
+        cur_ver = R.agent_version()
+        ok(r_pol.returncode == 0 and cur_ver in r_pol.stdout and "15 个文件" in r_pol.stdout,
+           f"TC-CLI-02 policy info 显示 v{cur_ver} 与 15 个受签文件", r_pol.stdout[:200])
+        r_menu = f_menu.result()
+        ok(r_menu.returncode == 0 and "海外200集" in r_menu.stdout and "16" in r_menu.stdout,
+           "TC-CLI-03 menu 展示 16 个流程与海外200集分组", r_menu.stderr[:200])
+        r_show = f_show.result()
+        ok(r_show.returncode == 0 and "s200_card1" in r_show.stdout and "overseas-200-card1.md" in r_show.stdout,
+           "TC-CLI-04 menu --show 海外200集一卡 正常展示", r_show.stderr[:200])
+        r_peek = f_peek.result()
+        ok(r_peek.returncode == 0 and "测试报告" in r_peek.stdout, "TC-CLI-06 peek 读取报告正常", (r_peek.stdout + r_peek.stderr)[:200])
+        r_m2d = f_m2d.result()
+        ok(r_m2d.returncode in (0, 2) and "unrecognized" not in r_m2d.stderr,
+           "TC-CLI-06b md2docx CLI 路由正常", (r_m2d.returncode, r_m2d.stderr[:200]))
+        r_mock1 = f_mock1.result()
+        mds1 = list((ws / "reports").glob("*.md"))
+        htmls1 = list((ws / "reports").glob("*.html"))
+        ok(r_mock1.returncode == 0 and len(mds1) >= 1 and len(htmls1) >= 1,
+           "TC-CLI-07 audit --mock --flow 国外选题 跨目录落盘 .md/.html 正常", r_mock1.stderr[:300])
+        r_mock2 = f_mock2.result()
+        ok(r_mock2.returncode == 0 and len(list((ws / "reports").glob("*s200_card1*.md"))) >= 1,
+           "TC-CLI-08 audit --mock --flow 海外200集一卡 --base 落盘正常", r_mock2.stderr[:300])
 
 
 # =====================================================================
@@ -386,7 +400,11 @@ sys.exit(rc)
                 "post_aud_ok": post_aud.returncode == 0,
             }
 
-    res_a = _run_upgrade_sim("atomic")
+    with ThreadPoolExecutor(max_workers=2) as _ex4:
+        _fa = _ex4.submit(_run_upgrade_sim, "atomic")
+        _fb = _ex4.submit(_run_upgrade_sim, "fallback")
+        res_a = _fa.result()
+        res_b = _fb.result()
     ok(res_a["rc"] == 0 and res_a["has_ok_msg"],
        "TC-UPG-A1 v2.4.19 -> v2.4.20 原子 rename 升级成功且自检通过",
        (res_a["rc"], res_a["stdout"][-300:], res_a["stderr"][-200:]))
@@ -395,7 +413,6 @@ sys.exit(rc)
     ok(res_a["post_pol_ok"] and res_a["post_aud_ok"],
        "TC-UPG-A3 升级后全新子进程 policy info (15 files) + audit --mock 全通过")
 
-    res_b = _run_upgrade_sim("fallback")
     ok(res_b["rc"] == 0 and res_b["has_ok_msg"] and "逐条替换" in res_b["stdout"],
        "TC-UPG-B1 os.rename 失败降级 swopped=False 逐条替换升级成功",
        (res_b["rc"], res_b["stdout"][-300:], res_b["stderr"][-200:]))

@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.4.23",
-  "issued_at": "2026-12-08T10:52:40+08:00",
+  "version": "2.4.24",
+  "issued_at": "2026-12-08T12:04:42+08:00",
   "issuer": "sandy",
-  "notes": "v2.4.23：修复海外200集一卡账本幂等与槽位正则、审前防呆与瞬态网络友好退出。\n\n一、修复 gate_project_key 对无书名号 s200_card1 键不幂等（消除「已过关却报不通过」与通过即止失效）。\n二、新增「数字紧跟一卡/套/入口」槽位正则（《剧名》03一卡 不再与 02 撞桶）。\n三、审前新增 flow_material_guard：拦住 200 集误走老流程与 s200_card1 把第 11 集放进 --base。\n四、cmd_audit 捕获瞬态网络错误友好退出，不再抛裸 traceback。",
+  "notes": "v2.4.24：P0/P1 全链路性能优化与真实复审闭环验证。\n\n一、sr_space.py legacy 模式新增进程内 space_api 快通道（按路径隔离 _common.py 与 workbuddy_ipc），token/SR_SPACE_SUBPROC=1 保留子进程回退。\n二、sr_gate.py 11510 失效账本缓存自动清零重探，gate_remote_append 增量更新 _GATE_ROWS 免除审后重读 O(N) 全表翻页。\n三、review.py 提示词重排为「静态任务/基稿/正文在前、动态【送审信息】在后」提升复审 KV 前缀命中，并并行化审前预取与审后 HTML/Word/样本落盘。\n四、ed25519.py 基点表与 netutil.py 网络依赖改为按需懒加载，缩短冷启动耗时；新增真实复审闭环与并发压测回归（1275/1275 通过）。",
   "policy": {
     "quota": {
       "total": 0,
@@ -32,18 +32,18 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "f10d3b7a3571ec78b513d30344dd9a3adb59364600093bb04a0fcd7c39f8245d",
+    "scripts/review.py": "1977aad19793515bbbb7b7855e97e154f4758607183ce141252616ae8ac16d1f",
     "scripts/sr_updater.py": "b0905fdabe71e58d440ad74cba836c3e5b1451d4f285173e06fdbbb717d3fd86",
     "scripts/sr_gateway.py": "f37467285d8e373a51080f053cfb372ce8c8b4ebb1726f9004f8ca5f601519b1",
-    "scripts/sr_space.py": "2a5f7d3d605a5497213a7c42e939dea6d3087839a300553e6ba64139d4c31ed0",
-    "scripts/sr_gate.py": "bdbc0735f7b18e904bfb4d2d6bf906c7d3faa13ecca45c1fa03d0f8a816c89a4",
+    "scripts/sr_space.py": "1f055a88e865f94924c54fa2fbf6fdf93d9a040bfd11cbf64aca750599e2c1d4",
+    "scripts/sr_gate.py": "ecc30b7e6252ecd8fe57ebf29fe2f231a30716312ca33e8eef51b4a7d8c3aa87",
     "scripts/sr_report.py": "edd92109451c576715a7045fdbc3d46f5a033d7b78fba6bb35ffff0de6bda134",
-    "scripts/ed25519.py": "a0a6351e24b9652c37f3b7f43930018f568db71c57aa260d5c9b3e154aa29f30",
+    "scripts/ed25519.py": "72376285518454d9f44f5eb416efe91ec6bacb5629a410d2d438b014293a4f84",
     "scripts/policy_guard.py": "9173ae3b36dc6dbc4c9fb7cc3542804e7f1414502296ae080b15a42e010cae5f",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
     "scripts/yamlmini.py": "09272102d155db8c979de0cdbdb5fac50d4c7a623735e8732b61f4225a57a7de",
     "scripts/flows.py": "dd04a59e8b23c4160dc2c21c9e01b5233b6ac47dd871d7c4fe0956b08980aea3",
-    "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
+    "scripts/netutil.py": "7015517867c48b9d08f2631a592a1dfcfbc71b8c9153922938cdd9c514bfdd4b",
     "gateway/server.py": "20347b9a0cdbf071d16e19ac18180ac860b6fbc46b3f37580bdf6a92fe926e7e",
     "gateway/gateway.yaml": "b411fe33e33be225f1d266234a89ee8a4771ee54b246ad2fbdaeef8ada77238b",
     "SKILL.md": "21c77d937f4677a575217581908afc17007f3e99b28a91db0ace3c3309dc25c4"

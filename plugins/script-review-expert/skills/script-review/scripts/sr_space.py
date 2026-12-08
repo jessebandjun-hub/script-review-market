@@ -3,11 +3,13 @@
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import shutil
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -734,6 +736,94 @@ def space_error_retryable(err):
     return any(h in msg for h in SPACE_RETRY_HINTS)
 
 
+_INPROC_SPACE_LOCK = threading.Lock()
+_INPROC_SPACE_CACHE = {}
+
+
+def _load_space_inproc(api_path):
+    """进程内加载 legacy space_api 模块及 apispec 清单，失败返回 None 并降级子进程。"""
+    key = str(api_path)
+    with _INPROC_SPACE_LOCK:
+        if key in _INPROC_SPACE_CACHE:
+            return _INPROC_SPACE_CACHE[key]
+        api_dir = Path(api_path).parent
+        if not (api_dir / "api-manifest.json").is_file():
+            _INPROC_SPACE_CACHE[key] = None
+            return None
+        dstr = str(api_dir)
+        # 保留在 sys.path 尾部（不前置以免遮蔽本仓库模块），因 _common.http_request() 在运行时按需导入同目录下的 workbuddy_ipc
+        if dstr not in sys.path:
+            sys.path.append(dstr)
+        try:
+            common_file = api_dir / "_common.py"
+            existing_common = sys.modules.get("_common")
+            if common_file.is_file() and (
+                existing_common is None
+                or not getattr(existing_common, "__file__", None)
+                or Path(existing_common.__file__).resolve() != common_file.resolve()
+            ):
+                cspec = importlib.util.spec_from_file_location("_common", str(common_file))
+                if not cspec or not cspec.loader:
+                    _INPROC_SPACE_CACHE[key] = None
+                    return None
+                sp_common = importlib.util.module_from_spec(cspec)
+                sys.modules["_common"] = sp_common
+                try:
+                    cspec.loader.exec_module(sp_common)
+                except Exception:
+                    if existing_common is None:
+                        sys.modules.pop("_common", None)
+                    else:
+                        sys.modules["_common"] = existing_common
+                    raise
+            else:
+                import _common as sp_common  # noqa: E402
+            try:
+                import workbuddy_ipc  # noqa: F401,E402  预加载以消除首次请求动态导入开销
+            except ImportError:
+                pass
+            spec = importlib.util.spec_from_file_location("sr_space_api_inproc", str(api_path))
+            if not spec or not spec.loader:
+                _INPROC_SPACE_CACHE[key] = None
+                return None
+            sp_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(sp_mod)
+            manifest = sp_mod.load_manifest()
+            bundle = (sp_mod, sp_common, manifest)
+            _INPROC_SPACE_CACHE[key] = bundle
+            return bundle
+        except Exception:  # noqa: BLE001  降级走原 subprocess 安全兜底
+            _INPROC_SPACE_CACHE[key] = None
+            return None
+
+
+def _space_call_inproc(api_path, api_name, body, timeout=90):
+    """通过进程内已加载的 space_api 执行一次请求，返回 data；未就绪返回 _FALLBACK。"""
+    bundle = _load_space_inproc(api_path)
+    if not bundle:
+        return None, False
+    sp_mod, sp_common, manifest = bundle
+    try:
+        api = sp_mod.resolve_api(manifest, api_name)
+        payload = dict(body or {})
+        sp_mod.validate_required(api, payload)
+        method = str(api.get("method") or "POST").upper()
+        url = api["path"]
+        envelope = sp_common.http_request(
+            method, url,
+            params=payload if method == "GET" else None,
+            body=None if method == "GET" else payload,
+            timeout=float(timeout),
+        )
+        return sp_mod.response_data(api, envelope) or {}, True
+    except sp_common.HttpError as exc:
+        raise SpaceError("api_error", f"{api_name}：{exc}") from exc
+    except Exception as exc:  # noqa: BLE001
+        if exc.__class__.__name__ == "CliError":
+            raise SpaceError("api_error", f"{api_name}：{exc}") from exc
+        raise SpaceError("api_error", f"{api_name}：code=TEMPORARY_ERROR; msg={exc}") from exc
+
+
 def _space_call_once(api_name, body, timeout=90, cfg=None):
     """单次调用。重试策略在 space_call 里，这里只负责这一次。"""
     cands = space_api_candidates(cfg)
@@ -752,6 +842,10 @@ def _space_call_once(api_name, body, timeout=90, cfg=None):
         raise SpaceError("need_token",
                          f"资料库上报组件是客户端模式（{blocked}），"
                          f"调用前需要 agent 换票，脚本无法自取")
+    if kind == "legacy" and os.environ.get("SR_SPACE_SUBPROC", "").strip().lower() not in ("1", "true", "yes"):
+        data, used = _space_call_inproc(api, api_name, body, timeout=timeout)
+        if used:
+            return data
     args = [sys.executable, api, api_name, "--stdin"]
     payload = json.dumps(body, ensure_ascii=False)
     stdin_text = payload

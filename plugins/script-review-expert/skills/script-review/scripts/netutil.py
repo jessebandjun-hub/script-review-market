@@ -17,12 +17,8 @@
 
 import os
 import re
-import subprocess
 import sys
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 
 # 本机地址的几种写法。带不带端口都要认，所以只比对 hostname。
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0", "[::1]"}
@@ -44,6 +40,7 @@ def is_loopback(host):
         return False
     h = str(host).strip().lower()
     if "://" in h:
+        import urllib.parse
         h = urllib.parse.urlparse(h).hostname or ""
     h = h.split("//")[-1].split("/")[0]
     if "@" in h:
@@ -97,6 +94,7 @@ def from_macos_system():
     # 1) CPython 的 sysconf 通道。它和 getproxies_environment 是两个独立函数，
     #    这里必须单独调，不能走 getproxies()——那个是 or 关系，环境变量有值就
     #    不读系统设置了，正好漏掉我们想知道的这一半。
+    import urllib.request
     fn = getattr(urllib.request, "getproxies_macosx_sysconf", None)
     if fn is not None:
         try:
@@ -108,6 +106,7 @@ def from_macos_system():
         except Exception:  # noqa: BLE001  _scproxy 在某些沙箱里会直接抛
             pass
     # 2) 退路：解析 scutil --proxy
+    import subprocess
     try:
         out = subprocess.run(["scutil", "--proxy"], capture_output=True,
                              text=True, encoding="utf-8", errors="replace",
@@ -260,6 +259,7 @@ def make_opener(proxy=""):
     build_opener() 不带参数会自动挂上读环境变量的 ProxyHandler，
     那样「我想直连」这个意图会被环境变量推翻。
     """
+    import urllib.request
     p = normalize(proxy)
     if p:
         handler = urllib.request.ProxyHandler({"http": p, "https": p})
@@ -274,6 +274,8 @@ def open_url(target, data=None, headers=None, method=None,
 
     回环地址强制直连；proxy 显式传入则完全按它来；否则按 resolve() 的优先级。
     """
+    import urllib.parse
+    import urllib.request
     if isinstance(target, urllib.request.Request):
         req, url = target, target.full_url
     else:
@@ -295,6 +297,8 @@ def probe(url, proxy=None, timeout=5.0):
     关键约定：4xx 算**通**。能返回 401/403，说明 DNS、TCP、TLS 全都走通了，
     只是没带凭证 —— 这正是我们想知道的。把 401 当成失败会误判一大片。
     """
+    import urllib.error
+    import urllib.request
     if proxy is None:
         proxy = resolve()[0]
     chosen = "" if is_loopback(url) else normalize(proxy)

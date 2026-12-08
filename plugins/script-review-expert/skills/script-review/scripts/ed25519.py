@@ -86,16 +86,29 @@ def _build_base_table():
     return tuple(tbl)
 
 
-_B_POW2 = _build_base_table()
+import threading
+
+_B_LOCK = threading.Lock()
+_B_POW2 = None
+
+
+def _get_base_table():
+    global _B_POW2
+    if _B_POW2 is None:
+        with _B_LOCK:
+            if _B_POW2 is None:
+                _B_POW2 = _build_base_table()
+    return _B_POW2
 
 
 def _mul_base(scalar):
-    """基点标量乘：查预计算倍点表，仅做点加。"""
+    """基点标量乘：查懒加载倍点表，仅做点加。"""
+    tbl = _get_base_table()
     res = _ID_EXT
     i = 0
     while scalar:
         if scalar & 1:
-            res = _add_ext(res, _B_POW2[i])
+            res = _add_ext(res, tbl[i])
         scalar >>= 1
         i += 1
     return res

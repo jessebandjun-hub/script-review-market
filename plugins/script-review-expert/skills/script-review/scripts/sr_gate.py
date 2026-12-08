@@ -1084,7 +1084,7 @@ def gate_remote_rows(cfg=None):
     要「最近」就得先翻页读全再截尾——只读首页拿到的是最早 200 条，
     今天的记录全在后面（v2.3.1 修）。
     """
-    global _GATE_ROWS
+    global _GATE_ROWS, _GATE_DB
     if _GATE_ROWS is not None:
         return _GATE_ROWS
     cfg = cfg or _CFG_REF
@@ -1094,8 +1094,26 @@ def gate_remote_rows(cfg=None):
         try:
             raw = space_query_all(cfg, db, keep_last=500, timeout=30)
         except SpaceError as e:
-            account_log(f"关卡账本读取失败：{e}")
-            raw = []
+            _em = str(e).lower()
+            if "11510" in _em or "not found" in _em:
+                # 缓存指向已删除旧表：清掉过期缓存重定位一次，避免每次启动撞 11510
+                _GATE_DB = ""
+                try:
+                    GATE_LEDGER_CACHE.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                db2 = gate_ledger_db(cfg)
+                if db2 and db2 != db:
+                    try:
+                        raw = space_query_all(cfg, db2, keep_last=500, timeout=30)
+                    except SpaceError as e2:
+                        account_log(f"关卡账本读取失败：{e2}")
+                        raw = []
+                else:
+                    account_log(f"关卡账本读取失败：{e}")
+            else:
+                account_log(f"关卡账本读取失败：{e}")
+                raw = []
     out = []
     for r in raw:
         proj = str(r.get("剧本标识") or "").strip()
@@ -1169,7 +1187,23 @@ def gate_remote_append(project, entry, cfg=None):
     except SpaceError as e:
         account_log(f"关卡账本写入失败（{project} · {entry.get('gate')}）：{e}")
         return False
-    _GATE_ROWS = None   # 下一次读重新拉，别拿写入前的快照判机会
+    if _GATE_ROWS is not None:
+        _sc_val = entry.get("score")
+        _GATE_ROWS.append({
+            "_proj": _gproj,
+            "line": str(entry.get("line") or ""),
+            "gate": str(entry.get("gate") or ""),
+            "day": str(entry.get("day") or ""),
+            "ts": str(entry.get("ts") or ""),
+            "score": (float(_sc_val) if isinstance(_sc_val, (int, float)) else None),
+            "recheck": bool(entry.get("recheck")),
+            "void": bool(entry.get("void")),
+            "report": str(entry.get("report") or ""),
+            "file": str(entry.get("file") or ""),
+            "verdict": str(entry.get("verdict") or ""),
+            "allow_blocked": bool(entry.get("allow_blocked")),
+            "attempt": 0,
+        })
     return True
 
 

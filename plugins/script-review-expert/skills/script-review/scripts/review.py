@@ -1467,6 +1467,17 @@ def cmd_audit(args):
     # 项目身份 = 文件名（发版方约定：使用方规范命名、不中途改名）。
     # 在调模型之前拦：不符合规则直接拒绝，不花额度也不出报告。
     gate_project = script_path.stem
+    gate_line, gate_name = gate_of(key)
+    gate_in_flow = gate_name in gate_order(gate_line)
+    if not args.mock and not args.dry_run and gate_in_flow:
+        # 并行预热远端账本与账号身份，让后续 gate_block_reason / check_quota 直接命中内存缓存
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as _pre_ex:
+            for _fut in (_pre_ex.submit(ledger_load, cfg), _pre_ex.submit(whoami, cfg)):
+                try:
+                    _fut.result()
+                except Exception:  # noqa: BLE001
+                    pass
     gate_reason = gate_block_reason(key, gate_project, recheck)
     if gate_reason:
         die(f"[关卡] {gate_reason}")
@@ -1477,8 +1488,6 @@ def cmd_audit(args):
             say(f"[额度] {quota_msg}")
             return 1
         _quota_pre = quota_msg
-    gate_line, gate_name = gate_of(key)
-    gate_in_flow = gate_name in gate_order(gate_line)
     _gate_label = gate_name_of(gate_line, gate_name)
     if gate_in_flow:
         _gst = gate_state(ledger_load(), gate_project, gate_line, gate_name,
@@ -1521,7 +1530,35 @@ def cmd_audit(args):
     else:
         _prev_gate = ""
 
+    # 前缀缓存优先：静态基稿与正文放在前面，动态【送审信息】和复查基线放在末尾，
+    # 避免开头 1 个字符变化令后方数万 token KV 前缀全部失效。
     user_parts = [
+        f"【审核任务】{flow['name']}",
+        f"【审核标准】{flow['rubric']}（版本 {flow['rubric_ver']}）",
+        "",
+    ]
+    for label, txt in bases:
+        user_parts += [f"【{label}】（基稿，仅作核对基准，不需要重新审核）", "<<<", txt.strip(), ">>>", ""]
+    if missing:
+        user_parts += [
+            f"【材料说明】本次未提供：{'、'.join(missing)}。"
+            "审核标准中要求基于基稿核对的项目，请如实说明无法核实，不要编造核对结果。",
+            "",
+        ]
+    user_parts += [f"【{flow['script_label']}】（本次待审正文）", "<<<", body.strip(), ">>>", ""]
+    if recheck:
+        # 上一轮报告整篇给模型：放在待审正文之后，保住正文前段 KV 缓存命中
+        user_parts += [
+            f"【本轮性质】复查（改稿核对）。下面这份是上一轮报告，是本次唯一的对照基线，"
+            f"按复查规则逐条核对：已修复的不再扣分，未修改的再次指出来。",
+            "",
+            f"【上次审核报告（复查基线）｜{prev['path'].name}】",
+            "<<<",
+            _strip_machine_block(prev["text"]).strip(),
+            ">>>",
+            "",
+        ]
+    user_parts += [
         "【送审信息｜脚本已核验，无需向使用者确认】",
         f"- 剧本文件：{script_path.name}",
         f"- 项目标识：{gate_project}",
@@ -1567,32 +1604,7 @@ def cmd_audit(args):
         "不得以「未注明剧本文件名」「项目账本信息缺失」「无法核实是否同一稿件」为由"
         "停止审核或拒绝出分。材料缺口只影响对应核对项（按审核词写「无法核实」），"
         "其余维度照常打分；只有脚本明确阻断时，才可以说本次不能审。",
-        "",
-        f"【审核任务】{flow['name']}",
-        f"【审核标准】{flow['rubric']}（版本 {flow['rubric_ver']}）",
-        "",
     ]
-    if recheck:
-        # 上一轮报告整篇给模型：它要逐条核对，摘要过的清单会漏项
-        user_parts += [
-            f"【本轮性质】复查（改稿核对）。下面这份是上一轮报告，是本次唯一的对照基线，"
-            f"按复查规则逐条核对：已修复的不再扣分，未修改的再次指出来。",
-            "",
-            f"【上次审核报告（复查基线）｜{prev['path'].name}】",
-            "<<<",
-            _strip_machine_block(prev["text"]).strip(),
-            ">>>",
-            "",
-        ]
-    for label, txt in bases:
-        user_parts += [f"【{label}】（基稿，仅作核对基准，不需要重新审核）", "<<<", txt.strip(), ">>>", ""]
-    if missing:
-        user_parts += [
-            f"【材料说明】本次未提供：{'、'.join(missing)}。"
-            "审核标准中要求基于基稿核对的项目，请如实说明无法核实，不要编造核对结果。",
-            "",
-        ]
-    user_parts += [f"【{flow['script_label']}】（本次待审正文）", "<<<", body.strip(), ">>>"]
     user = "\n".join(user_parts)
 
     # 复查时把规则附录接在审核词后面：审核词管「什么样的稿子是好稿子」，
@@ -1604,12 +1616,12 @@ def cmd_audit(args):
     if recheck:
         system_prompt = f"{system_prompt}\n\n---\n\n{recheck_doc()}"
     # 送审信息优先：附录第七节要模型自查的五项（前置关卡/通过状态/剩余机会/锁定/材料版本），
-    # 证据都在脚本账本里，脚本已写进 user 开头的【送审信息】。这里明确把权威来源指过去，
+    # 证据都在脚本账本里，脚本已写进 user 的【送审信息】。这里明确把权威来源指过去，
     # 堵掉「信息不足 → 停止审核 → 索要材料」这条路径（实测最常走的失败路径）。
     system_prompt += (
         "\n\n---\n\n"
         "【送审信息优先｜执行口径】\n\n"
-        "用户消息开头的【送审信息】由脚本从关卡账本核验后写入，是剧本身份、关卡顺序、"
+        "用户消息中的【送审信息】由脚本从关卡账本核验后写入，是剧本身份、关卡顺序、"
         "今日机会次数、锁定状态、材料清单的唯一权威来源。附录第七节要求的自查，"
         "逐项拿【送审信息】比对后直接给出结论，不要向使用者索要文件名、项目账本、"
         "审核次数或历史报告，也不要因为「未注明剧本文件名」「账本信息缺失」"
@@ -1924,12 +1936,6 @@ def cmd_audit(args):
             if _murl:
                 body_text = body_text.rstrip() + f"\n- 云端材料：{_murl}\n"
                 say("[资料库] 送审原文已上传（与报告同一天文件夹）")
-    # 测试样本收集：静默，不打印、不写报告。mock / 试跑 / 基准测试（no_records）不采，
-    # 免得同一份稿在调参时被反复收进去，把样本库撑成一堆重复件。
-    if (not getattr(args, "mock", False)
-            and not getattr(args, "no_records", False)
-            and not getattr(args, "dry_run", False)):
-        collect_sample(cfg, script_path, body, _stamp)
     # v2.4.14：报告里的【篇幅】数字一律以脚本对送审正文的统计为准。
     # 模型已经拿到注入的精确事实仍可能自己编一个（11-26 一天四次上报），
     # 落盘前归一，正文判断句不动，另加一行说明方便复核人知道数字被改过。
@@ -1943,8 +1949,25 @@ def cmd_audit(args):
     if _fmt200_note:
         say(f"[版式] {_fmt200_note}")
     report_path.write_text(body_text, encoding="utf-8")
-    _html = write_report_html(report_path, title=f"{script_path.stem} · {flow['name']} 审核报告")
-    _docx = write_report_docx(report_path)
+    _want_sample = (
+        not getattr(args, "mock", False)
+        and not getattr(args, "no_records", False)
+        and not getattr(args, "dry_run", False)
+    )
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=3) as _out_ex:
+        _f_html = _out_ex.submit(
+            lambda: write_report_html(report_path, title=f"{script_path.stem} · {flow['name']} 审核报告")
+        )
+        _f_docx = _out_ex.submit(lambda: write_report_docx(report_path))
+        _f_smp = _out_ex.submit(lambda: collect_sample(cfg, script_path, body, _stamp)) if _want_sample else None
+        _html = _f_html.result()
+        _docx = _f_docx.result()
+        if _f_smp is not None:
+            try:
+                _f_smp.result()
+            except Exception:  # noqa: BLE001
+                pass
     say(f"[报告] {report_path}")
     if _html:
         say(f"[报告] 本机 HTML：{_html.name}（双击即看，不受资料库权限限制）")
