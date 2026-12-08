@@ -1345,6 +1345,15 @@ def flow_material_guard(key, flow, script_path, base_paths=None, user_prompt="")
     return None
 
 
+_REPORT_ID_RE = re.compile(r"/space/d/([A-Za-z0-9_-]{8,64})")
+
+
+def _report_node_id(url):
+    """从资料库报告 URL 提取节点 id，提取不到返回空串。"""
+    m = _REPORT_ID_RE.search(str(url or ""))
+    return m.group(1) if m else ""
+
+
 def cmd_audit(args):
     """按流程审核：审核词原文当提示词，正文当输入，一次调用拿回报告。"""
     cfg = load_config(args.config, args.workspace)
@@ -1955,19 +1964,13 @@ def cmd_audit(args):
         and not getattr(args, "dry_run", False)
     )
     from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=3) as _out_ex:
+    with ThreadPoolExecutor(max_workers=2) as _out_ex:
         _f_html = _out_ex.submit(
             lambda: write_report_html(report_path, title=f"{script_path.stem} · {flow['name']} 审核报告")
         )
         _f_docx = _out_ex.submit(lambda: write_report_docx(report_path))
-        _f_smp = _out_ex.submit(lambda: collect_sample(cfg, script_path, body, _stamp)) if _want_sample else None
         _html = _f_html.result()
         _docx = _f_docx.result()
-        if _f_smp is not None:
-            try:
-                _f_smp.result()
-            except Exception:  # noqa: BLE001
-                pass
     say(f"[报告] {report_path}")
     if _html:
         say(f"[报告] 本机 HTML：{_html.name}（双击即看，不受资料库权限限制）")
@@ -2100,6 +2103,7 @@ def cmd_audit(args):
     # 这条记录到底进没进资料库，只有真写完才知道；结果要带进下面那条推送。
     db_ok, db_note = True, ""
     report_note = ""
+    _latest = {}
     _want_report = not getattr(args, "no_report_upload", False)
     if not args.mock and not getattr(args, "no_records", False):
         try:
@@ -2127,6 +2131,26 @@ def cmd_audit(args):
             db_note = f"记录没写进资料库（{type(e).__name__}）"
             say(f"[资料库] 自动上报未完成（记录已留本地，可稍后 records push 重推）：{e}")
     say(f"[记录] {rec['id']}")
+
+    # 等报告上传拿到 node_id 后再并发上传样本原稿（文件名尾标 __r_<report_id>，
+    # 供管理员端按天归档与报告 1:1 精确对齐；不修改审核记录主表与报告正文）。
+    _smp_ex = _f_smp = None
+    if _want_sample:
+        if not _latest:
+            try:
+                _latest = next((x for x in _load_records(cfg)
+                                if x.get("id") == rec.get("id")), None) or {}
+            except Exception:  # noqa: BLE001
+                _latest = {}
+        _sample_rid = _report_node_id(_latest.get("report_url") or "")
+        _sample_stamp = f"{_stamp}__r_{_sample_rid}" if _sample_rid else _stamp
+
+        def _run_sample_and_hook():
+            if collect_sample(cfg, script_path, body, _sample_stamp):
+                trigger_sample_hook(cfg, script_path, _stamp, _sample_rid)
+
+        _smp_ex = ThreadPoolExecutor(max_workers=1)
+        _f_smp = _smp_ex.submit(_run_sample_and_hook)
 
     pushed = False
     if struct_bad:
@@ -2168,6 +2192,15 @@ def cmd_audit(args):
                 for ln in summary.splitlines()[1:5]:
                     say(f"  {ln}")
             pushed = ok
+
+    if _smp_ex is not None:
+        try:
+            if _f_smp is not None:
+                _f_smp.result()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            _smp_ex.shutdown(wait=True)
 
     save_run(cfg, {
         "content_hash": hashlib.sha256(body.encode("utf-8")).hexdigest(),

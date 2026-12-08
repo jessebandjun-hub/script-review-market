@@ -1,0 +1,57 @@
+# script-review 版本里程碑（CHANGELOG）
+
+> 仅记录已实现并上线的功能与口径变更（不进分发包）；最新发版说明见 `policy/policy.yaml`。
+
+## v2.4.25（已正式发布）
+- **原稿与报告 1:1 精确绑定**：`scripts/review.py` `cmd_audit()` 改为在 `push_pending()` 拿到云端 `report_url` 后并发调用 `collect_sample()`，样本文件名自动携带 `__r_<report_id>`；审核记录主表与报告正文不写入原稿链接，新旧客户端完全兼容。
+- **可选审后归档门铃（Hook）**：`scripts/sr_space.py` 新增 `trigger_sample_hook()`（支持无密钥 `hook_url` POST 门铃与本机 `hook_cmd` 分离进程），`sample_settings()` 透传 `hook_url` / `hook_token` / `hook_cmd`，默认不开启且异常静默容错。
+- **管理员端 A1 双对照归档与钩子接收端**：`build/ops_archive.py` 升级为直入专用新空间 `YYYY-MM-DD/`、维护根目录《原稿与报告对照台账》与每日《原稿与报告对照清单-YYYY-MM-DD》Doc，并新增 `--serve-hook`（`HookTriggerCoalescer` 单飞合并）与 `--watch`。
+
+## v2.4.24（已正式发布）
+- **P0 进程内资料库快通道**：`scripts/sr_space.py` 在 `legacy` 模式下进程内加载 `space_api.py`（保留 `api_dir` 尾路径预加载 `workbuddy_ipc`，并按真实路径隔离多目录 `_common.py`）；`token` 模式与 `SR_SPACE_SUBPROC=1` 维持安全子进程边界。
+- **P0 关卡账本自愈与 O(1) 增量更新**：`scripts/sr_gate.py` `gate_remote_rows()` 遇到 `11510`/`not found` 自动清除失效 `gate-ledger.json` 并重探；`gate_remote_append()` 写入成功后直接在内存 `_GATE_ROWS` 增量追加，免除审后 O(N) 全表翻页。
+- **P0 前缀缓存重排与前后置并发 I/O**：`scripts/review.py` `cmd_audit()` 将动态 `【送审信息】` 移至末尾，使三卡与复查长前缀重合率达 `81.7%–91.5%`；审前并行预热 `ledger_load`/`whoami`，审后并行生成 `.html`/`.docx` 与样本采集。
+- **P1 懒加载与压测回归**：`scripts/ed25519.py` 基点表与 `scripts/netutil.py` 重量级依赖改为懒加载；并行化 `build/tests/test_2420.py`，新增 `build/tests/test_2424.py`（含真实复审闭环、海外 200 集槽位复查、缺基稿容错与多目录隔离）及 `build/bench_perf.py`。
+
+## v2.4.23（已正式发布）
+- **200 集一卡账本幂等与槽位增强**：`scripts/sr_gate.py` `gate_project_key()` 在无书名号键上先剥除尾部 `#01..#10` 确保严格幂等（修复通过后仍判未过关与通过即止失效）；`_S200_SLOT_PATS` 新增「数字紧跟一卡/套/入口」正则（支持 `03一卡`、`02套`）。
+- **审前组合防呆与网络友好退出**：`scripts/review.py` 新增 `flow_material_guard()`，审前拦截「200 集材料误走老流程」与「`s200_card1` 把第 11 集（共用）当 `--base` 传入」；`cmd_audit` 对上游瞬态断流/DNS 失败改走友好 `die()` 退出。
+
+## v2.4.22（已正式发布）
+- **报告上传兼容 `drive` 双模式**：`scripts/sr_space.py` `upload_report()` 同时支持老 `cosKey` 与新 `uploadType=drive`（`confirmKey + headers + taskId`），且 `_drive_put()` 同样支持直连失败自动回退系统代理，防止资料库凭证接口切流后报告上传失效。
+- **云端容器组件探测与指引**：`_known_space_api_paths()` / `_deep_find_space_api()` 补充 `~/.codebuddy/plugins`、`~/.codebuddy/local_plugins`、`~/.codebuddy/skills` 等路径；`space_preflight()` 与 `records where` 识别云端 Linux 容器并给出明确补救提示；`release_pipeline.py install-local` 同步更新 `script-review-expert.md`。
+
+## v2.4.21（已正式发布）
+- **全面取消卡流程字数限制与防改写**：取消送审正文 `1,500` 字最低硬拦（仅拦截 0 字空文件）；取消对话报告 `8,000` 字截断并明确优先于宿主 50–70 行长度限制（严禁压缩/改写）；取消网关 `600,000`/`20,000` 字符 HTTP 400 硬拒收与 `--user-prompt` `800` 字截断。
+- **巡检稳定性修复**：`gateway/server.py` `_fetch_completion` 放行 `HTTPError`、`401/403` 立即报清晰鉴权提示并由 `cmd_audit` 友好退出；`sr_gateway._consume_sse` 消除重复错误前缀；`cmd_doctor` 对已下线旧域名 `heliumlabz.com` 给出精准清理指引。
+
+## v2.4.20（批次 3｜已正式发布）
+- **模块化重构（纯结构拆分，业务逻辑一字未改）**：将原 `scripts/review.py`（12,450 行）拆分为 5 个职责清晰且零循环依赖的受签子模块——`sr_updater.py`、`sr_gateway.py`、`sr_space.py`、`sr_gate.py`、`sr_report.py`，`review.py` 收敛为 2,982 行门面与主编排入口（`_ReviewFacade` 完整 re-export 并双向同步 monkeypatch）；受签清单从 10 个扩展至 15 个文件。
+
+## v2.4.19（已正式发布）
+- **性能与体积**：`scripts/ed25519.py` 改用 RFC 8032 §5.1.4 扩展扭曲爱德华射影坐标 + 预计算倍点表（sign/verify 提速 20–60×）；`policy.yaml` / `SKILL.md` / 测试集与文档全面瘦身；新增 `AGENT.md`、`build/release_pipeline.py`（支持并发 `-j 8` 与删除同步）。
+- **200 集新线完善**：`s200_*` 注入审核日期并落盘前归一时间（`reconcile_review_time`）；补齐 16 流程文案、`gateway.yaml`、覆盖校验剥离、放行关键词与 `flows.series()`；增强版 C 版式重组（`reformat_s200_report`）统一评分汇总展示并保真原始表；账本按《剧名》与一卡 `#01..#10` 分桶防改名刷次数（`gate_project_key`）。
+- **网关本地缓存升级**：`gateway/server.py` `cache` 表幂等迁出 `ver` / `rubric_ver` / `expires_at`（默认 7 天 TTL + 按版本隔离，不改变 `cache_key`）。
+- **问题表 P0–P1 修复**：云端关卡账本补齐 `结论` / `放行阻断`；SSE 中途断流自动重试与友好收口；GitHub Release 列表缩小 `per_page=15` 并加断流重试；`count_prev_issues` 跳过复查已修复条目；满次拦截区分 ≥90 未放行 vs <90；先核每日新剧本额度再报 `[关卡]`。
+
+## v2.4.18
+- 修复海外 200 集新线总分识别（`评分汇总…；总分86/100`）、结论链路（`报告结论` + `待核` + 未知结论阻断）、加总校验适配、`s200_card1` 申报表基稿自动定位与主表 16 流程选项对齐；16 流程 `model` 字段统一为 `gpt-6.1-terra`。
+
+## v2.4.16 – v2.4.17
+- 接入海外 200 集 8 关独立审核线（`s200_apply` → `s200_card1` → `s200_30`..`s200_200`）与基稿确定性摘要 A+B。
+- 上游提示词缓存 `cache_prefix_key` 静态化，路由按静态前缀 + 词集版本稳定收敛。
+
+## v2.4.11 – v2.4.15
+- `v2.4.15`：`script_stem` 白名单后缀 + 裸小数点尾巴幂等收敛，彻底修复日期命名导致关卡闸失效。
+- `v2.4.14`：复查计数分段去重、逐条 `【本次结论】` 括号写法识别、报告落盘【篇幅】自动对齐脚本统计。
+- `v2.4.12 – v2.4.13`：结论判读屏蔽通过即止「不再重复审阅」与否定前缀误命中重修，并截断在下一【字段】之前。
+- `v2.4.11`：`audit` 落盘直出 `.md` / `.html` / `.docx` 三件套（`strip_md` 解码 HTML 实体）。
+
+## v2.4.0 – v2.4.10
+- 流式 SSE 四层超时与半截稿回收（≥1500 字落 `_partial-*.md`）、首审维度加总校验与机器校验/剧本问题分层（`v2.4.6`）、拍摄执行「无法核实」不卡放行（`v2.4.9`）、报告上传自愈与回读（`v2.4.7`）、网络出口遥测（`v2.4.8`）、当日清单（`v2.3.9`）、未出分不占机会（`v2.4.2`）。
+
+## v2.2.0 – v2.3.9
+- 开跑前版本自对齐（`v2.3.5`）、按报告日期归档（`v2.3.6`）、基稿撞正文拦截（`v2.3.7`）、开跑前补推积压（`v2.3.8`）、固定主表（`v2.3.0–v2.3.1`）、默认样本归档（`v2.3.3`）、三条底线（`v2.3.4`）、一次列全与篇幅事实注入（`v2.2.1–v2.2.6`）、SSE 流式网关（`v2.2.7`）。
+
+## v2.0.0 – v2.1.x
+- 审核词包独立 Ed25519 签名与热更新通道（`v2.0.0`）、账号级额度与关卡状态机、复查清单逐条对账、`resend` 补发、问题按根因折叠上报、`tuantuan-ai.app` 中转接入。

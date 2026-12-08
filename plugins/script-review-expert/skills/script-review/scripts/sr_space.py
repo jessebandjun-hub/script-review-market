@@ -229,10 +229,17 @@ def sample_settings(cfg):
         cand = (cfg or {}).get("sample_collection")
         raw = cand if isinstance(cand, dict) else {}
     out = {"enabled": bool(raw.get("enabled"))}
-    for k in ("space_id", "folder_id", "archive_space"):
+    for k in ("space_id", "folder_id", "archive_space", "hook_url", "hook_token"):
         v = str(raw.get(k) or "").strip()
         if v:
             out[k] = v
+    hcmd = raw.get("hook_cmd")
+    if isinstance(hcmd, list):
+        cmds = [str(x) for x in hcmd if str(x).strip()]
+        if cmds:
+            out["hook_cmd"] = cmds
+    elif isinstance(hcmd, str) and hcmd.strip():
+        out["hook_cmd"] = hcmd.strip()
     # 没有落点就不算开启：宁可什么都不做，也不要传到不知道是哪的地方
     if not (out.get("space_id") and out.get("folder_id")):
         out["enabled"] = False
@@ -308,6 +315,59 @@ def upload_file_drive(space_id, parent_id, file_name, data, title="", cfg=None, 
         if attempt < max(1, tries) - 1:
             time.sleep(2 * (attempt + 1))
     raise last or SpaceError("upload", "直传失败（未知原因）")
+
+
+def trigger_sample_hook(cfg, script_path, stamp, report_id=""):
+    """原稿上传成功后触发可选审后归档门铃（hook_url / hook_cmd），失败静默返回 False。"""
+    sc = sample_settings(cfg)
+    if not sc.get("enabled"):
+        return False
+    fired = False
+
+    hurl = str(sc.get("hook_url") or "").strip()
+    if hurl.startswith(("http://", "https://")):
+        try:
+            payload = json.dumps({
+                "event": "sample_uploaded",
+                "file": Path(str(script_path)).name,
+                "stamp": str(stamp or ""),
+                "report_id": str(report_id or ""),
+                "space_id": sc.get("space_id", ""),
+                "folder_id": sc.get("folder_id", ""),
+            }, ensure_ascii=False).encode("utf-8")
+            hdrs = {"Content-Type": "application/json"}
+            htok = str(sc.get("hook_token") or "").strip()
+            if htok:
+                hdrs["X-Sample-Hook-Token"] = htok
+            req = urllib.request.Request(hurl, data=payload, method="POST", headers=hdrs)
+            with netutil.open_url(req, timeout=3):
+                fired = True
+        except Exception:  # noqa: BLE001  门铃失败不拦审核
+            pass
+
+    hcmd = sc.get("hook_cmd")
+    if hcmd:
+        try:
+            import shlex
+            import subprocess
+            argv = ([str(x) for x in hcmd if str(x).strip()]
+                    if isinstance(hcmd, list)
+                    else shlex.split(str(hcmd), posix=(os.name != "nt")))
+            if argv:
+                kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+                if os.name == "nt":
+                    kw["creationflags"] = (
+                        getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                        | getattr(subprocess, "DETACHED_PROCESS", 0)
+                    )
+                else:
+                    kw["start_new_session"] = True
+                subprocess.Popen(argv, **kw)
+                fired = True
+        except Exception:  # noqa: BLE001  门铃失败不拦审核
+            pass
+
+    return fired
 
 
 def collect_sample(cfg, script_path, body, stamp):

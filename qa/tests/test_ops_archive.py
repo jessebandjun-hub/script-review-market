@@ -3,8 +3,11 @@
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import sys
+import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -33,84 +36,185 @@ def ok(cond, name, extra=""):
         print(f"  FAIL  {name}" + (f" -> {extra}" if extra else ""))
 
 
-# TC-OPS-01 时间闸精确边界（北京时间 UTC+8）
 tz8 = timezone(timedelta(hours=8))
+
+# TC-OPS-01 时间闸精确边界（北京时间 UTC+8）
 ok((not ops.is_night_window(datetime(2026, 12, 8, 21, 59, 59, tzinfo=tz8)))
    and ops.is_night_window(datetime(2026, 12, 8, 22, 0, 0, tzinfo=tz8))
    and ops.is_night_window(datetime(2026, 12, 8, 5, 59, 59, tzinfo=tz8))
    and (not ops.is_night_window(datetime(2026, 12, 8, 6, 0, 0, tzinfo=tz8))),
    "TC-OPS-01 北京时间 22:00–06:00 时间闸边界精确")
 
-# TC-OPS-02 script_name 提取与 pen-slip ALIAS
-ok(ops.script_name("【海外一卡】《星光陨落》v2.txt") == "星光陨落"
-   and ops.script_name("《证据那卷胶片》-1119.txt") == "那卷证据胶片"
-   and ops.script_name("无书名号散稿.txt") == "",
-   "TC-OPS-02 script_name 正确提取第一个《…》并归并 ALIAS、无书名号返回空")
+# TC-OPS-02 parse_sample_title 解析 __r_<report_id>、时间戳与 createdAt 回退
+p_tag = ops.parse_sample_title("《星光陨落》一卡-20261208-141022__r_gEEvRM3MDnskGTBQKO0l0e.txt")
+p_old = ops.parse_sample_title("《老客户端剧》二卡-20261207-091500")
+p_fb = ops.parse_sample_title("无时间戳散稿.txt", created_at_ms=1796707489276)
+ok(p_tag["report_id"] == "gEEvRM3MDnskGTBQKO0l0e"
+   and p_tag["had_report_tag"] is True
+   and p_tag["clean_title"] == "《星光陨落》一卡-20261208-141022"
+   and p_tag["day"] == "2026-12-08"
+   and p_tag["script_stem"] == "《星光陨落》一卡"
+   and p_old["report_id"] == "" and not p_old["had_report_tag"] and p_old["day"] == "2026-12-07"
+   and p_fb["day"].startswith("202"),
+   "TC-OPS-02 parse_sample_title 精确解析 __r_<report_id> / 日期 / 干净文件名与 createdAt 回退",
+   (p_tag, p_old, p_fb))
 
-# TC-OPS-03 organize 只动 kind=drive，无书名号进 待人工处理/
+# TC-OPS-03 match_master_row：优先精确 report_id，兼容老客户端时间窗回退
+master_rows = [
+    {
+        "使用者": "Alice", "流程": "国内一卡", "得分": 93, "结论": "直接通过",
+        "剧本文件": "《星光陨落》一卡.docx", "审核时间": "2026-12-08T06:08:00Z", "耗时秒": "140",
+        "报告链接": [{"text": "《星光陨落》一卡.docx", "link": "https://www.workbuddy.cn/space/d/gEEvRM3MDnskGTBQKO0l0e"}],
+    },
+    {
+        "使用者": "Bob", "流程": "国外二卡", "得分": 88, "结论": "修改后复审",
+        "剧本文件": "《老客户端剧》二卡.docx", "审核时间": "2026-12-07T01:13:00Z", "耗时秒": "118",
+        "报告链接": [{"text": "《老客户端剧》二卡.docx", "link": "https://www.workbuddy.cn/space/d/OldRepNode1234"}],
+    },
+]
+m_exact = ops.match_master_row(p_tag, master_rows)
+m_legacy = ops.match_master_row(p_old, master_rows)
+m_meta_pend = ops.match_master_row(
+    ops.parse_sample_title("《迟到主表》-20261208-142000__r_WaitMaster9999"), master_rows
+)
+m_pend = ops.match_master_row(ops.parse_sample_title("《全无记录》-20261208-142500"), master_rows)
+ok(m_exact["status"] == "已关联" and m_exact["user"] == "Alice" and m_exact["score"] == 93
+   and m_legacy["status"] == "已关联" and "OldRepNode1234" in m_legacy["report_url"]
+   and m_meta_pend["status"] == "待补元数据" and "WaitMaster9999" in m_meta_pend["report_url"]
+   and m_pend["status"] == "待补链" and m_pend["report_url"] == "",
+   "TC-OPS-03 match_master_row 支持精确 report_id、老客户端时间窗匹配与待补状态分级",
+   (m_exact, m_legacy, m_meta_pend, m_pend))
+
+# TC-OPS-04..06 archive_staging_samples + backfill + refresh_day_briefs + archive_expired
 orig_sc = ops.review.space_call
 orig_df = ops.review.date_folder
+orig_sqa = ops.review.space_query_all
+orig_rs = ops.review.record_settings
+orig_ss = ops.review.sample_settings
+orig_ssn = ops.review.sample_staging_nodes
+
 calls = []
-
-
-def _mock_sc(api_name, body, timeout=60, cfg=None):
-    calls.append((api_name, dict(body)))
-    if api_name == "space.workspace.list-nodes" and body.get("spaceId") == ops.ARCHIVE_SPACE:
-        return {"nodes": [
-            {"id": "d1", "kind": "drive", "title": "【一卡】《测试剧》.txt"},
-            {"id": "d2", "kind": "drive", "title": "未命名散文件.txt"},
-            {"id": "doc1", "kind": "doc", "title": "《剧本审核流程》"},
-            {"id": "f1", "kind": "folder", "title": "老文件夹"},
-            {"id": "t1", "kind": "table", "title": "某表"},
-        ]}
-    return {}
-
+index_rows_store = [
+    {
+        "_id": "rec_pend_1",
+        "日期": "2026-12-08",
+        "送审时间": "2026-12-08 14:09:58",
+        "使用者": "",
+        "流程": "",
+        "剧本名": "《先到原稿》一卡",
+        "结论": "",
+        "原稿链接": {"link": "https://www.workbuddy.cn/space/d/smpOldPend", "text": "《先到原稿》一卡"},
+        "关联状态": "待补链",
+        "原稿ID": "smpOldPend",
+        "原稿文件名": "《先到原稿》一卡-20261208-140958",
+    }
+]
+master_store = list(master_rows) + [
+    {
+        "使用者": "Carol", "流程": "海外一卡", "得分": 96, "结论": "直接通过",
+        "剧本文件": "《先到原稿》一卡.docx", "审核时间": "2026-12-08T06:08:20Z", "耗时秒": "95",
+        "报告链接": [{"text": "《先到原稿》一卡.docx", "link": "https://www.workbuddy.cn/space/d/LateReport8888"}],
+    }
+]
 
 try:
-    ops.review.space_call = _mock_sc
-    ops.review.date_folder = lambda cfg, sid, name: f"fld-{name}"
-    m, f = ops.organize(cfg={})
-    moves = [b for api, b in calls if api == "space.workspace.move-node"]
-    ok(m == 2 and f == 0 and len(moves) == 2
-       and {"nodeId": "d1", "targetSpaceId": ops.ARCHIVE_SPACE, "targetParentId": "fld-测试剧"} in moves
-       and {"nodeId": "d2", "targetSpaceId": ops.ARCHIVE_SPACE, "targetParentId": "fld-待人工处理"} in moves,
-       "TC-OPS-03 organize 仅搬 drive 节点且无书名号归入 待人工处理/", (m, f, moves))
+    ops._INDEX_DB_CACHE.clear()
+    ops.review.record_settings = lambda cfg=None: {"database_id": "MASTER_DB"}
+    ops.review.sample_settings = lambda cfg=None: {"enabled": True, "space_id": ops.SOURCE_SPACE, "folder_id": "STG"}
+    ops.review.sample_staging_nodes = lambda cfg, sc=None: [
+        {"id": "smpNew1", "kind": "drive", "title": "《星光陨落》一卡-20261208-141022__r_gEEvRM3MDnskGTBQKO0l0e", "createdAt": 1796707489276},
+        {"id": "smpOldPend", "kind": "drive", "title": "《先到原稿》一卡-20261208-140958"},  # 验证原稿ID去重
+    ]
+    ops.review.date_folder = lambda cfg, sid, name: f"{sid}:{name}"
 
-    # TC-OPS-04 列目录失败不动任何文件
-    calls.clear()
-    def _fail_list(api_name, body, timeout=60, cfg=None):
-        calls.append(api_name)
-        raise ops.review.SpaceError("net", "timeout")
-
-    ops.review.space_call = _fail_list
-    m2, f2 = ops.organize(cfg={})
-    ok(m2 == 0 and f2 == 1 and calls == ["space.workspace.list-nodes"],
-       "TC-OPS-04 列目录失败返回 (0, 1) 且零次 move-node", (m2, f2, calls))
-
-    # TC-OPS-05 archive_expired 严格早于 today - 7 天
-    calls.clear()
-    def _mock_exp(api_name, body, timeout=60, cfg=None):
+    def _mock_sc(api_name, body, timeout=60, cfg=None):
         calls.append((api_name, dict(body)))
-        if api_name == "space.workspace.list-nodes" and body.get("spaceId") == ops.SOURCE_SPACE:
-            return {"nodes": [
-                {"id": "f22", "kind": "folder", "title": "2026-11-22"},
-                {"id": "f23", "kind": "folder", "title": "2026-11-23"},
-                {"id": "fiss", "kind": "folder", "title": "使用问题汇总"},
-                {"id": "doc_old", "kind": "doc", "title": "2026-11-01"},
-            ]}
+        if api_name == "space.workspace.list-nodes":
+            sid = body.get("spaceId")
+            pid = body.get("parentNodeId")
+            if sid == ops.SAMPLE_SPACE and not pid:
+                return {"nodes": [{"id": "IDX_DB", "kind": "database", "title": ops.INDEX_DB_TITLE, "createdAt": 1}]}
+            if sid == ops.SAMPLE_SPACE and pid == f"{ops.SAMPLE_SPACE}:2026-12-08":
+                return {"nodes": [{"id": "DOC_BRIEF_1208", "kind": "doc", "title": f"{ops.DAY_BRIEF_PREFIX}2026-12-08"}]}
+            if sid == ops.SOURCE_SPACE and not pid:
+                return {"nodes": [
+                    {"id": "f22", "kind": "folder", "title": "2026-11-22"},
+                    {"id": "f23", "kind": "folder", "title": "2026-11-23"},
+                    {"id": "fiss", "kind": "folder", "title": "使用问题汇总"},
+                    {"id": "doc_old", "kind": "doc", "title": "2026-11-01"},
+                ]}
+        if api_name == "space.database.batch-add-records":
+            for rec in body.get("records") or []:
+                f = rec.get("fields") or {}
+                index_rows_store.append({
+                    "_id": f"rec_new_{len(index_rows_store)}",
+                    **{k: (v.get("text") if isinstance(v, dict) and "text" in v
+                           else (v.get("number") if isinstance(v, dict) and "number" in v
+                                 else (v.get("url") if isinstance(v, dict) and "url" in v else v)))
+                       for k, v in f.items()},
+                })
+        if api_name == "space.database.batch-update-records":
+            for rec in body.get("records") or []:
+                for row in index_rows_store:
+                    if row.get("_id") == rec.get("id"):
+                        for k, v in (rec.get("fields") or {}).items():
+                            row[k] = (v.get("text") if isinstance(v, dict) and "text" in v
+                                      else (v.get("number") if isinstance(v, dict) and "number" in v
+                                            else (v.get("url") if isinstance(v, dict) and "url" in v else v)))
         return {}
 
-    ops.review.space_call = _mock_exp
+    ops.review.space_call = _mock_sc
+    ops.review.space_query_all = lambda cfg, db_id, keep_last=None, timeout=60: (
+        list(master_store) if db_id == "MASTER_DB" else list(index_rows_store)
+    )
+
+    m_cnt, m_fail, days = ops.archive_staging_samples(cfg={})
+    moves = [b for api, b in calls if api == "space.workspace.move-node"]
+    renames = [b for api, b in calls if api == "space.workspace.rename-node"]
+    adds = [b for api, b in calls if api == "space.database.batch-add-records"]
+    ok(m_cnt == 2 and m_fail == 0 and days == {"2026-12-08"}
+       and all(mv["targetSpaceId"] == ops.SAMPLE_SPACE and mv["targetParentId"] == f"{ops.SAMPLE_SPACE}:2026-12-08" for mv in moves)
+       and not any(mv["targetSpaceId"] == ops.LEGACY_BACKUP_SPACE for mv in moves)
+       and renames == [{"nodeId": "smpNew1", "title": "《星光陨落》一卡-20261208-141022"}]
+       and len(adds) == 1 and len(adds[0]["records"]) == 1,
+       "TC-OPS-04 新原稿直入 bYyRVPV0bUUYF5qtwXZkaF/YYYY-MM-DD/、剥离标签重命名并按原稿ID去重记账",
+       (m_cnt, m_fail, moves, renames, adds))
+
+    bf_days, patched = ops.backfill_pending_links(cfg={}, index_db="IDX_DB")
+    up_cnt = ops.refresh_day_briefs(cfg={}, index_db="IDX_DB", touched_days=days | bf_days)
+    doc_calls = [b for api, b in calls if api == "space.importer.create-doc"]
+    ok(patched == 1 and bf_days == {"2026-12-08"} and up_cnt == 1
+       and len(doc_calls) == 1 and doc_calls[0].get("nodeBlockId") == "DOC_BRIEF_1208"
+       and "LateReport8888" in doc_calls[0]["markdown"]
+       and "gEEvRM3MDnskGTBQKO0l0e" in doc_calls[0]["markdown"]
+       and "smpNew1" in doc_calls[0]["markdown"],
+       "TC-OPS-05 自动回填待补链记录，并在当天文件夹原地更新对照清单 Doc（含双链）",
+       (patched, up_cnt, doc_calls))
+
+    # TC-OPS-06 archive_expired 严格早于 today - 7 天搬入旧备份空间 过期报告合集/
+    calls.clear()
     em, ef = ops.archive_expired(cfg={}, today=date(2026, 11, 30))
     exp_moves = [b for api, b in calls if api == "space.workspace.move-node"]
     ok(em == 1 and ef == 0 and len(exp_moves) == 1 and exp_moves[0]["nodeId"] == "f22"
-       and exp_moves[0]["targetParentId"] == f"fld-{ops.EXPIRED_FOLDER}",
-       "TC-OPS-05 archive_expired 仅搬早于 today-7 的日期夹（11-22 搬走、11-23 保留）", exp_moves)
+       and exp_moves[0]["targetSpaceId"] == ops.LEGACY_BACKUP_SPACE
+       and exp_moves[0]["targetParentId"] == f"{ops.LEGACY_BACKUP_SPACE}:{ops.EXPIRED_FOLDER}",
+       "TC-OPS-06 超 7 天过期日期夹仍归档进旧备份空间 过期报告合集/（其余不动）", exp_moves)
+
+    # TC-OPS-07 列目录失败安全中止（ensure_index_db 不建重表）
+    ops._INDEX_DB_CACHE.clear()
+    ops.review.space_call = lambda *a, **k: (_ for _ in ()).throw(ops.review.SpaceError("net", "timeout"))
+    ok(ops.ensure_index_db(cfg={}) == "",
+       "TC-OPS-07 列目录失败时 ensure_index_db 返回空串，绝不误建重复台账表")
 finally:
+    ops._INDEX_DB_CACHE.clear()
     ops.review.space_call = orig_sc
     ops.review.date_folder = orig_df
+    ops.review.space_query_all = orig_sqa
+    ops.review.record_settings = orig_rs
+    ops.review.sample_settings = orig_ss
+    ops.review.sample_staging_nodes = orig_ssn
 
-# TC-OPS-06 --daytime-only 夜间静默零调用
+# TC-OPS-08 --daytime-only 夜间静默零调用
 orig_load = ops.review.load_config
 load_hit = []
 try:
@@ -119,36 +223,68 @@ try:
     with contextlib.redirect_stdout(buf):
         rc = ops.run_once(daytime_only=True, quiet_idle=True, now=datetime(2026, 12, 8, 23, 0, tzinfo=tz8))
     ok(rc == 0 and buf.getvalue().strip() == "本轮无新稿" and not load_hit,
-       "TC-OPS-06 夜间时间闸零配置加载/零 API 调用，只回「本轮无新稿」", (rc, buf.getvalue()))
+       "TC-OPS-08 夜间时间闸零配置加载/零 API 调用，只回「本轮无新稿」", (rc, buf.getvalue()))
 finally:
     ops.review.load_config = orig_load
 
-# TC-OPS-07 --quiet-idle 三步全 0 时只输出一行 本轮无新稿
-orig_sw = ops.review.sample_watch_once
-orig_sc = ops.review.space_call
+# TC-OPS-09 --quiet-idle 无新原稿、无待补链、无过期夹时仅输出一行 本轮无新稿
+orig_ass = ops.archive_staging_samples
+orig_eid = ops.ensure_index_db
+orig_bpl = ops.backfill_pending_links
+orig_ae = ops.archive_expired
 try:
     ops.review.load_config = lambda *a, **k: {}
-    ops.review.sample_watch_once = lambda cfg, quiet=False: (0, 0)
-    ops.review.space_call = lambda api, body, timeout=60, cfg=None: {"nodes": []}
+    ops.archive_staging_samples = lambda cfg=None, dry_run=False: (0, 0, set())
+    ops.ensure_index_db = lambda cfg, sid=ops.SAMPLE_SPACE: "IDX_DB"
+    ops.backfill_pending_links = lambda cfg, db, dry_run=False: (set(), 0)
+    ops.archive_expired = lambda cfg=None, dry_run=False: (0, 0)
     buf2 = io.StringIO()
     with contextlib.redirect_stdout(buf2):
         rc2 = ops.run_once(daytime_only=False, quiet_idle=True)
     ok(rc2 == 0 and buf2.getvalue().strip() == "本轮无新稿",
-       "TC-OPS-07 quiet-idle 三步全空时只回「本轮无新稿」", (rc2, buf2.getvalue()))
+       "TC-OPS-09 quiet-idle 无变更时只回「本轮无新稿」", (rc2, buf2.getvalue()))
 finally:
     ops.review.load_config = orig_load
-    ops.review.sample_watch_once = orig_sw
-    ops.review.space_call = orig_sc
+    ops.archive_staging_samples = orig_ass
+    ops.ensure_index_db = orig_eid
+    ops.backfill_pending_links = orig_bpl
+    ops.archive_expired = orig_ae
 
-# TC-OPS-08 确认 ops_archive.py 绝对不进分发包与受签列表
+# TC-OPS-10 确认 ops_archive.py 与新空间 ID 不进分发包/受签列表/sample.json
 build_dir = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(build_dir))
 import policy_tool  # noqa: E402
 import release_pipeline  # noqa: E402
 
+shipped_sample = json.loads((SRC / "sample.json").read_text(encoding="utf-8"))
 ok(all("ops_archive" not in s for s in policy_tool.SIGNED_FILES)
-   and "build" not in release_pipeline.PACK_ITEMS,
-   "TC-OPS-08 ops_archive.py 不在受签清单与打包目录中（零侵入分发包）")
+   and "build" not in release_pipeline.PACK_ITEMS
+   and ops.SAMPLE_SPACE not in shipped_sample.values()
+   and not any(k in shipped_sample for k in ("hook_cmd", "hook_url", "hook_token")),
+   "TC-OPS-10 ops_archive.py、私有新空间 ID 与门铃配置绝不进分发包与客户端配置")
+
+# TC-OPS-11 HookTriggerCoalescer 并发门铃单飞合并（零重叠建重夹）
+active = [0]
+max_active = [0]
+c_lock = threading.Lock()
+
+
+def _slow_runner():
+    with c_lock:
+        active[0] += 1
+        max_active[0] = max(max_active[0], active[0])
+    time.sleep(0.05)
+    with c_lock:
+        active[0] -= 1
+
+
+coal = ops.HookTriggerCoalescer(runner=_slow_runner)
+for _ in range(10):
+    coal.trigger()
+done_ok = coal.wait_idle(timeout=5.0)
+ok(done_ok and max_active[0] == 1 and 1 <= coal.run_count <= 2,
+   "TC-OPS-11 HookTriggerCoalescer 高并发门铃单飞串行并自动合并为最多 2 轮",
+   (done_ok, max_active[0], coal.run_count))
 
 print(f"\n结果：{PASS} 通过 / {FAIL} 失败")
 sys.exit(1 if FAIL else 0)
