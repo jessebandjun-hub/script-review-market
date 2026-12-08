@@ -2144,6 +2144,19 @@ def cmd_audit(args):
                 _latest = {}
         _sample_rid = _report_node_id(_latest.get("report_url") or "")
         _sample_stamp = f"{_stamp}__r_{_sample_rid}" if _sample_rid else _stamp
+        cfg["_sample_meta"] = {
+            "day": ts[:10],
+            "ts": ts,
+            "user": tester,
+            "flow": str(flow.get("name") or key),
+            "score": None if struct_bad else score,
+            "verdict": str(verdict or ""),
+            "report_url": str(_latest.get("report_url") or ""),
+            "report_id": _sample_rid,
+            "chars": len(body),
+            "episodes": count_episodes(body),
+            "recheck": bool(recheck),
+        }
 
         def _run_sample_and_hook():
             if collect_sample(cfg, script_path, body, _sample_stamp):
@@ -2200,6 +2213,7 @@ def cmd_audit(args):
         except Exception:  # noqa: BLE001
             pass
         finally:
+            cfg.pop("_sample_meta", None)
             _smp_ex.shutdown(wait=True)
 
     save_run(cfg, {

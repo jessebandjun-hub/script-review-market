@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.4.25",
-  "issued_at": "2026-12-08T14:32:29+08:00",
+  "version": "2.4.26",
+  "issued_at": "2026-12-08T15:18:44+08:00",
   "issuer": "sandy",
-  "notes": "v2.4.25：送审原稿精确绑定审核报告 ID 与审后归档门铃钩子。\n\n一、review.py cmd_audit() 调整原稿收集时序：在 push_pending() 上传报告取得云端 report_url 后再并发调用 collect_sample()，文件名携带 __r_<report_id> 供管理端实现 1:1 原稿与报告对照归档。\n二、严格保持零泄露隔离：不在审核记录主表或报告正文写入原稿链接，collect_sample 保持 4 参冻结签名与异常静默容错。\n三、sr_space.py 新增可选审后归档门铃 trigger_sample_hook()（支持无密钥 HTTP hook_url POST 门铃与本机 detached hook_cmd），默认关闭且任何异常不拦审核。",
+  "notes": "v2.4.26：送审原稿改由腾讯云 CloudBase 专库直传，彻底告别 WorkBuddy 中转与本机搬运。\n\n一、sr_space.py 新增 upload_sample_cloudbase()：配置 upload_url/upload_token 后，collect_sample() 以 gzip+base64 直传私有 CloudBase 接口（按天归档至云存储并记录对应的 report_url），不再经过 WorkBuddy 资料库中转文件夹。\n二、review.py 在 push_pending() 完成后注入脱敏审核元数据（日期/使用者/流程/得分/结论/report_url），原稿与报告 1:1 精确对齐且不在审核记录主表或报告中暴露任何原稿信息。\n三、sample.json 内置只写上传凭据（绝不含管理员读取/白名单权限），支持直连退回代理与异常静默容错。",
   "policy": {
     "quota": {
       "total": 0,
@@ -32,10 +32,10 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "3426f9a4530b49f7dcffd579d2f5a28b6523327392d8e51513738a6f098d298a",
+    "scripts/review.py": "e7575a74cc367f5b852906517c8a27f831148ac705ca06af963eb1576925e33e",
     "scripts/sr_updater.py": "b0905fdabe71e58d440ad74cba836c3e5b1451d4f285173e06fdbbb717d3fd86",
     "scripts/sr_gateway.py": "f37467285d8e373a51080f053cfb372ce8c8b4ebb1726f9004f8ca5f601519b1",
-    "scripts/sr_space.py": "4a85d9e5c3cc65e519028ac5a798d32e92f596181161f842d578d444e338b959",
+    "scripts/sr_space.py": "bd341f9e5d0c481908148f10904fbe5dd5e02c6faec827fc38b4f7fd9fec5416",
     "scripts/sr_gate.py": "ecc30b7e6252ecd8fe57ebf29fe2f231a30716312ca33e8eef51b4a7d8c3aa87",
     "scripts/sr_report.py": "edd92109451c576715a7045fdbc3d46f5a033d7b78fba6bb35ffff0de6bda134",
     "scripts/ed25519.py": "72376285518454d9f44f5eb416efe91ec6bacb5629a410d2d438b014293a4f84",

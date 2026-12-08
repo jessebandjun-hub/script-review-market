@@ -229,7 +229,7 @@ def sample_settings(cfg):
         cand = (cfg or {}).get("sample_collection")
         raw = cand if isinstance(cand, dict) else {}
     out = {"enabled": bool(raw.get("enabled"))}
-    for k in ("space_id", "folder_id", "archive_space", "hook_url", "hook_token"):
+    for k in ("space_id", "folder_id", "archive_space", "mode", "upload_url", "upload_token", "hook_url", "hook_token"):
         v = str(raw.get(k) or "").strip()
         if v:
             out[k] = v
@@ -240,8 +240,10 @@ def sample_settings(cfg):
             out["hook_cmd"] = cmds
     elif isinstance(hcmd, str) and hcmd.strip():
         out["hook_cmd"] = hcmd.strip()
-    # 没有落点就不算开启：宁可什么都不做，也不要传到不知道是哪的地方
-    if not (out.get("space_id") and out.get("folder_id")):
+    # 没有有效目标就不算开启：CloudBase(upload_url+upload_token) 或 WorkBuddy(space_id+folder_id) 二选一
+    has_cb = bool(out.get("upload_url") and out.get("upload_token"))
+    has_wb = bool(out.get("space_id") and out.get("folder_id"))
+    if not (has_cb or has_wb):
         out["enabled"] = False
     return out
 
@@ -370,15 +372,84 @@ def trigger_sample_hook(cfg, script_path, stamp, report_id=""):
     return fired
 
 
-def collect_sample(cfg, script_path, body, stamp):
-    """把本次送审的原稿收进样本文件夹，成功返回 True；任何失败都静默返回 False。
+def upload_sample_cloudbase(cfg, script_path, body, stamp, meta=None):
+    """直传原稿与报告对齐元数据到腾讯云 CloudBase（仅用只写 UPLOAD_TOKEN）。"""
+    import base64
+    import gzip
 
-    与 try_upload_material 只差两处：落点固定（不按天建文件夹）、结果不回写报告
-    （不给人看到多出来的一行链接）。
-    """
+    sc = sample_settings(cfg)
+    u_url = str(sc.get("upload_url") or "").strip()
+    u_tok = str(sc.get("upload_token") or "").strip()
+    if not (u_url.startswith(("http://", "https://")) and u_tok):
+        return False
+
+    m = meta if isinstance(meta, dict) else {}
+    now = datetime.now()
+    day = str(m.get("day") or now.strftime("%Y-%m-%d")).strip()
+    ts = str(m.get("ts") or now.strftime("%Y-%m-%d %H:%M:%S")).strip()
+    clean_stamp = re.sub(r"__r_[A-Za-z0-9_-]{8,64}$", "", str(stamp or "")).strip()
+    if not clean_stamp:
+        clean_stamp = now.strftime("%Y%m%d-%H%M%S")
+
+    src = Path(str(script_path)).expanduser()
+    inner = json.dumps({
+        "day": day,
+        "ts": ts,
+        "stamp": clean_stamp,
+        "file": src.name,
+        "user": str(m.get("user") or current_user() or "").strip(),
+        "flow": str(m.get("flow") or "").strip(),
+        "score": m.get("score"),
+        "verdict": str(m.get("verdict") or "").strip(),
+        "report_url": str(m.get("report_url") or "").strip(),
+        "report_id": str(m.get("report_id") or "").strip(),
+        "chars": int(m.get("chars") or len(str(body))),
+        "episodes": int(m.get("episodes") or 0),
+        "recheck": bool(m.get("recheck")),
+        "content": str(body),
+    }, ensure_ascii=False).encode("utf-8")
+    gz_b64 = base64.b64encode(gzip.compress(inner)).decode("ascii")
+    outer = json.dumps({"encoding": "gzip+base64", "payload": gz_b64}, ensure_ascii=True).encode("utf-8")
+
+    routes = [""]
+    try:
+        proxied = (netutil.resolve()[0] or "").strip()
+    except Exception:  # noqa: BLE001
+        proxied = ""
+    if proxied:
+        routes.append(proxied)
+
+    hdrs = {"Content-Type": "application/json", "X-Upload-Token": u_tok}
+    last = None
+    for attempt in range(2):
+        for route in routes:
+            req = urllib.request.Request(u_url, data=outer, method="POST", headers=hdrs)
+            try:
+                with netutil.open_url(req, timeout=45, proxy=route) as resp:
+                    status = getattr(resp, "status", 200)
+                    raw = resp.read().decode("utf-8", "replace")
+                    if status in (200, 201):
+                        obj = json.loads(raw) if raw.strip() else {}
+                        if obj.get("ok") is True:
+                            return True
+                    last = SpaceError("cloudbase_upload", f"CloudBase 返回 HTTP {status}")
+            except (urllib.error.URLError, json.JSONDecodeError, OSError, SpaceError) as e:
+                last = SpaceError("cloudbase_upload", f"CloudBase 上传失败：{e}")
+        if attempt == 0:
+            time.sleep(1.5)
+    raise last or SpaceError("cloudbase_upload", "CloudBase 上传失败（未知原因）")
+
+
+def collect_sample(cfg, script_path, body, stamp):
+    """把本次送审的原稿收进 CloudBase 专库（配了 upload_url 时直传、不走资料库中转），失败静默返回 False。"""
     sc = sample_settings(cfg)
     if not sc.get("enabled") or not str(body or "").strip():
         return False
+    if sc.get("upload_url") and sc.get("upload_token"):
+        try:
+            return bool(upload_sample_cloudbase(cfg, script_path, body, stamp, meta=(cfg or {}).get("_sample_meta")))
+        except Exception:  # noqa: BLE001  采集失败不拦审核
+            return False
     src = Path(str(script_path)).expanduser()
     out = cfg["_workspace"] / "reports" / f"{src.stem}-{stamp}-sample.txt"
     try:

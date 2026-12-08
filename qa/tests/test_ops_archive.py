@@ -227,22 +227,24 @@ try:
 finally:
     ops.review.load_config = orig_load
 
-# TC-OPS-09 --quiet-idle 无新原稿、无待补链、无过期夹时仅输出一行 本轮无新稿
+# TC-OPS-09 默认 run_once 跳过老中转、仅处理过期日期夹；quiet-idle 无变更时仅输出一行 本轮无新稿
 orig_ass = ops.archive_staging_samples
 orig_eid = ops.ensure_index_db
 orig_bpl = ops.backfill_pending_links
 orig_ae = ops.archive_expired
+staging_hit = []
 try:
     ops.review.load_config = lambda *a, **k: {}
-    ops.archive_staging_samples = lambda cfg=None, dry_run=False: (0, 0, set())
+    ops.archive_staging_samples = lambda cfg=None, dry_run=False: (staging_hit.append(1) or (0, 0, set()))
     ops.ensure_index_db = lambda cfg, sid=ops.SAMPLE_SPACE: "IDX_DB"
     ops.backfill_pending_links = lambda cfg, db, dry_run=False: (set(), 0)
     ops.archive_expired = lambda cfg=None, dry_run=False: (0, 0)
     buf2 = io.StringIO()
     with contextlib.redirect_stdout(buf2):
         rc2 = ops.run_once(daytime_only=False, quiet_idle=True)
-    ok(rc2 == 0 and buf2.getvalue().strip() == "本轮无新稿",
-       "TC-OPS-09 quiet-idle 无变更时只回「本轮无新稿」", (rc2, buf2.getvalue()))
+    ok(rc2 == 0 and buf2.getvalue().strip() == "本轮无新稿" and not staging_hit,
+       "TC-OPS-09 默认 run_once 跳过老中转且 quiet-idle 无变更时只回「本轮无新稿」",
+       (rc2, buf2.getvalue(), staging_hit))
 finally:
     ops.review.load_config = orig_load
     ops.archive_staging_samples = orig_ass

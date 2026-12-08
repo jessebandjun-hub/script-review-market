@@ -2,6 +2,11 @@
 
 > 仅记录已实现并上线的功能与口径变更（不进分发包）；最新发版说明见 `policy/policy.yaml`。
 
+## v2.4.26（已正式发布）
+- **原稿直传腾讯云 CloudBase，告别中转与本机搬运**：`scripts/sr_space.py` 新增 `upload_sample_cloudbase()`，`sample.json` 默认指向腾讯云 CloudBase 环境 `zhenlaihepai-d0gi2w1r022167bf2` 只写 `/upload` 接口（`gzip+base64` 压缩 + `X-Upload-Token`，零 WorkBuddy 中转写操作），`collect_sample()` 保持 4 参签名与静默容错。
+- **原稿与报告 1:1 实时对齐**：`scripts/review.py` 在 `push_pending()` 拿到 `report_url` 后通过 `cfg["_sample_meta"]` 传入送审时间/使用者/流程/得分/结论/`report_url`；CloudBase 按 `scripts/YYYY-MM-DD/` 存原稿并在管理员白名单短信验证看板（`/script-archive-admin/`）中实现 1:1 对照查看。
+- **运维巡检简化**：`build/ops_archive.py` 默认仅搬运源空间超 7 天过期日期夹至旧备份空间 `过期报告合集/`，不再依赖本机搬运原稿。
+
 ## v2.4.25（已正式发布）
 - **原稿与报告 1:1 精确绑定**：`scripts/review.py` `cmd_audit()` 改为在 `push_pending()` 拿到云端 `report_url` 后并发调用 `collect_sample()`，样本文件名自动携带 `__r_<report_id>`；审核记录主表与报告正文不写入原稿链接，新旧客户端完全兼容。
 - **可选审后归档门铃（Hook）**：`scripts/sr_space.py` 新增 `trigger_sample_hook()`（支持无密钥 `hook_url` POST 门铃与本机 `hook_cmd` 分离进程），`sample_settings()` 透传 `hook_url` / `hook_token` / `hook_cmd`，默认不开启且异常静默容错。
