@@ -2222,6 +2222,10 @@ def cmd_audit(args):
             "chars": len(body),
             "episodes": count_episodes(body),
             "recheck": bool(recheck),
+            "report_content": body_text,
+            "report_file_name": report_path.name,
+            "report_docx_path": str(_docx) if (_docx and Path(_docx).is_file()) else "",
+            "report_docx_name": _docx.name if (_docx and Path(_docx).is_file()) else "",
         }
 
         def _run_sample_and_hook():

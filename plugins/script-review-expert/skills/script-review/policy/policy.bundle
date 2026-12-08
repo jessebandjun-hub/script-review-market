@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.4.28",
-  "issued_at": "2026-12-08T15:52:59+08:00",
+  "version": "2.5.0",
+  "issued_at": "2026-12-08T16:20:16+08:00",
   "issuer": "sandy",
-  "notes": "v2.4.28：增设剧本名称与《剧名》一致性审前硬拦截并锁定专家人设命名红线，杜绝丢剧名/截断名复发。\n\n一、scripts/review.py `flow_material_guard()` 新增三项零成本审前硬拦截（不调模型、不扣额度/关卡机会）：① 待审无《剧名》但基稿含《剧名》；② 无《剧名》的「合并送审/合并稿/合并版」临时合并文件；③ 待审与基稿《剧名》截断/不一致（忽略全半角标点与空白差异，支持 `--force` 显式放行）。\n二、script-review-expert 专家人设补齐强制红线：海外200集一卡必须走 `--script 原文件 --append 第11集`，严禁手动另存临时合并文件、去书名号或截断副标题。",
+  "notes": "v2.5.0：全量双源文件（原稿原件/纯文本 + 报告 .md/.docx）与超 70KB 自动分片直传腾讯云 CloudBase，管理员看板彻底脱钩资料库外链。\n\n一、scripts/review.py + scripts/sr_space.py：每次审核结束后通过 `_sample_meta` 原子携带原稿纯文本、原始二进制文件（如 .docx/.pdf，≤3.5MB）及报告 .md / .docx 四类源文件直传 CloudBase；压缩包超 70KB 时自动切换 `POST /upload/chunk` 分片中转，彻底绕开 CloudBase HTTP 网关 100KB 限制。\n二、CloudBase 服务端与管理看板：COS 路径严格过滤保留字符消除签名报错；看板彻底移除 WorkBuddy 链接与字样，升级为「左看原稿（含查词高亮与下载）+ 右看报告（Markdown 排版/源码切换 + 下载 .docx/.md）」双栏源文件对照工作台。",
   "policy": {
     "quota": {
       "total": 0,
@@ -32,10 +32,10 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "3befd7b55fe110c48aafaae7db27df4af401aa5dfa72f13ce4394baafe691a90",
+    "scripts/review.py": "9595670a2e75fad4817c479156ab60f193b72ebafad6a45c3a6131a335fad7ec",
     "scripts/sr_updater.py": "b0905fdabe71e58d440ad74cba836c3e5b1451d4f285173e06fdbbb717d3fd86",
     "scripts/sr_gateway.py": "f37467285d8e373a51080f053cfb372ce8c8b4ebb1726f9004f8ca5f601519b1",
-    "scripts/sr_space.py": "bd341f9e5d0c481908148f10904fbe5dd5e02c6faec827fc38b4f7fd9fec5416",
+    "scripts/sr_space.py": "9c3ed0c474274cb9802fac9c6092cea19eed057e4495845931487b170dcd16fd",
     "scripts/sr_gate.py": "1e8c1f256d2f80842f833737be6ae59394e59600633692f041ff91a4b261ef96",
     "scripts/sr_report.py": "edd92109451c576715a7045fdbc3d46f5a033d7b78fba6bb35ffff0de6bda134",
     "scripts/ed25519.py": "72376285518454d9f44f5eb416efe91ec6bacb5629a410d2d438b014293a4f84",

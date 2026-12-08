@@ -100,7 +100,7 @@ python build/ops_archive.py --daytime-only --quiet-idle
 
 - **WorkBuddy 资料库空间**：
   - 审核记录主空间：`ftpiBViiOrN2MmbR6az5rP`（审核记录主表 `SNTZppeaSRJ8uCpPxrGtcR` 含 16 流程选项 `WVCjMK8u`；关卡账本 `LM18s2K7oCAFUZ8pGst8bn` 含 `结论` `Z6voNWr5`、`放行阻断` `KCIGAVNZ` —— **严禁在此空间暴露原稿链接**）
-  - **原稿与报告对照专库（腾讯云 CloudBase 独立部署，`cloudbase-archive/`）**：环境 `zhenlaihepai-d0gi2w1r022167bf2`（仅写 `/script-archive/upload` + 管理员手机号白名单短信登录看板 `/script-archive-admin/`）；客户端自 `v2.4.26` 起直传 CloudBase，不再经过资料库中转或本机搬运
+  - **原稿与报告对照专库（腾讯云 CloudBase 独立部署，`cloudbase-archive/`）**：环境 `zhenlaihepai-d0gi2w1r022167bf2`（`/script-archive/upload` + `/upload/chunk` 分片通道 + 管理员手机号白名单短信登录左右双栏真源文件对照看板 `/script-archive-admin/`，彻底隐藏 WorkBuddy 外链）；客户端自 `v2.4.26` 起直传原稿，自 `v2.5.0` 起双传原稿（原件+纯文本）与报告（`.md`+`.docx`）且超 70KB 自动分片
   - 历史备份空间（冻结，仅收超 7 天过期报告）：`XrQXL2GBmRrVFlWcVMS0wh`（`过期报告合集/`）
   - 问题汇总与遗留追踪文档：云端节点 `vI7yrSs2ZFPqNSd3frySMd` ／ 工作区本地 `C:\Users\zhaojunhai\WorkBuddy\2026-11-01-13-40-42\script-review-问题汇总与遗留追踪-2026-12-04.md`
 - **接口细节备忘**：`space.database.query-database` 返回列表键为 `results`、分页游标为 `startCursor`、行 ID 为 `_id`；推荐优先复用 `review.space_query_all()`。

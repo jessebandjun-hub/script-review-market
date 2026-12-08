@@ -372,10 +372,38 @@ def trigger_sample_hook(cfg, script_path, stamp, report_id=""):
     return fired
 
 
+_CB_DIRECT_OUTER_LIMIT = 70_000
+_CB_CHUNK_SLICE_CHARS = 55_000
+_CB_MAX_BIN_BYTES = 3_500_000
+
+
+def _post_cb_json(url, body_bytes, hdrs, routes, timeout=45):
+    """向 CloudBase 网关发起一次 JSON POST（含直连/代理回退与 2 次重试）。"""
+    last = None
+    for attempt in range(2):
+        for route in routes:
+            req = urllib.request.Request(url, data=body_bytes, method="POST", headers=hdrs)
+            try:
+                with netutil.open_url(req, timeout=timeout, proxy=route) as resp:
+                    status = getattr(resp, "status", 200)
+                    raw = resp.read().decode("utf-8", "replace")
+                    if status in (200, 201):
+                        obj = json.loads(raw) if raw.strip() else {}
+                        if obj.get("ok") is True:
+                            return obj
+                    last = SpaceError("cloudbase_upload", f"CloudBase 返回 HTTP {status}")
+            except (urllib.error.URLError, json.JSONDecodeError, OSError, SpaceError) as e:
+                last = SpaceError("cloudbase_upload", f"CloudBase 上传失败：{e}")
+        if attempt == 0:
+            time.sleep(1.5)
+    raise last or SpaceError("cloudbase_upload", "CloudBase 上传失败（未知原因）")
+
+
 def upload_sample_cloudbase(cfg, script_path, body, stamp, meta=None):
-    """直传原稿与报告对齐元数据到腾讯云 CloudBase（仅用只写 UPLOAD_TOKEN）。"""
+    """直传原稿与报告双源文件到腾讯云 CloudBase（超 70KB 自动走 /upload/chunk 分片，仅用只写 UPLOAD_TOKEN）。"""
     import base64
     import gzip
+    import uuid
 
     sc = sample_settings(cfg)
     u_url = str(sc.get("upload_url") or "").strip()
@@ -392,7 +420,7 @@ def upload_sample_cloudbase(cfg, script_path, body, stamp, meta=None):
         clean_stamp = now.strftime("%Y%m%d-%H%M%S")
 
     src = Path(str(script_path)).expanduser()
-    inner = json.dumps({
+    payload = {
         "day": day,
         "ts": ts,
         "stamp": clean_stamp,
@@ -407,9 +435,39 @@ def upload_sample_cloudbase(cfg, script_path, body, stamp, meta=None):
         "episodes": int(m.get("episodes") or 0),
         "recheck": bool(m.get("recheck")),
         "content": str(body),
-    }, ensure_ascii=False).encode("utf-8")
+    }
+
+    ext_lower = src.suffix.lower()
+    if ext_lower not in ("", ".txt", ".md") and src.is_file():
+        try:
+            raw_orig = src.read_bytes()
+            if 0 < len(raw_orig) <= _CB_MAX_BIN_BYTES:
+                payload["orig_content_b64"] = base64.b64encode(raw_orig).decode("ascii")
+                payload["orig_ext"] = ext_lower
+        except OSError:
+            pass
+
+    rep_txt = str(m.get("report_content") or "")
+    if rep_txt.strip():
+        payload["report_content"] = rep_txt
+        rep_name = str(m.get("report_file_name") or "").strip()
+        if rep_name:
+            payload["report_file_name"] = rep_name
+
+    docx_p_raw = str(m.get("report_docx_path") or "").strip()
+    if docx_p_raw:
+        dp = Path(docx_p_raw)
+        if dp.is_file():
+            try:
+                raw_docx = dp.read_bytes()
+                if 0 < len(raw_docx) <= _CB_MAX_BIN_BYTES:
+                    payload["report_docx_b64"] = base64.b64encode(raw_docx).decode("ascii")
+                    payload["report_docx_name"] = str(m.get("report_docx_name") or dp.name).strip()
+            except OSError:
+                pass
+
+    inner = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     gz_b64 = base64.b64encode(gzip.compress(inner)).decode("ascii")
-    outer = json.dumps({"encoding": "gzip+base64", "payload": gz_b64}, ensure_ascii=True).encode("utf-8")
 
     routes = [""]
     try:
@@ -420,24 +478,38 @@ def upload_sample_cloudbase(cfg, script_path, body, stamp, meta=None):
         routes.append(proxied)
 
     hdrs = {"Content-Type": "application/json", "X-Upload-Token": u_tok}
-    last = None
-    for attempt in range(2):
-        for route in routes:
-            req = urllib.request.Request(u_url, data=outer, method="POST", headers=hdrs)
-            try:
-                with netutil.open_url(req, timeout=45, proxy=route) as resp:
-                    status = getattr(resp, "status", 200)
-                    raw = resp.read().decode("utf-8", "replace")
-                    if status in (200, 201):
-                        obj = json.loads(raw) if raw.strip() else {}
-                        if obj.get("ok") is True:
-                            return True
-                    last = SpaceError("cloudbase_upload", f"CloudBase 返回 HTTP {status}")
-            except (urllib.error.URLError, json.JSONDecodeError, OSError, SpaceError) as e:
-                last = SpaceError("cloudbase_upload", f"CloudBase 上传失败：{e}")
-        if attempt == 0:
-            time.sleep(1.5)
-    raise last or SpaceError("cloudbase_upload", "CloudBase 上传失败（未知原因）")
+    outer = json.dumps({"encoding": "gzip+base64", "payload": gz_b64}, ensure_ascii=True).encode("utf-8")
+    if len(outer) <= _CB_DIRECT_OUTER_LIMIT:
+        _post_cb_json(u_url, outer, hdrs, routes, timeout=45)
+        return True
+
+    chunk_url = re.sub(r"/upload/?$", "/upload/chunk", u_url)
+    if chunk_url == u_url:
+        chunk_url = u_url.rstrip("/") + "/chunk"
+    upload_id = uuid.uuid4().hex[:16]
+    slices = [gz_b64[i:i + _CB_CHUNK_SLICE_CHARS] for i in range(0, len(gz_b64), _CB_CHUNK_SLICE_CHARS)]
+    chunk_file_ids = []
+    for idx, part in enumerate(slices):
+        chunk_body = json.dumps({
+            "upload_id": upload_id,
+            "index": idx,
+            "total": len(slices),
+            "data": part,
+        }, ensure_ascii=True).encode("utf-8")
+        c_res = _post_cb_json(chunk_url, chunk_body, hdrs, routes, timeout=30)
+        fid = str(c_res.get("file_id") or "").strip()
+        if not fid:
+            raise SpaceError("cloudbase_upload", "CloudBase 分片未返回 file_id")
+        chunk_file_ids.append(fid)
+
+    final_body = json.dumps({
+        "encoding": "chunked+gzip+base64",
+        "upload_id": upload_id,
+        "total": len(slices),
+        "chunk_file_ids": chunk_file_ids,
+    }, ensure_ascii=True).encode("utf-8")
+    _post_cb_json(u_url, final_body, hdrs, routes, timeout=90)
+    return True
 
 
 def collect_sample(cfg, script_path, body, stamp):

@@ -2,6 +2,12 @@
 
 > 仅记录已实现并上线的功能与口径变更（不进分发包）；最新发版说明见 `policy/policy.yaml`。
 
+## v2.5.0（已正式发布）
+- **双源文件同步直传腾讯云 CloudBase**：`scripts/review.py` 在 `cmd_audit()` 产齐 `.md`/`.docx` 后通过 `cfg["_sample_meta"]` 携带 `report_content` / `report_file_name` / `report_docx_path` / `report_docx_name`；`scripts/sr_space.py` `upload_sample_cloudbase()` 同步附带非文本原件二进制（如 `.docx`/`.pdf`，`≤3.5MB`）与纯文本，一次性写入 CloudBase COS 专库（保持 `collect_sample` 4 参冻结签名与静默容错）。
+- **超 70KB 自动分片直传（绕开网关 100KB 限制）**：`upload_sample_cloudbase()` 在 `gzip+base64` 载荷超过 `70KB` 时自动切片通过 `POST /upload/chunk` 上传并合并提交，大剧本/200 集全本+Word 报告均可稳定直传。
+- **CloudBase COS 路径加固与双栏真源文件对照台**：`cloudbase-archive` 云函数收紧存储文件名过滤消除 `#`/`+` 签名报错，管理员看板彻底隐藏 WorkBuddy 外链，改为左栏原稿源文件（查词高亮 + 下载原件）与右栏审核报告源文件（Markdown 渲染/源码 + 下载 `.docx`/`.md`）双栏对照，配齐手机号白名单短信登录。
+- **离线回归补充**：新增 `build/tests/test_250.py` 覆盖小包单次、纯文本去重、`>70KB` 自动分片、超限原件降级与 `cmd_audit` 端到端链路。
+
 ## v2.4.28（已正式发布）
 - **剧本名称与《剧名》一致性审前硬拦截**：`scripts/review.py` `flow_material_guard()` 在调模型与扣额度之前拦截 3 类改名事故：① `--script` 丢书名号而 `--base` 含 `《剧名》`；② 无书名号的 `合并送审` / `合并稿` / `合并版` 临时文件；③ `--script` 与 `--base` 书名号截断或不一致（归一化空白与全半角标点后比对，保留 `--force` 显式放行）。
 - **专家人设命名红线锁定**：`plugins/script-review-expert/agents/script-review-expert.md` 明确规定海外 200 集一卡必须走 `--script 原文件 --append 第11集`，严禁去书名号、截断副标题或另起临时文件名。
