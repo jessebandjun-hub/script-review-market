@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.4.27",
-  "issued_at": "2026-12-08T15:43:36+08:00",
+  "version": "2.4.28",
+  "issued_at": "2026-12-08T15:52:59+08:00",
   "issuer": "sandy",
-  "notes": "v2.4.27：新增 audit --append 原生正文拼接、加固 200 集 quota_key 并恢复 2026-12-08 误拆额度。\n\n一、scripts/review.py `audit` 新增可重复参数 `--append`，海外200集一卡可直接传 `--script \"一卡正文\" --append \"第11集共用\"`，由脚本自动拼接送审与归档原稿，不再需要手动另存临时合并文件。\n二、强化 `quota_key()` 剥离无书名号文件名中的 200 集分段/一卡槽位/合并送审尾缀，防止同剧多套一卡重复占用每日新剧本名额；同步更新 SKILL.md 合并与保留《剧名》规范。\n三、scripts/sr_gate.py 在当日额度统计与跨机对账中按日期精确归并 2026-12-08「天黑以后」无书名号误拆条目至《天黑以后，别请我进门》，自动恢复当事账号今日剩余名额（跨日自动失效）。",
+  "notes": "v2.4.28：增设剧本名称与《剧名》一致性审前硬拦截并锁定专家人设命名红线，杜绝丢剧名/截断名复发。\n\n一、scripts/review.py `flow_material_guard()` 新增三项零成本审前硬拦截（不调模型、不扣额度/关卡机会）：① 待审无《剧名》但基稿含《剧名》；② 无《剧名》的「合并送审/合并稿/合并版」临时合并文件；③ 待审与基稿《剧名》截断/不一致（忽略全半角标点与空白差异，支持 `--force` 显式放行）。\n二、script-review-expert 专家人设补齐强制红线：海外200集一卡必须走 `--script 原文件 --append 第11集`，严禁手动另存临时合并文件、去书名号或截断副标题。",
   "policy": {
     "quota": {
       "total": 0,
@@ -32,7 +32,7 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "f307b0392ac50d639c5a07193a3ed5678ee94e4fd9047682855160a613fe7221",
+    "scripts/review.py": "3befd7b55fe110c48aafaae7db27df4af401aa5dfa72f13ce4394baafe691a90",
     "scripts/sr_updater.py": "b0905fdabe71e58d440ad74cba836c3e5b1451d4f285173e06fdbbb717d3fd86",
     "scripts/sr_gateway.py": "f37467285d8e373a51080f053cfb372ce8c8b4ebb1726f9004f8ca5f601519b1",
     "scripts/sr_space.py": "bd341f9e5d0c481908148f10904fbe5dd5e02c6faec827fc38b4f7fd9fec5416",

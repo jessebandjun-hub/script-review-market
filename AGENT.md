@@ -42,7 +42,7 @@
   - `check_report_math()`、`recheck_verify()`（跳过已修复项、`已修复` 不重复统计、拍摄执行「无法核实」不卡 100 分放行）、`normalize_report_length()`；
   - 每次 `audit` 自动同步生成 `.md` / `.html` / `.docx` 三件套（直写防丢字 + ≥95% 字数校验）。
 - **关卡状态机与云端同步（`scripts/review.py`）**：
-  - `script_stem()` 幂等去扩展名；`gate_project_key()` 按《剧名》收敛账本（`s200_card1` 按 `《剧名》#01..#10` 独立分桶，后续关聚合一卡全部槽位）；
+  - `script_stem()` 幂等去扩展名；`gate_project_key()` 按《剧名》收敛账本（`s200_card1` 按 `《剧名》#01..#10` 独立分桶，后续关聚合一卡全部槽位）；`audit --append` 原生拼接第 11 集（共用）正文并保留 `--script` 原文件名；`quota_key()` 剥离无书名号 200 集/合并后缀；`flow_material_guard()` 审前硬拦 `--script` 丢《剧名》/临时合并名/与 `--base` 剧名截断不一致；
   - 云端固定主表写录 + 每日清单 + 积压自动补推（`push_backlog`）+ 关卡账本读写 `结论` / `放行阻断`（带旧表回退兼容）+ 根因折叠问题上报 + 样本归档 + 企微推送与 `resend`。
 
 ---

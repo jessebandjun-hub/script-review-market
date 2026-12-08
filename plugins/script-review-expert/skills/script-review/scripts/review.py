@@ -1329,7 +1329,7 @@ def material_sanity(body, flow, missing):
 
 
 def flow_material_guard(key, flow, script_path, base_paths=None, user_prompt=""):
-    """流程与材料组合防呆：拦住 200 集误走老流程、第 11 集（共用）误当 --base。"""
+    """流程与材料组合防呆：拦住 200 集误走老流程、第 11 集误当 --base 及丢/改《剧名》送审。"""
     k = str(key or "")
     sname = Path(str(script_path)).name
     if not k.startswith("s200_") and (
@@ -1345,14 +1345,55 @@ def flow_material_guard(key, flow, script_path, base_paths=None, user_prompt="")
                 f"  已拦下——没有调用审核，也没有扣今天的新剧本名额。\n"
                 f"  请改用：--flow {suggest}（完整清单见 python3 review.py menu）。\n"
                 "  确认就是按老标准审：加 --force。")
+    bpaths = [Path(str(x)).name for x in (base_paths or [])]
     if k == "s200_card1":
-        bpaths = [Path(str(x)).name for x in (base_paths or [])]
         if len(bpaths) > 1 or any(("11集" in n or "第11" in n or "共用" in n) for n in bpaths):
             return ("材料组合错误：海外200集一卡只需 1 份 --base（本项目申报表）。\n"
                     "  第 11 集（共用）若放在 --base 会被模型当成基稿拒评分。\n"
                     "  没有调用审核，也没有扣今天的机会。请用 --append \"第11集路径\" 由脚本自动拼接正文"
                     "（或保留原《剧名》合并成一个文件传给 --script），--base 只传申报表。\n"
                     "  确实要强行送审：加 --force。")
+
+    def _norm_title(t):
+        s = re.sub(r"\s+", "", str(t or ""))
+        for a, b in (("：", ":"), ("，", ","), ("！", "!"), ("？", "?"), ("—", "-"), ("–", "-")):
+            s = s.replace(a, b)
+        return s.lower()
+
+    m_st = _BOOK_TITLE.search(sname)
+    script_title = m_st.group(1).strip() if m_st else ""
+    base_titles = []
+    for bn in bpaths:
+        mb = _BOOK_TITLE.search(bn)
+        if mb:
+            bt = mb.group(1).strip()
+            if bt and bt not in base_titles:
+                base_titles.append(bt)
+
+    if not script_title and base_titles:
+        want_t = f"《{base_titles[0]}》"
+        return (f"文件名缺少剧名：《{base_titles[0]}》出现在基稿中，但待审正文文件名「{sname}」未包含书名号剧名。\n"
+                "  直接送审会导致同一部剧被拆成多个新剧本（多扣每日额度）且关卡账本断链。\n"
+                "  没有调用审核，也没有扣今天的新剧本名额与关卡机会。\n"
+                f"  请直接用含 {want_t} 的原始文件传给 --script（海外200集一卡用 --append 拼第11集，勿新建无书名号临时文件）。\n"
+                "  确认要按当前文件名强行送审：加 --force。")
+
+    if not script_title and re.search(r"合并送审|合并稿|合并版", sname):
+        return (f"临时合并文件名缺少《剧名》：「{sname}」看起来是临时合并文件但未保留完整《剧名》。\n"
+                "  直接送审会导致同一部剧各卡/各关被算成多个新剧本，白耗每日额度且关卡账本断链。\n"
+                "  没有调用审核，也没有扣今天的新剧本名额与关卡机会。\n"
+                "  请改用 --script \"原始带《剧名》正文\" --append \"第11集（共用）\" 由脚本自动拼接；"
+                "若确需手动合并，文件名必须原样保留完整《剧名》与一卡编号。\n"
+                "  确认要按当前文件名强行送审：加 --force。")
+
+    if script_title and base_titles:
+        ns = _norm_title(script_title)
+        if all(_norm_title(bt) != ns for bt in base_titles):
+            return (f"剧本名称不一致：待审正文为《{script_title}》，但基稿为《{base_titles[0]}》。\n"
+                    "  可能是临时文件把剧名截断了，或误挂了另一部剧的基稿；直接送审会多扣每日新剧本名额并导致关卡账本断链。\n"
+                    "  没有调用审核，也没有扣今天的新剧本名额与关卡机会。\n"
+                    "  请核对后使用完整一致的原始《剧名》文件重跑（海外200集一卡请用 --script 原文件 + --append 第11集）。\n"
+                    "  如确系中途正式更名：加 --force。")
     return None
 
 

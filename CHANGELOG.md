@@ -2,6 +2,10 @@
 
 > 仅记录已实现并上线的功能与口径变更（不进分发包）；最新发版说明见 `policy/policy.yaml`。
 
+## v2.4.28（已正式发布）
+- **剧本名称与《剧名》一致性审前硬拦截**：`scripts/review.py` `flow_material_guard()` 在调模型与扣额度之前拦截 3 类改名事故：① `--script` 丢书名号而 `--base` 含 `《剧名》`；② 无书名号的 `合并送审` / `合并稿` / `合并版` 临时文件；③ `--script` 与 `--base` 书名号截断或不一致（归一化空白与全半角标点后比对，保留 `--force` 显式放行）。
+- **专家人设命名红线锁定**：`plugins/script-review-expert/agents/script-review-expert.md` 明确规定海外 200 集一卡必须走 `--script 原文件 --append 第11集`，严禁去书名号、截断副标题或另起临时文件名。
+
 ## v2.4.27（已正式发布）
 - **`audit --append` 原生正文拼接**：`scripts/review.py` `cmd_audit()` 新增 `--append`（可重复），支持在保留 `--script` 原始文件名（含《剧名》与一卡编号）的前提下将第 11 集（共用）等附带文件拼入送审正文与原稿归档，`flow_material_guard()` 与 `SKILL.md` 同步引导优先使用 `--append` 或原样保留完整《剧名》。
 - **200 集 `quota_key()` 无书名号兜底**：新增 `_QUOTA_S200_TAIL` 剥离 `-海外200集一卡02` / `-第1至11集` / `-合并送审` 等尾缀，防止无书名号合并临时文件将同一部剧拆成多个每日新剧本名额。
