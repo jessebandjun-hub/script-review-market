@@ -1177,9 +1177,11 @@ _S200_SLOT_PATS = (
     re.compile(r"#(0?[1-9]|10)(?!\d)"),
     re.compile(r"(?:一卡|套|入口)[\s\-_]*?(0?[1-9]|10)(?![0-9集话月日.])"),
     re.compile(r"第[\s\-_]*(0?[1-9]|10)[\s\-_]*(?:套|个一卡|一卡|入口)"),
+    re.compile(r"(?<![\d.])(0?[1-9]|10)(?![0-9集话月日.])[\s\-_]*(?:一卡|套|入口)"),
     re.compile(r"》[\s\-_+]*?(0?[1-9]|10)(?=$|[\s_+（(【\[修改终定重传vV]|-(?!\d+\s*[集话]))"),
     re.compile(r"[\s\-_+](0[1-9]|10)(?=$|[\s\-_+（(【\[修改终定重传vV])"),
 )
+_SLOT_TAIL_RE = re.compile(r"#(?:0?[1-9]|10)$")
 
 
 def _s200_card1_slot(name):
@@ -1210,7 +1212,11 @@ def gate_project_key(name, gate=""):
     if not raw:
         return ""
     m = _BOOK_TITLE.search(raw)
-    base = f"《{m.group(1).strip()}》" if m else (script_stem(raw) or raw)
+    if m:
+        base = f"《{m.group(1).strip()}》"
+    else:
+        raw_no_slot = _SLOT_TAIL_RE.sub("", raw).strip()
+        base = script_stem(raw_no_slot) or raw_no_slot
     if str(gate or "") == "s200_card1":
         slot = _s200_card1_slot(raw)
         if slot:

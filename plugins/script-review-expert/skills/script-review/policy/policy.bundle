@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.4.22",
-  "issued_at": "2026-12-07T14:27:31+08:00",
+  "version": "2.4.23",
+  "issued_at": "2026-12-08T10:52:40+08:00",
   "issuer": "sandy",
-  "notes": "v2.4.22：兼容 drive 直传报告上报、补齐云端容器组件探测与安装流水线加固。\n\n一、upload_report() 双模式兼容：同时支持老 cosKey 与新 uploadType=drive（confirmKey + headers + taskId），drive 直传同样支持直连失败自动回退系统代理，防止服务端全量切流后报告上传报缺 cosKey。\n二、云端 Linux 容器探测：_known_space_api_paths() / _deep_find_space_api() 补齐 ~/.codebuddy/{plugins,local_plugins,skills} 与内置目录，space_preflight() / records where 识别容器环境并给出清晰补救指引。",
+  "notes": "v2.4.23：修复海外200集一卡账本幂等与槽位正则、审前防呆与瞬态网络友好退出。\n\n一、修复 gate_project_key 对无书名号 s200_card1 键不幂等（消除「已过关却报不通过」与通过即止失效）。\n二、新增「数字紧跟一卡/套/入口」槽位正则（《剧名》03一卡 不再与 02 撞桶）。\n三、审前新增 flow_material_guard：拦住 200 集误走老流程与 s200_card1 把第 11 集放进 --base。\n四、cmd_audit 捕获瞬态网络错误友好退出，不再抛裸 traceback。",
   "policy": {
     "quota": {
       "total": 0,
@@ -32,11 +32,11 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "fbf0a18532073a67bd39e299b0a3f55bee828724f3ebd9099ee104242a09063d",
+    "scripts/review.py": "f10d3b7a3571ec78b513d30344dd9a3adb59364600093bb04a0fcd7c39f8245d",
     "scripts/sr_updater.py": "b0905fdabe71e58d440ad74cba836c3e5b1451d4f285173e06fdbbb717d3fd86",
     "scripts/sr_gateway.py": "f37467285d8e373a51080f053cfb372ce8c8b4ebb1726f9004f8ca5f601519b1",
     "scripts/sr_space.py": "2a5f7d3d605a5497213a7c42e939dea6d3087839a300553e6ba64139d4c31ed0",
-    "scripts/sr_gate.py": "d9a70fe391331abc3208744ce43d21aca3c871e465696186ac7de88838252026",
+    "scripts/sr_gate.py": "bdbc0735f7b18e904bfb4d2d6bf906c7d3faa13ecca45c1fa03d0f8a816c89a4",
     "scripts/sr_report.py": "edd92109451c576715a7045fdbc3d46f5a033d7b78fba6bb35ffff0de6bda134",
     "scripts/ed25519.py": "a0a6351e24b9652c37f3b7f43930018f568db71c57aa260d5c9b3e154aa29f30",
     "scripts/policy_guard.py": "9173ae3b36dc6dbc4c9fb7cc3542804e7f1414502296ae080b15a42e010cae5f",
@@ -46,7 +46,7 @@
     "scripts/netutil.py": "538ce7829f9472c2f910cfd9848967fc6f8fefccd50a2d255523ba6d1eafa069",
     "gateway/server.py": "20347b9a0cdbf071d16e19ac18180ac860b6fbc46b3f37580bdf6a92fe926e7e",
     "gateway/gateway.yaml": "b411fe33e33be225f1d266234a89ee8a4771ee54b246ad2fbdaeef8ada77238b",
-    "SKILL.md": "0a30f40b2eecbeb3135fe4679c3a23e33391bab91dc5c187a919887859a040fe"
+    "SKILL.md": "21c77d937f4677a575217581908afc17007f3e99b28a91db0ace3c3309dc25c4"
   },
   "rubrics": {
     "set_version": "2026-11-12.9",

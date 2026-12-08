@@ -1317,6 +1317,34 @@ def material_sanity(body, flow, missing):
     return None
 
 
+def flow_material_guard(key, flow, script_path, base_paths=None, user_prompt=""):
+    """流程与材料组合防呆：拦住 200 集误走老流程、第 11 集（共用）误当 --base。"""
+    k = str(key or "")
+    sname = Path(str(script_path)).name
+    if not k.startswith("s200_") and (
+        re.search(r"200\s*集", sname)
+        or re.search(r"海外\s*200\s*集", str(user_prompt or ""))
+    ):
+        suggest = {
+            "topic": "海外200集申报表", "topic_cn": "海外200集申报表",
+            "card1": "海外200集一卡", "card1_cn": "海外200集一卡",
+            "card2": "海外200集11-30", "card2_cn": "海外200集11-30",
+        }.get(k, "海外200集对应分段关")
+        return (f"流程选错：材料或指令含「200集」，不能走老流程「{flow['name']}」（{k}）。\n"
+                f"  已拦下——没有调用审核，也没有扣今天的新剧本名额。\n"
+                f"  请改用：--flow {suggest}（完整清单见 python3 review.py menu）。\n"
+                "  确认就是按老标准审：加 --force。")
+    if k == "s200_card1":
+        bpaths = [Path(str(x)).name for x in (base_paths or [])]
+        if len(bpaths) > 1 or any(("11集" in n or "第11" in n or "共用" in n) for n in bpaths):
+            return ("材料组合错误：海外200集一卡只需 1 份 --base（本项目申报表）。\n"
+                    "  第 11 集（共用）若放在 --base 会被模型当成基稿拒评分。\n"
+                    "  没有调用审核，也没有扣今天的机会。请把第 1–10 集与第 11 集（共用）"
+                    "合并成一个文件传给 --script，--base 只传申报表。\n"
+                    "  确实要强行送审：加 --force。")
+    return None
+
+
 def cmd_audit(args):
     """按流程审核：审核词原文当提示词，正文当输入，一次调用拿回报告。"""
     cfg = load_config(args.config, args.workspace)
@@ -1426,7 +1454,8 @@ def cmd_audit(args):
     # ---- 送审前体检：明显是操作失误的，调模型之前就拦下（不记账、不扣机会）----
     # 放在关卡检查前面：机会用完的提示会把「其实是你附件选错了」盖掉，
     # 使用者以为是额度问题，转头去改文件名重来，反倒踩进规避规则。
-    _bad = material_sanity(body, flow, missing) or base_scope_mismatch(body, bases_full)
+    _bad = material_sanity(body, flow, missing) or flow_material_guard(
+        key, flow, script_path, provided, getattr(args, "user_prompt", "")) or base_scope_mismatch(body, bases_full)
     if _bad:
         if getattr(args, "force", False):
             say("[体检] 有疑点，但用了 --force，按现有材料继续。出分若明显偏低，"
@@ -1690,6 +1719,8 @@ def cmd_audit(args):
             except RuntimeError as e:
                 if "上游鉴权失败" in str(e):
                     die(f"{e}\n  改好 ~/.script-review/.env 后跑 python3 review.py gateway restart 再重审（本次未占关卡机会）。")
+                if str(e).startswith(("连不上上游", "上游迟迟不吐字", "生成中途断了", "总时长超限")):
+                    die(f"上游临时异常：{e}\n  请直接重跑一次即可（本次未占关卡机会）。")
                 raise
             report = (resp.get("text") or "").strip()
             usage = resp.get("usage") or {}
