@@ -2,6 +2,9 @@
 
 > 仅记录已实现并上线的功能与口径变更（不进分发包）；最新发版说明见 `policy/policy.yaml`。
 
+## v2.5.1（已正式发布）
+- **取消完本审核词硬性字数上限**：更新 `rubrics/overseas-full.md` 与 `rubrics/domestic-full.md`（审核词版本 `2026-12-10.1`），将全本与单集字数区间改为仅作参考，不再作为硬性卡分或阻断放行依据。
+
 ## v2.5.0（已正式发布）
 - **双源文件同步直传腾讯云 CloudBase**：`scripts/review.py` 在 `cmd_audit()` 产齐 `.md`/`.docx` 后通过 `cfg["_sample_meta"]` 携带 `report_content` / `report_file_name` / `report_docx_path` / `report_docx_name`；`scripts/sr_space.py` `upload_sample_cloudbase()` 同步附带非文本原件二进制（如 `.docx`/`.pdf`，`≤3.5MB`）与纯文本，一次性写入 CloudBase COS 专库（保持 `collect_sample` 4 参冻结签名与静默容错）。
 - **超 70KB 自动分片直传（绕开网关 100KB 限制）**：`upload_sample_cloudbase()` 在 `gzip+base64` 载荷超过 `70KB` 时自动切片通过 `POST /upload/chunk` 上传并合并提交，大剧本/200 集全本+Word 报告均可稳定直传。

@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.5.0",
-  "issued_at": "2026-12-08T16:20:16+08:00",
+  "version": "2.5.1",
+  "issued_at": "2026-12-10T19:11:48+08:00",
   "issuer": "sandy",
-  "notes": "v2.5.0：全量双源文件（原稿原件/纯文本 + 报告 .md/.docx）与超 70KB 自动分片直传腾讯云 CloudBase，管理员看板彻底脱钩资料库外链。\n\n一、scripts/review.py + scripts/sr_space.py：每次审核结束后通过 `_sample_meta` 原子携带原稿纯文本、原始二进制文件（如 .docx/.pdf，≤3.5MB）及报告 .md / .docx 四类源文件直传 CloudBase；压缩包超 70KB 时自动切换 `POST /upload/chunk` 分片中转，彻底绕开 CloudBase HTTP 网关 100KB 限制。\n二、CloudBase 服务端与管理看板：COS 路径严格过滤保留字符消除签名报错；看板彻底移除 WorkBuddy 链接与字样，升级为「左看原稿（含查词高亮与下载）+ 右看报告（Markdown 排版/源码切换 + 下载 .docx/.md）」双栏源文件对照工作台。",
+  "notes": "v2.5.1：取消海外三卡、国内三卡审核词中的全本/单集硬性字数上限拦截，改为仅作参考、不卡分不阻断（审核词升级至 2026-12-10.1）。",
   "policy": {
     "quota": {
       "total": 0,
@@ -49,13 +49,13 @@
     "SKILL.md": "1097211a322fafd5191a89fa76241ae88bfa9755c02f508bf5f7b247b6482fa9"
   },
   "rubrics": {
-    "set_version": "2026-11-12.9",
+    "set_version": "2026-12-10.1",
     "sha": {
       "_gates.md": "24e2406896c657b84b8dfae581581bcd2d08094630399b9f3fa98bec22fd5e89",
       "_recheck.md": "9cb7e2ab756d24cebb47feae1bffda47cd10e307f8093f8262236e3482530ba2",
       "domestic-card1.md": "6a0b85208ca23cf156783d01b71c86c51af208343977ce51056f7ba299f415f1",
       "domestic-card2.md": "ebbb4f98e71fb8281e2edf88c2c8202fe7bd028eeb09834a29b7336ff65c72f4",
-      "domestic-full.md": "7b5038119bb167b29140d4236791a4e803369685127cbbe75a6e28ab64d0a718",
+      "domestic-full.md": "02117146adf6e9f7231bc8c0873688c6513f6d8b8050a3048d9032b95c30d341",
       "domestic-topic.md": "752b7d46cbf309bc4e94667cb6478a2e0a352afbb8261f47d91b1577e43a5148",
       "overseas-200-120.md": "f8df36a16a3316fe8c1a904f6a57d5f965032e073377bbcadff4a818ccd85185",
       "overseas-200-160.md": "ac2db5c68337bd6158648bdfeff0dbf48a8c55c22c6c22c528117ad54f6a8c72",
@@ -67,9 +67,9 @@
       "overseas-200-card1.md": "53fa506dc8aa2fb0ba0d99bde80b23fdf29cd53c8f844a86a7f3d8eeac51e8b6",
       "overseas-card1.md": "d376c94259aaca286a2b2c4aa18bc15fbb86ec0ae9e1955754ac067071850226",
       "overseas-card2.md": "c10ff6efdbe04c062b77425e28e8aa4495da069a605458b470e56b97b71666a9",
-      "overseas-full.md": "fde53337926d229feef0f2167d7c2c4ade9a56f8f2dd44cd1b60df880a456455",
+      "overseas-full.md": "f88a1338cc5034632ac32bddb0dffab81e7713a834720765f05f90890f2dd38c",
       "overseas-topic.md": "90a5aa26eaabb5f9450eda14f2de87bf94fc9a0595b9aa4affc54f70299e9765"
     }
   },
-  "rubrics_min": "2026-11-12.9"
+  "rubrics_min": "2026-12-10.1"
 }

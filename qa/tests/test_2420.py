@@ -46,7 +46,7 @@ IMMUTABLE_HASHES = {
     "rubrics/_recheck.md": "9cb7e2ab756d24cebb47feae1bffda47cd10e307f8093f8262236e3482530ba2",
     "rubrics/domestic-card1.md": "6a0b85208ca23cf156783d01b71c86c51af208343977ce51056f7ba299f415f1",
     "rubrics/domestic-card2.md": "ebbb4f98e71fb8281e2edf88c2c8202fe7bd028eeb09834a29b7336ff65c72f4",
-    "rubrics/domestic-full.md": "7b5038119bb167b29140d4236791a4e803369685127cbbe75a6e28ab64d0a718",
+    "rubrics/domestic-full.md": "02117146adf6e9f7231bc8c0873688c6513f6d8b8050a3048d9032b95c30d341",
     "rubrics/domestic-topic.md": "752b7d46cbf309bc4e94667cb6478a2e0a352afbb8261f47d91b1577e43a5148",
     "rubrics/overseas-200-120.md": "f8df36a16a3316fe8c1a904f6a57d5f965032e073377bbcadff4a818ccd85185",
     "rubrics/overseas-200-160.md": "ac2db5c68337bd6158648bdfeff0dbf48a8c55c22c6c22c528117ad54f6a8c72",
@@ -58,7 +58,7 @@ IMMUTABLE_HASHES = {
     "rubrics/overseas-200-card1.md": "53fa506dc8aa2fb0ba0d99bde80b23fdf29cd53c8f844a86a7f3d8eeac51e8b6",
     "rubrics/overseas-card1.md": "d376c94259aaca286a2b2c4aa18bc15fbb86ec0ae9e1955754ac067071850226",
     "rubrics/overseas-card2.md": "c10ff6efdbe04c062b77425e28e8aa4495da069a605458b470e56b97b71666a9",
-    "rubrics/overseas-full.md": "fde53337926d229feef0f2167d7c2c4ade9a56f8f2dd44cd1b60df880a456455",
+    "rubrics/overseas-full.md": "f88a1338cc5034632ac32bddb0dffab81e7713a834720765f05f90890f2dd38c",
     "rubrics/overseas-topic.md": "90a5aa26eaabb5f9450eda14f2de87bf94fc9a0595b9aa4affc54f70299e9765"
 }
 SUBMOD_NAMES = ["sr_updater", "sr_gateway", "sr_space", "sr_gate", "sr_report"]
