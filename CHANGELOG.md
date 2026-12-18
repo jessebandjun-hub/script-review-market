@@ -2,6 +2,10 @@
 
 > 仅记录已实现并上线的功能与口径变更（不进分发包）；最新发版说明见 `policy/policy.yaml`。
 
+## v2.5.2（已正式发布）
+- **修复 200 集复查 100 分误判「材料待补／修改后复审」**：`scripts/sr_report.py` `_VERDICT_LABEL_RE` 与 `extract_verdict()` 补齐 Markdown 管道表 `| 最终审核结论 | 直接通过 |` 与加粗字段匹配（同时清除 `**：` 脏前缀），单格取值不跨行；`_s200_active_block_hit()` 剥离引号引用及「上一轮／上次报告曾出现…」回顾语境，避免复查说明上轮残留文字误触发 `_S200_BLOCK_RE`。
+- **巡检问题汇总 5 项代码修复**：① `extract_score()` / `check_report_math()` 兼容 `本次得分：x/100` 与四列 Markdown 管道评分表（满分加总=100）；② `_load_prev()` 兼容 GB18030/UTF-16 编码 `--prev-report`；③ `recheck_verify()` 对仅剩 0 分可选优化项未改的全满分报告不再误报警告；④ `cmd_audit()` 拦截 `<1000` 字且无任何复查结论的骤停残稿，不写账本不锁关；⑤ `sr_gateway._consume_sse()` 将上游 `502/503/429` 纳入 `_SseInterruptedError` 自动重试并由 `cmd_audit()` 友好退出。
+
 ## v2.5.1（已正式发布）
 - **取消完本审核词硬性字数上限**：更新 `rubrics/overseas-full.md` 与 `rubrics/domestic-full.md`（审核词版本 `2026-12-10.1`），将全本与单集字数区间改为仅作参考，不再作为硬性卡分或阻断放行依据。
 

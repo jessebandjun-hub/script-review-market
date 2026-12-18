@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.5.1",
-  "issued_at": "2026-12-10T19:11:48+08:00",
+  "version": "2.5.2",
+  "issued_at": "2026-12-18T10:18:56+08:00",
   "issuer": "sandy",
-  "notes": "v2.5.1：取消海外三卡、国内三卡审核词中的全本/单集硬性字数上限拦截，改为仅作参考、不卡分不阻断（审核词升级至 2026-12-10.1）。",
+  "notes": "v2.5.2：修复海外 200 集复查 100 分误判「材料待补／修改后复审」缺陷，并集中清理 12-08 至 12-18 问题上报台账中的 5 类解析与网关稳定性问题。\n\n一、结论判读修复（scripts/sr_report.py）：`report_verdict` 与 `extract_verdict` 支持 Markdown 管道表「| 最终审核结论 | 直接通过 |」及加粗字段（消除终端「**：」残留），200 集阻断词扫描自动剥离引号内文本与回顾「上一轮／上次报告」语句，杜绝 100 分已闭环报告因表格写法或回顾上轮残留文字被误判为「材料待补」或「修改后复审」。\n二、巡检问题批量修复：兼容「本次得分：x/100」与四列管道评分表；`_load_prev` 兼容 GB18030/UTF-16 基线报告；0 分可选优化未修改不再触发全满分误告警；复查骤停残稿（<1000 字且无逐条结论）不记账锁关；SSE 上游 502/503 接入自动重试与友好退出。",
   "policy": {
     "quota": {
       "total": 0,
@@ -32,12 +32,12 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "9595670a2e75fad4817c479156ab60f193b72ebafad6a45c3a6131a335fad7ec",
+    "scripts/review.py": "fa903a82918c936ee2e1281b086b5c01a35ec9b7ad5feea90b47947bb3d9f554",
     "scripts/sr_updater.py": "b0905fdabe71e58d440ad74cba836c3e5b1451d4f285173e06fdbbb717d3fd86",
-    "scripts/sr_gateway.py": "f37467285d8e373a51080f053cfb372ce8c8b4ebb1726f9004f8ca5f601519b1",
+    "scripts/sr_gateway.py": "11cf6576787c6721406ec59ca3555985c5768b5030e5647f705d57ce19e00b92",
     "scripts/sr_space.py": "9c3ed0c474274cb9802fac9c6092cea19eed057e4495845931487b170dcd16fd",
     "scripts/sr_gate.py": "1e8c1f256d2f80842f833737be6ae59394e59600633692f041ff91a4b261ef96",
-    "scripts/sr_report.py": "edd92109451c576715a7045fdbc3d46f5a033d7b78fba6bb35ffff0de6bda134",
+    "scripts/sr_report.py": "ef48a1692e84ecb08ebfc444dc7d94f5dde4fe1609e0d120770110da763d347a",
     "scripts/ed25519.py": "72376285518454d9f44f5eb416efe91ec6bacb5629a410d2d438b014293a4f84",
     "scripts/policy_guard.py": "9173ae3b36dc6dbc4c9fb7cc3542804e7f1414502296ae080b15a42e010cae5f",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",

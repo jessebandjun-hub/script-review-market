@@ -556,9 +556,24 @@ def retry_user_note(why):
 
 def _load_prev(p):
     try:
-        raw = p.read_text(encoding="utf-8")
+        raw_bytes = Path(p).read_bytes()
     except OSError as e:
         die(f"上次报告读不出来：{p}（{e}）")
+    raw = None
+    if raw_bytes[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        try:
+            raw = raw_bytes.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
+    if raw is None:
+        for enc in ("utf-8-sig", "gb18030"):
+            try:
+                raw = raw_bytes.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+    if raw is None:
+        raw = raw_bytes.decode("utf-8", "replace")
     # 剥掉脚本追加的尾部块再交给模型：机器校验是脚本自己的结论，留档块里装着上一轮
     # 的用户消息全文——两者都不该成为本次复查的依据（留档块还会让 prompt 滚雪球）。
     text = _strip_machine_block(raw)
@@ -830,6 +845,31 @@ def check_report_math(text):
         blob = "\n".join(lines)
         uniq += _dim_parts(blob, _DIM_RE_INLINE, seen, meta_re=_DIM_META_RE)
         inline_only = True
+    # 第四路：Markdown 管道评分表（如「| 审核项目 | 满分 | 得分 | 正文依据 |」），仅在
+    # 前三路都未命中且读到 ≥3 项、满分列恰好加总为 100 时启用，零误伤非评分表。
+    if not uniq:
+        tbl_cands = []
+        for ln in _norm_scores(text).splitlines():
+            s = ln.strip()
+            if not (s.startswith("|") and s.count("|") >= 3):
+                continue
+            cells = [c.strip().strip("*").strip() for c in s.strip("|").split("|")]
+            if len(cells) < 3 or not cells[0] or re.match(r"^:?-{2,}:?$", cells[1]):
+                continue
+            nm = cells[0]
+            if nm in ("审核项目", "维度", "项目", "评分维度") or nm.endswith("总分") or "合计" in nm or "小计" in nm:
+                continue
+            m_f = re.match(r"^(\d{1,3}(?:\.\d)?)\s*分?$", cells[1])
+            m_g = re.match(r"^(\d{1,3}(?:\.\d)?)\s*分?$", cells[2])
+            if m_f and m_g:
+                f_v, g_v = float(m_f.group(1)), float(m_g.group(1))
+                if 0 < f_v <= 100 and 0 <= g_v <= f_v and nm not in seen:
+                    tbl_cands.append((nm, g_v, f_v))
+        if len(tbl_cands) >= 3 and abs(sum(x[2] for x in tbl_cands) - 100.0) <= 0.5:
+            for nm, g_v, f_v in tbl_cands:
+                seen.add(nm)
+                uniq.append((nm, g_v, f_v))
+            inline_only = True
     got_sum = round(sum(p[1] for p in uniq), 1)
     full_sum = round(sum(p[2] for p in uniq), 1)
     # 满分不一定是 100：实测二卡出过「10 项 × 20 分」的维度块，每项写「20／20分」，
@@ -912,22 +952,22 @@ _VERDICT_NEG = ("不能直接通过", "无法直接通过", "不予通过", "不
 _NEG_PREFIX = ("没有", "未发现", "未见", "不存在", "不涉及", "未出现", "无", "非")
 _ALLOW_RE = re.compile(
     r"是否允许进入下一关[^\n]{0,24}?(?P<v>不允许|否|允许|是)"
-    r"|(?:是否放行(?:进入[^：\n\t]{0,8})?|(?:本关|完结)放行(?:状态)?|放行(?:结论|状态))"
-    r"[】\s：:\t—\-]{0,8}(?:本套|本关|本项目|完结初审|初审)?"
+    r"|(?:是否放行(?:进入[^：\n\t|]{0,8})?|(?:本关|完结)放行(?:状态)?|放行(?:结论|状态))"
+    r"[】\s：:\t|—\-*]{0,12}(?:本套|本关|本项目|完结初审|初审|第[一二三四五六七八九十\d]+关)?"
     r"(?P<v2>不予放行|暂不放行|不得放行|不允许|不放行|未放行|暂不通过|不通过|未通过|待核|暂缓|否|准予放行|予以放行|允许|放行|通过|是)"
 )
 # 结论标签的三种写法：
 #   ① 老八关：【最终审核结论】／独占一行「最终审核结论：」
 #   ② 200集专线顶部字段：「报告结论 通过」「本轮结论：…」「最终结论：…」「本关结论 …」
-#   ③ 卡片/表格里的「最终结论」「本关放行」行（新词第五大项修改清单表）
+#   ③ 卡片/表格里的「最终审核结论」「最终结论」「本关放行」行（支持 Markdown 管道表与 TSV）
 # 只认①会让 200 集新格式的结论一个字都读不出来（v2.4.18 实测）。
 _VERDICT_LABEL_RE = re.compile(
     r"【(?:最终审核结论|最终结论)】"
     r"|^[ \t>#*\-|]*(?:<Mark[^>]*>)?[ \t*]*(?:最终审核结论|最终结论)"
-    r"[ \t*]*(?:</Mark>)?[ \t]*(?:[：:]|$)"
-    # 新格式：字段可带冒号也可不带，值跟在同行；「最终结论」在表格里常带 tab
-    r"|^[ \t>#*\-|]*(?:报告结论|本轮结论|本关结论|最终结论|本关放行)"
-    r"[ \t]*[：:\t]?[ \t]*",
+    r"[ \t*]*(?:</Mark>)?[ \t]*(?:[：:\t|][ \t*]*|$)"
+    # 新格式：字段可带冒号/竖线/tab也可不带，值跟在同行；表格里常带 | 或 tab
+    r"|^[ \t>#*\-|]*(?:报告结论|本轮结论|本关结论|最终审核结论|最终结论|本关放行)"
+    r"(?=[ \t*：:\t|]|$)[ \t*]*(?:[：:\t|][ \t*]*)?",
     re.M,
 )
 # 200集专线独有的顶部字段，作为「这是新格式报告」的可靠信号。老八关审核词
@@ -1015,6 +1055,56 @@ def _verdict_of_tail(tail):
     return "hold" if neg else "unknown"
 
 
+def _extract_label_tail(blob, pos):
+    """提取结论标签后的当前行/当前表格单元格内容；若标签独占一行则取紧邻下一条非空行。"""
+    nl = blob.find("\n", pos)
+    first = (blob[pos:] if nl < 0 else blob[pos:nl]).lstrip(" \t")
+    if first.startswith("|"):
+        first = first[1:]
+    if "|" in first:
+        first = first.split("|", 1)[0]
+    cleaned = first.strip(" \t*")
+    if cleaned:
+        return cleaned[:120]
+    if nl >= 0:
+        for ln in blob[nl + 1:nl + 200].splitlines():
+            s = ln.strip(" \t*|")
+            if s:
+                return s[:120]
+    return ""
+
+
+_QUOTED_SPAN_RE = re.compile(r'[“"「『][^”"」』\n]{0,60}[”"」』]')
+_HIST_BLOCK_CTX_RE = re.compile(r"(?:上一轮|上次|上轮|前轮|前一轮|旧报告|基线报告|曾出现|内部残留)")
+
+
+def _s200_active_block_hit(norm):
+    """检查 200 集报告本轮正文是否真写了「不放行／不允许进入下一关」，排除引述往次与脚本头尾块。"""
+    body = _strip_machine_block(norm)
+    if body.lstrip().startswith("# ") and "\n---\n" in body:
+        # 若传入的是落盘后的完整 .md，剥除脚本在顶部拼入的客观头（避免读回旧「关卡状态」）
+        head_part, rest_part = body.split("\n---\n", 1)
+        if "- 关卡状态：" in head_part and "- 剧本文件：" in head_part:
+            body = rest_part
+    for ln in body.splitlines():
+        if not ln.strip():
+            continue
+        unquoted = _QUOTED_SPAN_RE.sub("", ln)
+        for m in _S200_BLOCK_RE.finditer(unquoted):
+            # 同一句内若是在回顾「上一轮／上次报告曾出现……」，不算本轮阻断结论
+            sent_start = max(
+                unquoted.rfind("。", 0, m.start()),
+                unquoted.rfind("；", 0, m.start()),
+                unquoted.rfind("！", 0, m.start()),
+                0,
+            )
+            ctx = unquoted[sent_start:m.start()]
+            if _HIST_BLOCK_CTX_RE.search(ctx):
+                continue
+            return True
+    return False
+
+
 def report_verdict(text):
     """读报告正文自己给出的放行结论，返回 {verdict, allow, allow_blocked, text}。
 
@@ -1027,18 +1117,27 @@ def report_verdict(text):
     93 分明写「修改后再审」却放行，是误放行。所以新格式单独走一套识别，
     且识别不到结论时**不许静默放行**（返回 hold）。
     """
-    norm = _MARK_TAG_RE.sub("", _norm_scores(text))
+    clean_body = _strip_machine_block(text or "")
+    if clean_body.lstrip().startswith("# ") and "\n---\n" in clean_body:
+        _hp, _rp = clean_body.split("\n---\n", 1)
+        if "- 关卡状态：" in _hp and "- 剧本文件：" in _hp:
+            clean_body = _rp
+    norm = _MARK_TAG_RE.sub("", _norm_scores(clean_body))
     is_s200 = bool(_S200_MARK_RE.search(norm))
 
     def _scan(blob, last=False):
         hits = []
         for m in _VERDICT_LABEL_RE.finditer(blob):
-            tail = blob[m.end():m.end() + 120].replace("\n", " ").strip()
+            tail = _extract_label_tail(blob, m.end())
+            if not tail:
+                continue
             hits.append((m.start(), _verdict_of_tail(tail), tail[:40]))
         if not hits:
             return None
         hits.sort()
-        pick = hits[-1] if last else hits[0]
+        known = [h for h in hits if h[1] != "unknown"]
+        pool = known or hits
+        pick = pool[-1] if last else pool[0]
         return pick[1], pick[2]
 
     hit = _scan(_score_section(norm)) or _scan(norm, last=True)
@@ -1050,18 +1149,19 @@ def report_verdict(text):
     verdict = hit[0] if hit else "unknown"
 
     if is_s200:
-        # 新格式的结论字段在顶部，_scan 取第一处正好是它；表格里的「最终结论」
-        # 行若先出现也无所谓，档位一致。散文式结论（无字段）靠全文找放行说法兜底。
+        has_block = _s200_active_block_hit(norm)
+        # 新格式的结论字段在顶部，_scan 取第一处正好是它；表格里的「最终审核结论／最终结论」
+        # 行同样可识别。散文式结论（无字段）靠全文找本轮有效放行/阻断说法兜底。
         if verdict == "unknown":
-            if _S200_BLOCK_RE.search(norm):
+            if has_block:
                 verdict = "recheck"
             else:
                 verdict = "hold"  # 认不出结论 ≠ 通过，不许静默放行
-        if _S200_BLOCK_RE.search(norm) and verdict == "pass":
-            verdict = "recheck"  # 字段写通过但正文说不放行，取严的
-        if allow is None and re.search(
+        if has_block and verdict == "pass":
+            verdict = "recheck"  # 字段写通过但本轮正文明确说不放行，取严的
+        if allow is None and has_block and re.search(
             r"(?:^|[·：:\t\s])(?:不予放行|暂不放行|不得放行|本套暂不放行)(?:$|[·。；;，,\s])",
-            norm, re.M,
+            _QUOTED_SPAN_RE.sub("", norm), re.M,
         ):
             allow = False
     return {
@@ -1486,10 +1586,32 @@ def recheck_verify(prev_text, new_text, prev_score=None):
         _unclosed = (cnt.get("partial") or 0) + (cnt.get("unfixed") or 0)
         _full = math_ok.get("full_sum") or 0
         if _unclosed > 0 and _full > 0 and math_ok["sum"] >= _full - 0.5:
-            problems.append(
-                f"复查清单仍有 {_unclosed} 条部分修复／未修改，却给出各维度全满分"
-                f"（{math_ok['sum']:g}/{_full:g}）；按复查规则须按残留缺陷／原标准扣分，"
-                "请核对【主要扣分原因】并重新打分")
+            # v2.5.2（Andy 12-09 实测）：若所有未修改／部分修复条目均明确标注为 0 分可选优化项
+            # （不含「必须修改」），全维度满分完全自洽，不再误报警告。
+            _u_heads = [m.start() for m in _ITEM_HEAD_RE.finditer(_flat)]
+            _u_segs = []
+            for _ui, _upos in enumerate(_u_heads):
+                _uend = _u_heads[_ui + 1] if _ui + 1 < len(_u_heads) else min(len(_flat), _upos + 2500)
+                _useg = _flat[_upos:_uend]
+                _ustop = _COUNT_LINE_RE.search(_useg)
+                if _ustop:
+                    _useg = _useg[:_ustop.start()]
+                _uhit = _ITEM_RESULT_RE.search(_useg)
+                if _uhit and _uhit.group(1) in ("部分修复", "未修改"):
+                    _u_segs.append(_useg)
+            _all_opt_zero = (
+                len(_u_segs) == _unclosed
+                and all(
+                    not _has_must_tag(s) and "必须修改" not in s
+                    and re.search(r"(?:上次(?:该项)?扣\s*0\s*分|不扣分|0\s*分项|可选优化|优化建议)", s)
+                    for s in _u_segs
+                )
+            )
+            if not _all_opt_zero:
+                problems.append(
+                    f"复查清单仍有 {_unclosed} 条部分修复／未修改，却给出各维度全满分"
+                    f"（{math_ok['sum']:g}/{_full:g}）；按复查规则须按残留缺陷／原标准扣分，"
+                    "请核对【主要扣分原因】并重新打分")
         # 反过来的自相矛盾（v2.2.6）：各维度全满分、总分 100，结论却不是「直接通过」。
         # 11-12 国内一卡实测：清单 3 条全判已修复、零新发现、8 个维度满分，唯一理由
         # 写「逐集字符数尚未可靠统计，100 分为暂计结果」→ 关卡不放行，作者白耗一次
@@ -2349,7 +2471,7 @@ _PREV_HINTS = ("上次", "上轮", "上回", "上一次", "上一版", "先前",
 # ——v2.1.3 那份拒答报告就是被裸分兜底读成 78 分的。片段逐条查前缀，
 # 「上次总分82/100」不收，「总分86/100（较上次 +7）」照收。
 _TOTAL_INLINE_RE = re.compile(
-    r"(?:本轮|本次)?总分\s*[：:]?\s*\d{1,3}(?:\.\d)?\s*[／/]\s*100\s*分?")
+    r"(?:(?:本轮|本次)(?:总分|得分)|总分)\s*\*{0,2}\s*[：:]?\s*\*{0,2}\s*\d{1,3}(?:\.\d)?\s*[／/]\s*100\s*分?")
 # 「较上次 +7，总分86/100」是本次成绩，只是拿往次做对比；不是引述往次。
 _COMPARE_HINTS = ("较", "比", "相比", "提升", "下降", "回升", "+")
 # 只给新写法的片段判定用：往次词还有「上一轮」「前一轮」这类说法，
@@ -2362,7 +2484,7 @@ _SCORE_PATS = (
     r"【[^】\n]*总分】\s*[：:]?\s*(\d{1,3}(?:\.\d)?)\s*分",
     r"^[\s\-—•·>#|]*总分\s*[：:]\s*(\d{1,3}(?:\.\d)?)",
     r"^[\s\-—•·>#|]*评分\s*[：:]\s*(\d{1,3}(?:\.\d)?)",
-    r"(?:本轮|本次)?总分\s*[：:]?\s*(\d{1,3}(?:\.\d)?)\s*[／/]\s*100\s*分?",
+    r"(?:(?:本轮|本次)(?:总分|得分)|总分)\s*\*{0,2}\s*[：:]?\s*\*{0,2}\s*(\d{1,3}(?:\.\d)?)\s*[／/]\s*100\s*分?",
 )
 
 
@@ -2380,10 +2502,12 @@ def _score_scope(report):
     85／100分（较上次 +7）」带括号标签，仍然照收。
     v2.4.18 再收第三种：200集专线的「评分汇总：…；总分86/100」——只把
     「总分86/100」这一段收进来，逐段检查前缀，引述往次的不收。
+    v2.5.2 再兼容带明确本轮前缀与 /100 分母的「本次得分：98/100」「本轮得分：87/100」。
     """
     keep = []
     for ln in _norm_scores(report).splitlines():
-        if "总分" not in ln and "评分" not in ln:
+        if ("总分" not in ln and "评分" not in ln
+                and "本次得分" not in ln and "本轮得分" not in ln):
             continue
         body = ln.strip().lstrip("-—•·>#| \t")
         bracket = "总分】" in ln
@@ -2442,16 +2566,18 @@ def extract_score(report):
 
 def extract_verdict(report):
     """结论原文，供群消息 / 终端展示。老八关只认【最终审核结论】；
-    200集专线补「报告结论／本轮结论／最终结论／本关结论」字段，
+    200集专线补「报告结论／本轮结论／最终审核结论／最终结论／本关结论」字段（兼容加粗与管道表格），
     取不到时返回空字符串（调用方已有「见报告」兜底，不伪造结论）。
     """
     m = re.search(r"【最终审核结论】\s*([^\n【]+)", report)
     if m:
-        return m.group(1).strip()
+        return m.group(1).strip().strip("*").strip()
     m = re.search(
-        r"(?m)^[ \t>#*\-|]*(?:报告结论|本轮结论|最终结论|本关结论)"
-        r"[ \t]*[：:\t]?[ \t]*([^\n\t|]{1,60})", report)
-    return m.group(1).strip() if m else ""
+        r"(?m)^[ \t>#*\-|]*(?:报告结论|本轮结论|最终审核结论|最终结论|本关结论)"
+        r"(?=[ \t*：:\t|])[ \t*]*(?:[：:\t|][ \t*]*|[ \t]+)([^\n\t|]{1,60})", report)
+    if m:
+        return m.group(1).strip().strip("*").strip("：:").strip()
+    return ""
 
 
 def mock_report(flow, filename, chars, nbase, missing, key=""):

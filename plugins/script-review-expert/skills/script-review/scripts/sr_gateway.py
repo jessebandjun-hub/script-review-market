@@ -190,7 +190,14 @@ def _consume_sse(cfg, resp, payload, started):
         if saved:
             say(f"[网关] 已生成的部分已留存：{saved}")
         prefix = f"{label}：" if (label and not msg.startswith(label)) else ""
-        raise RuntimeError(f"{prefix}{msg}")
+        full_err = f"{prefix}{msg}"
+        if re.search(
+            r"返回\s*(?:429|500|502|503|504)\b|overloaded|temporarily unavailable|bad gateway|service unavailable|gateway timeout",
+            full_err,
+            re.I,
+        ):
+            raise _SseInterruptedError(full_err)
+        raise RuntimeError(full_err)
     if result is None:
         raise _SseInterruptedError("网关没有返回结果（事件流提前结束，可能是网关进程退出了）")
     return result

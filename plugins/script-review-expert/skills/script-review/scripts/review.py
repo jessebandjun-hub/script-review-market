@@ -1801,12 +1801,13 @@ def cmd_audit(args):
                     "recheck": bool(recheck),
                 })
             except _SseInterruptedError as e:
-                die(f"网关事件流提前结束（已自动重试）：{e}\n"
-                    "  请执行 python3 review.py gateway restart 后重跑，本次未占关卡机会。")
+                die(f"网关或上游服务临时中断（已自动重试）：{e}\n"
+                    "  请稍后重跑（或执行 python3 review.py gateway restart 后重跑），本次未占关卡机会。")
             except RuntimeError as e:
                 if "上游鉴权失败" in str(e):
                     die(f"{e}\n  改好 ~/.script-review/.env 后跑 python3 review.py gateway restart 再重审（本次未占关卡机会）。")
-                if str(e).startswith(("连不上上游", "上游迟迟不吐字", "生成中途断了", "总时长超限")):
+                if (str(e).startswith(("连不上上游", "上游迟迟不吐字", "生成中途断了", "总时长超限"))
+                        or re.search(r"返回\s*(?:429|5\d\d)\b|overloaded|temporarily unavailable", str(e), re.I)):
                     die(f"上游临时异常：{e}\n  请直接重跑一次即可（本次未占关卡机会）。")
                 raise
             report = (resp.get("text") or "").strip()
@@ -1873,6 +1874,12 @@ def cmd_audit(args):
         # 与结构不合格同级——成绩照发等于把算错的分数当正式结果推给群里（v2.1.8 前只警告）。
         ver = recheck_verify(prev["text"], report, prev_score=prev["score"]) if recheck else None
         recheck_hard = list((ver or {}).get("hard") or [])
+        if (recheck and not args.mock and len(report.strip()) < 1000
+                and ver and ver.get("count") is None and ver.get("marks", 0) == 0
+                and not any(w in report for w in ("已修复", "部分修复", "未修改", "无法核实"))):
+            recheck_hard.append(
+                f"复查输出疑似中途截断（正文仅 {len(report.strip())} 字且未见任何复查结论），本次不计成绩"
+            )
         # 首审也算一遍分数自洽（v2.4.6）。审核词要求「总分 = 各维度得分之和」，
         # 以前只在复查时校验，首审算错了照发：2026-11-17《救赎契约》把两个 5 分
         # 维度写成「12／15」，维度加总 92、总分写 78，首审直接进了台账。
