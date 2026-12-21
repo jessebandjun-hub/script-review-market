@@ -5,13 +5,19 @@ listen_host: 127.0.0.1   # 只有本机编排就保持 127.0.0.1；要让局域�
 listen_port: 8081
 
 # ---------------- 供应商 ----------------
-# 切哪家：在 ~/.script-review/.env 里写 SR_PROVIDER=tuantuan（一处生效，编排层也读这个）
-# 内置两家，不写下面 providers 段也能用：
+# 切哪家：在 ~/.script-review/.env 里写 SR_PROVIDER=deepseek（一处生效，编排层也读这个）
+# 也可执行：python3 review.py provider --use deepseek（自动改 .env 并重启网关）
+# 内置三家，不写下面 providers 段也能用：
 #   openai    OpenAI 官方，https://api.openai.com/v1，需要代理
 #   tuantuan  团团AI 中转，https://tuantuan-ai.app/v1，国内直连
+#   deepseek  DeepSeek 官方，https://api.deepseek.com/v1，国内直连，模型 deepseek-v4-pro
 # 换别的中转站：加一段 name -> base_url / key_env 即可，不用改代码
 provider: openai
 providers:
+  deepseek:
+    base_url: https://api.deepseek.com/v1
+    key_env: DEEPSEEK_API_KEY
+    proxy: direct          # DeepSeek 官方域名国内直达，不用代理
   tuantuan:
     base_url: https://tuantuan-ai.app/v1
     key_env: TUANTUAN_API_KEY
@@ -48,6 +54,7 @@ heartbeat_interval: 5      # 给客户端发 SSE 心跳的间隔（秒），客�
 timeout: 900               # 旧字段：仅给不认识四层超时的老客户端/老配置兜底
 retries: 3
 max_output_tokens: 16000  # 整篇送审的报告输出上限
+deepseek_max_output_tokens: 64000  # DeepSeek 思考链也占输出额度，给足上限防正文被截断
 
 # 提示词缓存（OpenAI 侧，降低重复审核的成本与延迟）
 # 审核词固定在最前面，同一流程重复审多份稿子时前缀可复用。

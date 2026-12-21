@@ -11,7 +11,8 @@ default_rule: content-compliance
 user:
   name: ""
 
-# 供应商：openai（官方，需代理） / tuantuan（团团AI 中转，国内直连）
+# 供应商：openai（官方，需代理） / tuantuan（团团AI 中转，国内直连） / deepseek（DeepSeek 官方，国内直连）
+# 切换到 DeepSeek：python3 review.py provider --use deepseek（改 .env 的 SR_PROVIDER 并重启网关）
 # 实际以 ~/.script-review/.env 里的 SR_PROVIDER 为准；这里只是没设环境变量时的兜底
 # 切换前先跑 python3 review.py provider --provider <名字> --probe 预检，
 # 它只读配置、发一个最小请求，不改任何东西
@@ -19,6 +20,10 @@ provider: openai
 
 # 想加别家中转：写进去即可，name 随便取，SR_PROVIDER 填这个名字
 providers:
+  deepseek:
+    base_url: https://api.deepseek.com/v1
+    key_env: DEEPSEEK_API_KEY
+    proxy: direct
   tuantuan:
     base_url: https://tuantuan-ai.app/v1
     key_env: TUANTUAN_API_KEY

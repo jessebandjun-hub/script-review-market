@@ -28,7 +28,7 @@ import zipfile
 import urllib.request
 import urllib.error
 import urllib.parse
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Windows 的管道/控制台默认用 GBK，输出里的 ✅ 📊 会抛 UnicodeEncodeError
@@ -86,6 +86,12 @@ EPISODE_RE = re.compile(r"^\s*第\s*[0-9０-９一二三四五六七八九十百
 # 内置供应商。和 gateway/server.py 的 DEFAULT_PROVIDERS 保持一致：
 # 中转是 OpenAI 兼容接口，换一家只需要在 .env 里改 SR_PROVIDER。
 PROVIDER_DEFAULTS = {
+    "deepseek": {
+        "label": "DeepSeek 官方",
+        "base_url": "https://api.deepseek.com/v1",
+        "key_env": "DEEPSEEK_API_KEY",
+        "proxy": "direct",
+    },
     "openai": {
         "label": "OpenAI 官方",
         "base_url": "https://api.openai.com/v1",
@@ -99,6 +105,12 @@ PROVIDER_DEFAULTS = {
     },
 }
 
+# DeepSeek 官方美元 / 100 万 token（高峰原价）：(未命中输入, 缓存命中输入, 输出)
+# 闲时（北京时间工作日非高峰 + 周末 + 法定节假日）按官方规则五折
+DEEPSEEK_PRICES = {
+    "deepseek-v4-pro": (1.32, 0.044, 3.96),
+    "deepseek-flash": (0.30, 0.006, 1.20),
+}
 PRICES = {
     "gpt-6.1-terra": (2.00, 0.10, 10.00),   # 暂按 sol 档估，等团团账单出来再校准
     "gpt-6-astra": (10.00, 1.00, 50.00),
@@ -109,14 +121,38 @@ PRICES = {
     "gpt-5.5": (5.00, 0.50, 30.00),
     "gpt-4.1": (2.00, 0.50, 8.00),
     "gpt-4.1-mini": (0.40, 0.10, 1.60),
+    "deepseek-v4-pro": DEEPSEEK_PRICES["deepseek-v4-pro"],
+    "deepseek-flash": DEEPSEEK_PRICES["deepseek-flash"],
 }
 PRICE_FALLBACK = (2.00, 0.10, 10.00)
 FX_CNY = 7.1  # 美元折算人民币，只影响记录里固化的金额
+# 中国法定节假日调休表（YYYY-MM-DD）：如需按节假日闲时半价，把日期加进来即可
+DEEPSEEK_OFFPEAK_HOLIDAYS = set()
+
+
+def _deepseek_is_peak(now=None):
+    """北京时间是否处于 DeepSeek 高峰计价时段（工作日 09:00–12:00 / 14:00–18:00）。"""
+    if now is None:
+        now = datetime.now(timezone.utc) + timedelta(hours=8)
+    elif now.tzinfo is not None:
+        now = now.astimezone(timezone.utc) + timedelta(hours=8)
+    if now.strftime("%Y-%m-%d") in DEEPSEEK_OFFPEAK_HOLIDAYS:
+        return False
+    if now.weekday() >= 5:
+        return False
+    hm = now.hour * 60 + now.minute
+    return (9 * 60 <= hm < 12 * 60) or (14 * 60 <= hm < 18 * 60)
 
 
 def cost_cny(model, prompt_tokens, cached_tokens, completion_tokens):
-    """按价目表算一次审核的人民币花费，保留两位。未知模型按中档价估。"""
-    pi, pc, po = PRICES.get(str(model or "").strip(), PRICE_FALLBACK)
+    """按价目表算一次审核的人民币花费，保留两位。未知模型按中档价估。
+
+    DeepSeek 模型按北京时间自动区分高峰/闲时（闲时五折）。
+    """
+    m = str(model or "").strip()
+    pi, pc, po = PRICES.get(m, PRICE_FALLBACK)
+    if m in DEEPSEEK_PRICES and not _deepseek_is_peak():
+        pi, pc, po = pi * 0.5, pc * 0.5, po * 0.5
     prompt_tokens = max(int(prompt_tokens or 0), 0)
     cached_tokens = min(max(int(cached_tokens or 0), 0), prompt_tokens)
     completion_tokens = max(int(completion_tokens or 0), 0)
@@ -137,6 +173,8 @@ def cost_cny(model, prompt_tokens, cached_tokens, completion_tokens):
 # 只能由中心网关在真实调用后签发。本版明确不解决那一步，别误以为已经防住。
 
 OFFICIAL_MODEL = "gpt-6.1-terra"
+# 签名策略包认可的正式审核型号：主线统一型号 + DeepSeek 备用（用户发命令切换后使用）
+ALLOWED_MODELS = (OFFICIAL_MODEL, "deepseek-v4-pro")
 
 _EXT_INTERNAL_LINE = re.compile(
     r"审核方式|接入点|供应商|中转|api[_ -]?key|base[_ -]?url|"
@@ -146,7 +184,7 @@ _EXT_INTERNAL_WORD = re.compile(
 _EXT_MODEL_TOKEN = re.compile(
     r"\b(?:gpt|claude|qwen|deepseek|gemini)[-0-9a-z._]*\b", re.I)
 _EXT_HOST_TOKEN = re.compile(
-    r"https?://[^\s)）>]+|\b(?:tuantuan-ai\.app|api\.openai\.com|openai\.com)\b",
+    r"https?://[^\s)）>]+|\b(?:tuantuan-ai\.app|api\.openai\.com|openai\.com|api\.deepseek\.com|deepseek\.com)\b",
     re.I)
 _AGENT_VER_RE = re.compile(r"^v?\d+\.\d+\.\d+$")
 
@@ -211,6 +249,9 @@ def verify_record_row(row, official_model=None, has_ledger=None):
     由 gate status 在对应机器上判成绩。
     """
     official_model = official_model or OFFICIAL_MODEL
+    allowed_models = {official_model}
+    if official_model == OFFICIAL_MODEL:
+        allowed_models.update(ALLOWED_MODELS)
     row = row or {}
     problems, notes = [], []
     ver = str(row.get("agent版本") or "").strip()
@@ -219,7 +260,7 @@ def verify_record_row(row, official_model=None, has_ledger=None):
     model = str(row.get("模型") or "").strip()
     if not model:
         problems.append("模型列为空")
-    elif model != official_model:
+    elif model not in allowed_models:
         problems.append(f"模型「{model}」不是统一型号 {official_model}")
     if has_ledger is False:
         notes.append("关卡账本未查到对应条目：成绩以 gate status --script 为准")
@@ -1758,7 +1799,7 @@ def cmd_audit(args):
     request_id = hashlib.sha256(f"{key}{time.time()}".encode()).hexdigest()[:16]
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     t0 = time.time()
-    prompt_n = cached_n = out_n = 0
+    prompt_n = cached_n = out_n = reasoning_n = 0
     cache_reused = False          # 这次是复用旧结果，没真的调模型
     cache_ts = ""                 # 被复用的那份结果是什么时候生成的
 
@@ -1774,7 +1815,7 @@ def cmd_audit(args):
     while True:
         _attempt += 1
         cache_reused, cache_ts = False, ""
-        _tk = _pn = _cn = _on = 0
+        _tk = _pn = _cn = _on = _rn = 0
         if args.mock:
             report = mock_report(flow, script_path.name, len(body), len(bases), missing, key)
             resp = {}
@@ -1814,8 +1855,14 @@ def cmd_audit(args):
             usage = resp.get("usage") or {}
             _tk = int(usage.get("total_tokens") or 0)
             _pn = int(usage.get("prompt_tokens") or 0)
-            _cn = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+            _det = usage.get("prompt_tokens_details") or {}
+            _cn = int(_det.get("cached_tokens")
+                      or usage.get("cached_tokens")
+                      or usage.get("prompt_cache_hit_tokens") or 0)
             _on = int(usage.get("completion_tokens") or 0)
+            _cdet = usage.get("completion_tokens_details") or {}
+            _rn = int(usage.get("reasoning_tokens")
+                      or _cdet.get("reasoning_tokens") or 0)
             if not _tk:
                 _tk = _pn + _on
             if not report:
@@ -1826,7 +1873,7 @@ def cmd_audit(args):
                     say("[缓存] 本次审核已真实调用（客户端重试后命中结果），费用照实计入")
                 else:
                     # 复用此前同内容的结果：没有真的调模型，不该记成消耗
-                    _tk = _pn = _cn = _on = 0
+                    _tk = _pn = _cn = _on = _rn = 0
                     cache_reused = True
                     cache_ts = str(resp.get("cache_ts") or "").replace("T", " ").strip()
                     say("[缓存] 命中此前同内容同标准的结果，本次未重复计费"
@@ -1835,6 +1882,7 @@ def cmd_audit(args):
         prompt_n += _pn
         cached_n += _cn
         out_n += _on
+        reasoning_n += _rn
 
         score = extract_score(report)
         verdict = extract_verdict(report)
@@ -2134,6 +2182,7 @@ def cmd_audit(args):
         "fingerprint": hashlib.sha256(body.encode("utf-8")).hexdigest()[:12],
         "flow": flow["name"], "rule": flow["rubric"], "rule_ver": flow["rubric_ver"],
         "model": model,
+        "provider": str(cfg.get("_provider") or ""),
         "scenes": 0, "episodes": count_episodes(body), "chars": len(body),
         "score": None if struct_bad else score,
         "passed": bool(not struct_bad and score is not None
@@ -2141,6 +2190,7 @@ def cmd_audit(args):
         "issues": 0, "blockers": 0,
         "tokens": tokens,
         "prompt_tokens": prompt_n, "cached_tokens": cached_n, "completion_tokens": out_n,
+        "reasoning_tokens": reasoning_n,
         "cost_cny": cost,
         "elapsed": elapsed,
         "mode": "mock" if args.mock else "live",
@@ -2222,6 +2272,15 @@ def cmd_audit(args):
             "ts": ts,
             "user": tester,
             "flow": str(flow.get("name") or key),
+            "provider": str(cfg.get("_provider") or ""),
+            "model": model,
+            "cost_cny": cost,
+            "tokens": tokens,
+            "prompt_tokens": prompt_n,
+            "cached_tokens": cached_n,
+            "completion_tokens": out_n,
+            "reasoning_tokens": reasoning_n,
+            "elapsed": round(elapsed, 1),
             "score": None if struct_bad else score,
             "verdict": str(verdict or ""),
             "report_url": str(_latest.get("report_url") or ""),
@@ -2770,10 +2829,12 @@ def main():
     p.add_argument("--config")
     p.add_argument("--workspace")
 
-    p = sub.add_parser("provider", help="供应商体检：看当前接入，预检另一家能不能用（不改配置）")
-    p.add_argument("--provider", help="要预检的供应商：openai / tuantuan")
+    p = sub.add_parser("provider", help="供应商体检与切换：看当前接入、预检接口，或切到指定供应商")
+    p.add_argument("--provider", help="要预检的供应商：openai / tuantuan / deepseek")
     p.add_argument("--all", action="store_true", help="内置供应商全列一遍")
     p.add_argument("--probe", action="store_true", help="发一个最小请求实测（花极少量 token）")
+    p.add_argument("--use", "--switch", dest="use", nargs="?", const="deepseek", default="",
+                   help="切换供应商并重启网关（不带值默认 deepseek）：改写 ~/.script-review/.env 的 SR_PROVIDER")
     p.add_argument("--timeout", type=int, default=45,
                    help="单次探测超时秒数（默认 45；terra 冷启动约 38s，给短了会误判）")
     p.add_argument("--config")

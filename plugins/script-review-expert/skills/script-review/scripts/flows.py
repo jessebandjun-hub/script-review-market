@@ -14,7 +14,7 @@ model 字段 = 该流程的兜底模型 ID（v2.4.18 起十六个流程统一 gp
 models 字段 = 流程级覆盖，键为供应商名。**十六个流程默认都不写**，
   统一吃下面的 SUPPLIER_DEFAULT；只有某个流程要特殊对待才在这里写一行。
 
-供应商由 ~/.script-review/.env 的 SR_PROVIDER 指定（openai / tuantuan），
+供应商由 ~/.script-review/.env 的 SR_PROVIDER 指定（openai / tuantuan / deepseek），
 换一家不用改代码。命令行 --model 可临时覆盖，优先级最高。
 """
 
@@ -35,6 +35,7 @@ models 字段 = 流程级覆盖，键为供应商名。**十六个流程默认�
 SUPPLIER_DEFAULT = {
     "tuantuan": "gpt-6.1-terra",
     "openai": "gpt-6.1-terra",
+    "deepseek": "deepseek-v4-pro",
 }
 
 

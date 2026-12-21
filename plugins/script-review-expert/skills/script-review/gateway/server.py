@@ -76,6 +76,12 @@ RETRY_STATUS = {429, 500, 502, 503, 504}
 # 内置供应商：不写配置也能用。providers 段可覆盖或新增。
 # 中转（团团AI）是 OpenAI 兼容接口，域名在国内可直连，不需要代理。
 DEFAULT_PROVIDERS = {
+    "deepseek": {
+        "label": "DeepSeek 官方",
+        "base_url": "https://api.deepseek.com/v1",
+        "key_env": "DEEPSEEK_API_KEY",
+        "proxy": "direct",
+    },
     "openai": {
         "label": "OpenAI 官方",
         "base_url": "https://api.openai.com/v1",
@@ -107,6 +113,7 @@ def load_settings():
     cfg.setdefault("timeout", 120)
     cfg.setdefault("retries", 3)
     cfg.setdefault("max_output_tokens", 8000)
+    cfg.setdefault("deepseek_max_output_tokens", 64000)
     cfg.setdefault("prompt_cache_retention", "24h")
     cfg.setdefault("cache_ttl_days", 7)
     _env_ttl = os.environ.get("SR_CACHE_TTL_DAYS", "").strip()
@@ -169,12 +176,15 @@ def load_settings():
         base_url = os.environ["OPENAI_BASE_URL"]
     cfg["openai_base_url"] = str(base_url).rstrip("/")
 
-    # 密钥：先按供应商指定的变量名找，再退回 OPENAI_API_KEY
+    # 密钥：先按供应商指定的变量名找；非 DeepSeek 才退回 OPENAI_API_KEY，避免拿错钱包
     key = ""
     key_env = spec.get("key_env")
     if key_env:
         key = os.environ.get(key_env) or ""
-    key = key or os.environ.get("OPENAI_API_KEY") or spec.get("api_key") or cfg.get("openai_api_key") or ""
+    if not key and provider != "deepseek":
+        key = os.environ.get("OPENAI_API_KEY") or spec.get("api_key") or cfg.get("openai_api_key") or ""
+    elif not key:
+        key = spec.get("api_key") or ""
     cfg["_api_key"] = key
 
     # 代理：供应商可以单独指定，覆盖全局设置。
@@ -199,6 +209,9 @@ def load_settings():
         cfg["proxy"] = _guard_proxy(_p)
         cfg["_proxy_src"] = _src
 
+    # 兜底模型按供应商切换：DeepSeek 未显式指定模型时不沿用 OpenAI 型号
+    if provider == "deepseek" and str(cfg.get("model") or "") in ("", "gpt-4.1", "gpt-6.1-terra"):
+        cfg["model"] = "deepseek-v4-pro"
     if os.environ.get("OPENAI_MODEL"):
         cfg["model"] = os.environ["OPENAI_MODEL"]
     return cfg
@@ -692,6 +705,15 @@ def _read_completion(resp, started, idle_t, total_t, on_progress=None):
             delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
             piece = delta.get("content")
             if not piece:
+                # DeepSeek 思考模型先吐 reasoning_content（不进正式报告正文）：
+                # 它证明上游已经在出字，把超时从「等首字」切到「等下一个字」。
+                if delta.get("reasoning_content") and not saw_first:
+                    saw_first = True
+                    if sock is not None:
+                        try:
+                            sock.settimeout(idle_t)
+                        except OSError:
+                            pass
                 continue
             if not saw_first:
                 saw_first = True
@@ -775,12 +797,16 @@ def call_openai(payload, on_progress=None):
         # 流式：不是为了逐字显示，是为了让「还在生成」有可观测的证据。
         # 上游不认 stream 会返回 400，下面有降级分支退回非流式。
         "stream": True,
+        "stream_options": {"include_usage": True},
     }
     if _t is not None:
         req_body["temperature"] = _t
     if is_prompt:
-        # 报告较长，留足输出空间
-        req_body["max_tokens"] = int(SETTINGS.get("max_output_tokens", 8000))
+        # 报告较长，留足输出空间；DeepSeek 思考链也占输出额度，单独给足上限防截断
+        _max_out = int(SETTINGS.get("max_output_tokens", 8000))
+        if str(req_body.get("model") or "").lower().startswith("deepseek"):
+            _max_out = max(_max_out, int(SETTINGS.get("deepseek_max_output_tokens", 64000)))
+        req_body["max_tokens"] = _max_out
     else:
         req_body["response_format"] = {"type": "json_object"}
 
@@ -813,12 +839,20 @@ def call_openai(payload, on_progress=None):
         started = time.time()
         try:
             content, usage = _fetch_completion(req, started, on_progress)
-            # 缓存命中量：prompt_tokens_details.cached_tokens，用于算真实命中率
+            # 缓存命中量：OpenAI 在 prompt_tokens_details.cached_tokens；DeepSeek 在
+            # prompt_cache_hit_tokens / cached_tokens，统一归口到 usage["cached_tokens"]。
             _d = usage.get("prompt_tokens_details") or {}
-            cached_n = int(_d.get("cached_tokens") or 0)
+            cached_n = int(_d.get("cached_tokens")
+                           or usage.get("cached_tokens")
+                           or usage.get("prompt_cache_hit_tokens") or 0)
             prompt_n = int(usage.get("prompt_tokens") or 0)
+            _cd = usage.get("completion_tokens_details") or {}
+            reasoning_n = int(usage.get("reasoning_tokens")
+                              or _cd.get("reasoning_tokens") or 0)
             usage["cached_tokens"] = cached_n
             usage["prompt_tokens"] = prompt_n
+            if reasoning_n:
+                usage["reasoning_tokens"] = reasoning_n
             if is_prompt:
                 audit({"event": "prompt.ok", "request_id": payload.get("request_id"),
                        "flow": payload.get("flow"), "model": payload.get("model"),
@@ -826,6 +860,7 @@ def call_openai(payload, on_progress=None):
                        "chars": len(content or ""),
                        "tokens": usage.get("total_tokens"),
                        "prompt_tokens": prompt_n, "cached_tokens": cached_n,
+                       "reasoning_tokens": reasoning_n,
                        "cache_key": req_body.get("prompt_cache_key"),
                        "cache_static_sig": str(payload.get("cache_sig") or ""),
                        "rubric_ver": str(payload.get("rubric_ver") or ""),
@@ -876,6 +911,15 @@ def call_openai(payload, on_progress=None):
                     req = _new_req()
                     audit({"event": "openai.temperature_unsupported",
                            "model": req_body.get("model"),
+                           "provider": SETTINGS.get("provider")})
+                    continue
+                # 0) 不认 stream_options 的上游：摘掉后重试（部分中转/老接口）
+                if "stream_options" in req_body and "stream_options" in low:
+                    req_body.pop("stream_options", None)
+                    degraded += 1
+                    retries += 1
+                    req = _new_req()
+                    audit({"event": "openai.stream_options_unsupported",
                            "provider": SETTINGS.get("provider")})
                     continue
                 # 1) 不认 prompt_cache_* 的接口：摘掉这两个字段
@@ -1022,7 +1066,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 网关改完代码不会自动重启，使用者只跑 run 时进程还是老的，
                 # 拿不到 cache_ts 就只能写「时间未知」，所以这里显式报能力。
                 # temperature = 2.1.1 起温度由配置决定（默认 1），旧进程仍写死 0.2
-                "caps": ["cache_ts", "temperature", "cache_drop", "sse", "phase", "cache_ttl"],
+                "caps": ["cache_ts", "temperature", "cache_drop", "sse", "phase", "cache_ttl", "provider_switch"],
                 "guard": current_guard_limits(),
                 "usage": usage_snapshot(),
             }

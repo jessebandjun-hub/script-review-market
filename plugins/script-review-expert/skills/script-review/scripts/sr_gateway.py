@@ -4,6 +4,7 @@
 import http.client
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -566,13 +567,20 @@ def ensure_gateway(cfg, wait=20.0, quiet=False):
         except (json.JSONDecodeError, TypeError):
             info = {}
         if info.get("api_key") is False:
-            return False, ("网关已启动，但缺少 OPENAI_API_KEY。\n"
-                           f"  请把 Key 写进 {Path.home() / '.script-review' / '.env'}（格式：OPENAI_API_KEY=sk-...）后重试。")
+            _ke = "OPENAI_API_KEY"
+            try:
+                _pv, _ps = provider_spec(cfg)
+                _ke = _ps.get("key_env") or _ke
+            except Exception:  # noqa: BLE001
+                pass
+            return False, (f"网关已启动，但缺少 {_ke}。\n"
+                           f"  请把 Key 写进 {Path.home() / '.script-review' / '.env'}（格式：{_ke}=...）后重试。")
         # 网关是常驻进程：代码更新了，跑着的还是老进程。老进程不会回报缓存生成
         # 时间，报告头只能写「时间未知」。这里换一次——只换一次（递归时 quiet=True），
         # 避免万一新进程起不来时反复重启。
         if ("temperature" not in (info.get("caps") or [])
-                or "cache_drop" not in (info.get("caps") or [])) and not quiet:
+                or "cache_drop" not in (info.get("caps") or [])
+                or "provider_switch" not in (info.get("caps") or [])) and not quiet:
             found, msg = stop_gateway()
             say(f"[网关] 检测到旧版网关进程（{msg}），重启一次以加载新代码")
             time.sleep(0.5)
@@ -618,8 +626,14 @@ def ensure_gateway(cfg, wait=20.0, quiet=False):
             except (json.JSONDecodeError, TypeError):
                 info = {}
             if info.get("api_key") is False:
-                return False, ("网关已启动，但缺少 OPENAI_API_KEY。\n"
-                               f"  请把 Key 写进 {Path.home() / '.script-review' / '.env'}（格式：OPENAI_API_KEY=sk-...）后重试。")
+                _ke = "OPENAI_API_KEY"
+                try:
+                    _pv, _ps = provider_spec(cfg)
+                    _ke = _ps.get("key_env") or _ke
+                except Exception:  # noqa: BLE001
+                    pass
+                return False, (f"网关已启动，但缺少 {_ke}。\n"
+                               f"  请把 Key 写进 {Path.home() / '.script-review' / '.env'}（格式：{_ke}=...）后重试。")
             return True, "网关已自动启动"
     return False, f"网关启动超时（{wait:.0f}s），请查看 {log}"
 
@@ -777,6 +791,40 @@ def provider_models(prov):
     return out
 
 
+def _provider_key(spec):
+    """按供应商定义的变量名取 Key；DeepSeek 不回退到 OPENAI_API_KEY，避免拿错钱包。"""
+    key_env = (spec or {}).get("key_env") or "OPENAI_API_KEY"
+    key = os.environ.get(key_env, "") or ""
+    if not key and key_env != "DEEPSEEK_API_KEY":
+        key = os.environ.get("OPENAI_API_KEY", "") or ""
+    return key_env, key
+
+
+def _write_env_var(name, value, path=None):
+    """把 ~/.script-review/.env 里的 KEY=VALUE 就地改写（保留注释、其它行与换行风格）。"""
+    p = Path(path) if path else (Path.home() / ".script-review" / ".env")
+    raw = p.read_bytes() if p.is_file() else b""
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("gb18030", "replace")
+    nl = "\r\n" if "\r\n" in text else "\n"
+    pat = re.compile(r"^\s*" + re.escape(name) + r"\s*=")
+    out, hit = [], False
+    for ln in text.splitlines():
+        if pat.match(ln):
+            if not hit:
+                out.append(f"{name}={value}")
+                hit = True
+            continue
+        out.append(ln)
+    if not hit:
+        out.append(f"{name}={value}")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes((nl.join(out) + nl).encode("utf-8"))
+    return p
+
+
 def probe_model(spec, proxy, model, timeout=45):
     """给某个模型发一个最小请求，返回 (是否可用, 说明)。
 
@@ -784,8 +832,7 @@ def probe_model(spec, proxy, model, timeout=45):
     这个型号认不认」。切供应商之前用它，比改完配置再等一次三分钟的审核划算。
     """
     base = str(spec.get("base_url") or "").rstrip("/")
-    key_env = spec.get("key_env") or "OPENAI_API_KEY"
-    key = os.environ.get(key_env, "") or os.environ.get("OPENAI_API_KEY", "")
+    key_env, key = _provider_key(spec)
     if not base:
         return False, "未配置接入点"
     if not key:
@@ -839,6 +886,34 @@ def cmd_provider(args):
     cfg = load_config(args.config, args.workspace)
     cur, cur_spec = provider_spec(cfg)
 
+    use_want = str(getattr(args, "use", "") or "").strip().lower()
+    if use_want:
+        if use_want not in PROVIDER_DEFAULTS:
+            die(f"未知供应商：{use_want}（可选：{'、'.join(PROVIDER_DEFAULTS)}）")
+        env_file = Path.home() / ".script-review" / ".env"
+        if not env_file.is_file():
+            die(f"未找到 {env_file}，请先把密钥写进 .env（如 {PROVIDER_DEFAULTS[use_want].get('key_env')}=...）")
+        _write_env_var("SR_PROVIDER", use_want, env_file)
+        os.environ["SR_PROVIDER"] = use_want
+        cfg = load_config(args.config, args.workspace)
+        cur, cur_spec = provider_spec(cfg)
+        key_env, key = _provider_key(cur_spec)
+        say(f"[切换] 已写入 SR_PROVIDER={use_want} → {env_file}")
+        say(f"[切换] 当前供应商：{cur_spec.get('label') or cur}（{cur}）")
+        say(f"  接入点  {cur_spec.get('base_url') or '-'}")
+        say(f"  模型    {'、'.join(provider_models(cur)) or '未映射'}")
+        if not key:
+            say(f"[切换] ❌ {key_env} 未配置：请在 {env_file} 里填 {key_env}=... 后重试")
+            return 1
+        found, msg = stop_gateway()
+        if found:
+            say(f"[网关] {msg}")
+        ok, msg2 = ensure_gateway(cfg)
+        say(f"[网关] {msg2}")
+        if ok:
+            say(f"[切换] 完成：后续审核走 {cur}（{cur_spec.get('base_url')}）")
+        return 0 if ok else 1
+
     if args.provider:
         want = args.provider.strip().lower()
         if want not in PROVIDER_DEFAULTS:
@@ -861,8 +936,7 @@ def cmd_provider(args):
         over = (cfg.get("providers") or {}).get(name)
         if isinstance(over, dict):
             spec.update({k: v for k, v in over.items() if v})
-        key_env = spec.get("key_env") or "OPENAI_API_KEY"
-        key = os.environ.get(key_env, "") or os.environ.get("OPENAI_API_KEY", "")
+        key_env, key = _provider_key(spec)
         # 供应商自己指定了代理就用它（中转 direct），否则跟全局走。
         # 走全局时必须和网关同一个策略：放权模式下多来源要实测择优 ——
         # 环境变量里的代理和服务器的系统代理经常并存且只有一个通，
@@ -1000,8 +1074,7 @@ def _check_models_exist(cfg, prov, ids, timeout=8):
     try:
         _prov, pspec = provider_spec(cfg)
         base = str(pspec.get("base_url") or "").rstrip("/")
-        key_env = pspec.get("key_env") or "OPENAI_API_KEY"
-        key = os.environ.get(key_env, "") or os.environ.get("OPENAI_API_KEY", "")
+        key_env, key = _provider_key(pspec)
         if not base or not key:
             return None
         # 供应商指定了代理就照它来（中转多为 direct）；没指定就实测挑一个能通的

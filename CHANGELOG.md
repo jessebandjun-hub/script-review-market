@@ -2,6 +2,11 @@
 
 > 仅记录已实现并上线的功能与口径变更（不进分发包）；最新发版说明见 `policy/policy.yaml`。
 
+## v2.5.4（待发布 → 2026-12-21 发布）
+- **DeepSeek 官方接口接入与一键切换（中转站不可用替代）**：`scripts/flows.py` `SUPPLIER_DEFAULT` 新增 `deepseek -> deepseek-v4-pro`（16 流程统一）；`scripts/review.py` `PROVIDER_DEFAULTS` 新增 `deepseek`（`https://api.deepseek.com/v1` / `DEEPSEEK_API_KEY` / 直连）；新增 `python3 review.py provider --use deepseek`（等价 `--switch`）写 `~/.script-review/.env` 的 `SR_PROVIDER=deepseek` 并自动重启网关；不自动 fallback，只按用户命令切换。
+- **网关 DeepSeek 协议适配**：`gateway/server.py` 识别 `delta.reasoning_content` 作为首字活跃信号（刷新超时、不拼入报告正文）；请求体带 `stream_options.include_usage`；统一解析 `prompt_cache_hit_tokens` / `cached_tokens` 与 `reasoning_tokens`；DeepSeek 输出上限 64000（`deepseek_max_output_tokens`）防止思考链吃光正文额度；DeepSeek Key 与 `OPENAI_API_KEY` 隔离；`/healthz` caps 增加 `provider_switch`，老网关自动重启加载新代码。
+- **峰谷计费与成本元数据**：`PRICES` / `DEEPSEEK_PRICES` 补 `deepseek-v4-pro`（$1.32/$0.044/$3.96）与 `deepseek-flash`（$0.30/$0.006/$1.20），按北京时间工作日 09:00–12:00、14:00–18:00 高峰原价、其余五折自动算人民币；`verify_record_row` 允许 `deepseek-v4-pro`；审核记录、`_sample_meta` 与 CloudBase 上传载荷携带 `provider/model/cost_cny/tokens/prompt_tokens/cached_tokens/completion_tokens/reasoning_tokens/elapsed`。
+
 ## v2.5.3（已正式发布）
 - **修复复查「## 复查对照」污染评分区间导致 96 分连卡 5 次算术误报**：`scripts/sr_report.py` `_score_section()` 新增在无编号 `## 复查对照` / `【复查对照】` / `复查清单` / `逐条清单` / `仍未解决` / `本次新发现` / `一致性声明` 标题处截断；`_META_DIM_STRICT` 同步过滤 `上次扣分` / `本次扣分` / `扣分变化` / `上次定性` / `必须修改` / `优化建议`，防止复查条目中的「上次定性：必须修改；上次扣分：10分」被 `_DIM_RE_LOOSE` 误抽为维度分（`TC-253-01..03`）。
 

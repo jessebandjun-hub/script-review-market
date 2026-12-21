@@ -71,8 +71,15 @@ ok(F.SUPPLIER_DEFAULT.get("tuantuan") == TARGET
    "TC-MDL-D1 SUPPLIER_DEFAULT 两家仍统一", F.SUPPLIER_DEFAULT)
 ok(getattr(R, "OFFICIAL_MODEL", "") == TARGET,
    "TC-MDL-D2 OFFICIAL_MODEL 未变", getattr(R, "OFFICIAL_MODEL", ""))
-ok(set(F.known_models()) == {TARGET},
-   "TC-MDL-D3 known_models 去重后只剩一个型号", F.known_models())
+ok(set(F.known_models()) == {TARGET, "deepseek-v4-pro"},
+   "TC-MDL-D3 known_models 仅含主线统一型号与 DeepSeek 备用型号", F.known_models())
+ok(all(F.model_for(f, "deepseek") == "deepseek-v4-pro" for f in F.FLOWS.values()),
+   "TC-MDL-D3b DeepSeek 备用 16 流程统一 deepseek-v4-pro")
+ok("deepseek-v4-pro" in R.PRICES and "deepseek-flash" in R.PRICES,
+   "TC-MDL-D3c DeepSeek 价目已入 PRICES")
+ok(R.verify_record_row({"agent版本": "v2.5.3", "模型": "deepseek-v4-pro"})["status"] == "有效"
+   and R.verify_record_row({"agent版本": "v2.5.3", "模型": "gpt-6-luna"})["status"] == "无效",
+   "TC-MDL-D3d 成绩核验认可 deepseek-v4-pro、仍拒绝未授权型号")
 ok(TARGET in R.PRICES, "TC-MDL-D4 统一型号在价目表里能查到单价")
 ok("gpt-6-luna" in R.PRICES and "gpt-6-astra" in R.PRICES,
    "TC-MDL-D5 历史价目条目保留（老报告计费要用）")

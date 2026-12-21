@@ -136,6 +136,7 @@ def write_record(cfg, info):
         "rule": info.get("rule", ""),
         "rule_ver": info.get("rule_ver", ""),
         "model": info.get("model", ""),
+        "provider": info.get("provider", ""),
         "scenes": int(info.get("scenes") or 0),
         "episodes": int(info.get("episodes") or 0),
         "chars": int(info.get("chars") or 0),
@@ -148,6 +149,7 @@ def write_record(cfg, info):
         "prompt_tokens": int(info.get("prompt_tokens") or 0),
         "cached_tokens": int(info.get("cached_tokens") or 0),
         "completion_tokens": int(info.get("completion_tokens") or 0),
+        "reasoning_tokens": int(info.get("reasoning_tokens") or 0),
         "cost_cny": float(info.get("cost_cny") or 0),
         "elapsed": round(float(info.get("elapsed") or 0), 1),
         "mode": info.get("mode", "live"),
@@ -436,6 +438,19 @@ def upload_sample_cloudbase(cfg, script_path, body, stamp, meta=None):
         "recheck": bool(m.get("recheck")),
         "content": str(body),
     }
+    # 审核成本元数据（管理员成本看板用；旧调用方不传则不上送）
+    for _ck in ("provider", "model"):
+        _cv = str(m.get(_ck) or "").strip()
+        if _cv:
+            payload[_ck] = _cv
+    for _ck in ("cost_cny", "tokens", "prompt_tokens", "cached_tokens",
+                "completion_tokens", "reasoning_tokens", "elapsed"):
+        _cv = m.get(_ck)
+        if _cv not in (None, ""):
+            try:
+                payload[_ck] = float(_cv) if _ck in ("cost_cny", "elapsed") else int(_cv)
+            except (TypeError, ValueError):
+                pass
 
     ext_lower = src.suffix.lower()
     if ext_lower not in ("", ".txt", ".md") and src.is_file():

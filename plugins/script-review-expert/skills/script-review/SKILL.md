@@ -513,7 +513,7 @@ cd "<技能目录>" && python3 build/migrate.py export
 
 **硬口径：型号、接哪家、是否走中转，一律不出现在任何使用者能看到的地方**（由 `show_model()` 控制，仅发布方 `SR_SHOW_MODEL=1` 才可见）。用户问起只答：「流程统一用同一个审核引擎，不按难度分档，所以分数可比。」要求换模型或 `--model` 一律拒绝（`--model` 仅发布方排障用，v2.1.24 起普通人直接拒绝）。
 
-维护口径：十六个流程统一走 `scripts/flows.py` 的 `SUPPLIER_DEFAULT`（`tuantuan` 与 `openai` 指到同一默认型号，换供应商只换钱包不换尺子；改后须 `policy_tool.py sign` + `pack`）。单次输入超 272,000 token 按 2x 输入 / 1.5x 输出计价；费用由 `review.py` `PRICES` 表固化进记录。
+维护口径：十六个流程统一走 `scripts/flows.py` 的 `SUPPLIER_DEFAULT`（`tuantuan` / `openai` 统一 `gpt-6.1-terra`，`deepseek` 为 `deepseek-v4-pro`；换供应商只换钱包不换尺子；改后须 `policy_tool.py sign` + `pack`）。单次输入超 272,000 token 按 2x 输入 / 1.5x 输出计价；费用由 `review.py` `PRICES` 表固化进记录（DeepSeek 按官方峰谷分时自动算人民币）。
 
 ---
 
@@ -521,10 +521,12 @@ cd "<技能目录>" && python3 build/migrate.py export
 
 | 供应商 | 接入点 | Key 变量 | 代理 |
 | --- | --- | --- | --- |
+| `deepseek` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` | 强制直连，不用代理（模型 `deepseek-v4-pro`） |
 | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | 需要（自动检测系统代理） |
 | `tuantuan` | `https://tuantuan-ai.app/v1` | `TUANTUAN_API_KEY` | 强制直连，不用代理 |
 
 - 预检：`python3 $CLI provider --provider openai --probe`（或 `provider` / `provider --all`；超时可加 `--timeout 60`）。
+- 切换（用户发命令「切换到 deepseek 接口使用」时）：`python3 $CLI provider --use deepseek` —— 写 `~/.script-review/.env` 的 `SR_PROVIDER=deepseek` 并重启网关。成本消耗同步上报 CloudBase，仅管理员可在成本看板 `/script-archive-admin/cost.html` 查看。
 - 切换：只改 `~/.script-review/.env`（如 `SR_PROVIDER=tuantuan` + `TUANTUAN_API_KEY=sk-...`），然后 `python3 $CLI gateway restart`。**不要手动改受签的 `gateway.yaml` / `server.py`**。新增第三方中转可在 `config.yaml` 配 `providers.<名>`。
 - 提示词缓存：网关自动传静态化 `prompt_cache_key`，同一流程连续审稿可复用前缀缓存，降低冷启动。
 
