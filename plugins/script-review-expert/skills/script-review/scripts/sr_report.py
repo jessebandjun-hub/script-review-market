@@ -1839,19 +1839,8 @@ def material_rule_text(base_count, flow_key):
         "若待审正文确实含完整前文版本，仍按审核词原文逐字核对。")
 
 
-# 各流程的项目篇幅约定，与 rubrics/*.md 第一条同步——改口径必须同时改这里。
-# eps 为约定集数（None = 该关只约定单集区间，不限总集数）；
-# total 为全本区间（None = 该关不限全本字数）；ref=True 表示审核词里只作
-# 「常规参考」，不构成固定门槛（海外二卡的 700—800 就属这一种）。
-_FLOW_LENGTH = {
-    "card1_cn": {"eps": None, "lo": 700, "hi": 900, "total": None, "ref": False},
-    "card2_cn": {"eps": None, "lo": 700, "hi": 900, "total": None, "ref": False},
-    "full_cn": {"eps": 50, "lo": 700, "hi": 900, "total": (40000, 45000),
-                "ref": False},
-    "card2": {"eps": None, "lo": 700, "hi": 800, "total": None, "ref": True},
-    "full": {"eps": 60, "lo": 700, "hi": 800, "total": (42000, 50000),
-             "ref": False},
-}
+# 仅这些流程随正文提供字数事实，篇幅标准由各自审核词规定。
+_FLOW_LENGTH = frozenset({"card1_cn", "card2_cn", "full_cn", "card2", "full"})
 
 # 集标：第1集 / 第 12 集 / 第十二集。**只认这几种**；认不出就退化为只报
 # 全本总量，绝不因为「脚本没认出来」去提示判不合格（v2.1.21 的教训）。
@@ -1961,63 +1950,23 @@ def base_scope_mismatch(body, bases):
 
 
 def length_facts_text(body, flow_key):
-    """v2.2.6：把脚本精确统计的篇幅数字写进 prompt，模型不用再自己数。
-
-    11-12 实证：国内一卡 100 分、三条【必须修改】全判已修复、无新问题，结论
-    仍写「修改后复审」，唯一理由是「逐集字符数尚未可靠统计，100 分为暂计结果」。
-    语言模型没有字符计数器，也做不了 50 次精确累加——这活本来就不该它干；
-    正文就在脚本内存里，数字由脚本给，模型只判断偏差要不要处理。
-
-    纯追加：不认得的流程、空正文一律返回空串，选题与国外一卡 prompt 一个字不变。
-    """
-    spec = _FLOW_LENGTH.get(flow_key)
+    """仅提供脚本实测值，沿用报告校对的非空白字符口径。"""
     body = str(body or "")
-    if not spec or not body.strip():
+    if flow_key not in _FLOW_LENGTH or not body.strip():
         return ""
-    total = _nonspace_len(body)
-    spans = _ep_spans(body)
-    eps_n = len(spans)
-
-    # 集数漂移时按实际集数折算上下限（v2.2.5 定的口径），否则照约定集数。
-    lo_eps, hi_eps = spec["lo"], spec["hi"]
-    t_lo, t_hi = spec["total"] if spec["total"] else (None, None)
-    drift = bool(spec["eps"] and eps_n and eps_n != spec["eps"])
-    if drift:
-        t_lo, t_hi = eps_n * lo_eps, eps_n * hi_eps
-
-    L = ["", "", "---", "", "【篇幅｜脚本已核验的事实】", ""]
-    L.append("下列数字由脚本对送审正文逐字统计，口径为「正文非空白字符（含标点，"
-             "不含标题与编剧备注）」。**不需要你再统计一遍**，也不要写"
-             "「字数尚未可靠统计」「暂计」「约」这类表述——你要判断的是下面的"
-             "偏差要不要处理，不是数字本身。")
-    L.append("")
-    L.append(f"- 全本正文：{total:,} 字")
-    L.append(f"- 本项目约定：每集 {lo_eps}—{hi_eps} 字"
-             + (f"，全本 {t_lo:,}—{t_hi:,} 字" if t_lo else "")
-             + ("（仅作常规参考，不作固定门槛）" if spec["ref"] else ""))
-    if eps_n >= 2:
-        widths = [_nonspace_len(t) for _n, t in spans]
-        avg = sum(widths) // len(widths)
-        L.append(f"- 识别到集标：{eps_n} 集（第 {spans[0][0]}—{spans[-1][0]} 集）"
-                 + (f"；本项目约定 {spec['eps']} 集" if spec["eps"] else ""))
-        L.append(f"- 逐集字数：{min(widths):,}—{max(widths):,} 字，均值 {avg:,} 字")
-        if drift:
-            L.append(f"- 集数与约定不符：全本上下限按实际集数折算为 "
-                     f"{t_lo:,}—{t_hi:,} 字；集数偏差本身不单独判不合格，如实说明即可")
+    lines = ["", "", "【篇幅｜脚本已核验的事实】（非空白字符，含标点）",
+             f"正文总字数：{_nonspace_len(body):,} 字"]
+    widths = [_nonspace_len(text) for _, text in _ep_spans(body)]
+    if widths:
+        lines.extend([
+            f"识别到集标：{len(widths)} 集",
+            f"单集最少：{min(widths):,} 字",
+            f"单集最多：{max(widths):,} 字",
+            f"平均每集：{sum(widths) // len(widths):,} 字",
+        ])
     else:
-        L.append("- 未识别到可用集标：本次只报全本总量，不报逐集。"
-                 "不得以「逐集字数未核对」为由判不合格或写「修改后复审」")
-    if t_lo:
-        if total < t_lo:
-            L.append(f"- 全本判定：低于下限 {t_lo - total:,} 字")
-        elif total > t_hi:
-            L.append(f"- 全本判定：超出上限 {total - t_hi:,} 字")
-        else:
-            L.append("- 全本判定：在约定区间内")
-    L.append("")
-    L.append("篇幅在区间内的正常浮动不判不合格；偏差只在最直接对应的交付/格式维度"
-             "处理，不对同一后果重复扣分。集数偏差本身不单独判不合格。")
-    return "\n".join(L)
+        lines.append("未识别到可用集标")
+    return "\n".join(lines)
 
 
 # 【篇幅】行里的数字（半角/全角、带不带千分位都认）。

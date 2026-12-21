@@ -42,29 +42,26 @@ _full60 = body_of(60, 80)                      # 60 集 × 720 字 = 43200
 txt = R.length_facts_text(_full60, "full")
 ok("篇幅｜脚本已核验的事实" in txt, "TC-LENF-01 海外完本注入事实段落")
 ok(f"{R._nonspace_len(_full60):,}" in txt, "TC-LENF-02 全本字数精确到个位", txt[:300])
-ok("在约定区间内" in txt, "TC-LENF-03 60×720=43200 落在 42000—50000 内")
+ok("平均每集：720 字" in txt, "TC-LENF-03 均值正确")
 ok("识别到集标：60 集" in txt, "TC-LENF-04 识别出 60 集")
-ok("逐集字数：720—720 字" in txt, "TC-LENF-05 逐集区间正确")
+ok("单集最少：720 字" in txt and "单集最多：720 字" in txt, "TC-LENF-05 极值正确")
 
-txt_low = R.length_facts_text(body_of(60, 60), "full")   # 60×540=32400
-ok("低于下限" in txt_low, "TC-LENF-06 全本不足时报「低于下限」")
-txt_high = R.length_facts_text(body_of(60, 120), "full")  # 60×1080=64800
-ok("超出上限" in txt_high, "TC-LENF-07 全本超限时报「超出上限」")
+txt_low = R.length_facts_text(body_of(60, 60), "full")
+txt_high = R.length_facts_text(body_of(60, 120), "full")
+ok("540 字" in txt_low and "下限" not in txt_low, "TC-LENF-06 短稿只报事实")
+ok("1,080 字" in txt_high and "上限" not in txt_high, "TC-LENF-07 长稿只报事实")
+txt_drift = R.length_facts_text(body_of(50, 80), "full")
+ok("识别到集标：50 集" in txt_drift, "TC-LENF-08 按识别集数统计")
+ok("35,000" not in txt_drift and "40,000" not in txt_drift, "TC-LENF-09 不折算门槛")
+ok(all(w not in s for s in [txt, txt_low, txt_high, txt_drift]
+       for w in ("约定", "扣分", "判定", "合格", "偏差", "参考")), "TC-LENF-10 不追加判分口径")
+mixed = R.length_facts_text("第1集\n" + "甲"*300 + "\n第2集\n" + "乙"*600, "full")
+ok(all(w in mixed for w in ("最少：300", "最多：600", "平均每集：450")), "TC-LENF-11 分集长短不同")
 
-# 集数漂移：交 50 集、约定 60 集 → 按实际集数折算上下限
-txt_drift = R.length_facts_text(body_of(50, 80), "full")  # 50×720=36000
-ok("集数与约定不符" in txt_drift, "TC-LENF-08 集数漂移会写明落差")
-ok("35,000—40,000" in txt_drift, "TC-LENF-09 折算上下限 = 50×700—50×800", txt_drift[:400])
-ok("集数偏差本身不单独判不合格" in txt_drift, "TC-LENF-10 集数偏差本身不判不合格")
-ok("在约定区间内" in txt_drift, "TC-LENF-11 折算后 36000 落在 35000—40000 内")
-
-# 认不出集标：只报总量，且明令不得据此判不合格
 txt_noep = R.length_facts_text("他推开门走了进去。" * 500, "full_cn")
-ok("未识别到可用集标" in txt_noep, "TC-LENF-12 无集标时退化只报全本总量")
-ok("不报逐集" in txt_noep and "逐集字数：" not in txt_noep,
-   "TC-LENF-13 退化时不出逐集数字")
-ok("不得以「逐集字数未核对」为由判不合格" in txt_noep,
-   "TC-LENF-14 明令不得拿「没认出来」判不合格")
+ok("未识别到可用集标" in txt_noep, "TC-LENF-12 无集标时说明统计范围")
+ok("单集" not in txt_noep and "平均" not in txt_noep, "TC-LENF-13 不推测分集数据")
+ok("4,500 字" in txt_noep and "合格" not in txt_noep, "TC-LENF-14 只报总数")
 
 # 目录/分集清单（50 行纯标题）不能当正文逐集
 toc = "\n".join("第%d集" % i for i in range(1, 51)) + "\n" + "他推开门走了进去。" * 900
@@ -75,14 +72,11 @@ ok("未识别到可用集标" in R.length_facts_text(toc, "full"),
 ok(R.length_facts_text("正文" * 100, "topic") == "", "TC-LENF-16 选题流程不注入（prompt 一字不变）")
 ok(R.length_facts_text("", "full") == "", "TC-LENF-17 空正文不注入")
 
-# 单集区间关（国内一卡）：只判单集，不出现全本判定
-txt_c1 = R.length_facts_text(body_of(20, 90), "card1_cn")   # 20×810
-ok("每集 700—900 字" in txt_c1 and "全本判定" not in txt_c1,
-   "TC-LENF-18 国内一卡只约定单集、不判全本")
-
-# 海外二卡：700—800 仅参考
-txt_c2 = R.length_facts_text(body_of(20, 80), "card2")
-ok("仅作常规参考" in txt_c2, "TC-LENF-19 海外二卡区间标注为参考、不作门槛")
+ok(all(R.length_facts_text(_full60, k) == txt for k in ("card1_cn", "card2_cn", "full_cn", "card2")),
+   "TC-LENF-18 五个流程统计口径一致")
+ok(all(not R.length_facts_text(_full60, k) for k in R.flows_mod.FLOWS
+       if k not in {"card1_cn", "card2_cn", "full_cn", "card2", "full"}),
+   "TC-LENF-19 其余流程含200集不注入")
 
 # 行内引用不当集标：「承接第3集结尾」出现在第 5 集里
 ref = "\n".join("第%d集\n" % i + "承接第3集结尾，他推开门。" * 40 for i in range(1, 6))
@@ -100,13 +94,12 @@ ok(R._cn_num("十二") == 12 and R._cn_num("二十") == 20 and R._cn_num("一百
 
 # 口径与禁止话术
 ok("非空白字符" in txt, "TC-LENF-23 写明统计口径（非空白字符含标点）")
-ok("不需要你再统计一遍" in txt and "字数尚未可靠统计" in txt,
-   "TC-LENF-24 明确告知不用再数、并点名禁止「尚未可靠统计」话术")
+ok(len(txt) < 120 and len(txt.strip().splitlines()) == 6, "TC-LENF-24 仅标题及五项事实")
 
 # 注入点：material_rule_text 之后紧跟 length_facts_text
 src = (SRC / "scripts" / "review.py").read_text(encoding="utf-8")
-ok("system_prompt += length_facts_text(body, key)" in src,
-   "TC-LENF-25 提示词组装处已接入")
+ok("user += length_facts_text(body, key)" in src,
+   "TC-LENF-25 篇幅事实追加到用户材料末尾")
 ok(src.find("material_rule_text(len(bases), key)")
    < src.find("length_facts_text(body, key)"),
    "TC-LENF-26 接入位置在两处事实注入的合理顺序内")

@@ -370,13 +370,14 @@ def cache_prefix_key(payload):
     也不含 recheck_doc（轮次由 recheck 字段单独区分）。这样同一流程的请求
     稳定路由到同一台上游机器，缓存能持续被访问。换词集或换模型 key 自动变。
 
+    shared-v1 的轮次信息位于正文之后，可共用路由。旧布局仍按轮次分开。
     老调用方（没传 cache_sig）回退到整段 system 哈希，行为与旧版逐字一致。
     """
     model = str(payload.get("model") or SETTINGS.get("model") or "")
     if payload.get("mode") == "prompt":
         flow = str(payload.get("flow") or "prompt")
         round_bit = "2" if payload.get("recheck") else "1"
-        tag = f"{flow}@{round_bit}"
+        tag = f"{flow}@s1" if payload.get("cache_layout") == "shared-v1" else f"{flow}@{round_bit}"
         ver = str(payload.get("rubric_ver") or "").strip()
         sig = str(payload.get("cache_sig") or "").strip()
         if not sig:
@@ -862,6 +863,8 @@ def call_openai(payload, on_progress=None):
                        "prompt_tokens": prompt_n, "cached_tokens": cached_n,
                        "reasoning_tokens": reasoning_n,
                        "cache_key": req_body.get("prompt_cache_key"),
+                       "cache_retention": req_body.get("prompt_cache_retention"),
+                       "recheck": bool(payload.get("recheck")),
                        "cache_static_sig": str(payload.get("cache_sig") or ""),
                        "rubric_ver": str(payload.get("rubric_ver") or ""),
                        "seconds": round(time.time() - started, 1)})
@@ -922,9 +925,10 @@ def call_openai(payload, on_progress=None):
                     audit({"event": "openai.stream_options_unsupported",
                            "provider": SETTINGS.get("provider")})
                     continue
-                # 1) 不认 prompt_cache_* 的接口：摘掉这两个字段
+                # 明确点名时保留另一项；只有笼统的兼容性报错才一起移除。
                 drop = [f for f in ("prompt_cache_retention", "prompt_cache_key") if f in req_body]
                 if drop and any(h in low for h in _CACHE_PARAM_HINTS):
+                    drop = [f for f in drop if f in low] or drop
                     for f in drop:
                         req_body.pop(f, None)
                     degraded += 1

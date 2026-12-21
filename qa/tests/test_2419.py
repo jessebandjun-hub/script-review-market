@@ -298,7 +298,8 @@ ok(R.coverage_verify("评分汇总：总分91/100。\n报告结论：通过\n", 
    and bool(R.coverage_verify("二、整体结论\n【选题总分】80／100分\n", False, "topic_cn"))
    and bool(R.coverage_verify("二、整体结论\n【选题总分】80／100分\n", False)),
    "TC-P2-COV-05 s200 首审 coverage_verify 返回空列表，老八关与2参数兼容")
-ok("coverage_rule_text(bool(recheck), key)" in _rev_src
+ok("coverage_rule_text(True, key)" in _rev_src
+   and "coverage_rule_text(False, key)" in _rev_src
    and "coverage_verify(report, bool(recheck), key)" in _rev_src,
    "TC-P2-COV-06 review.py 调用点传入 key")
 

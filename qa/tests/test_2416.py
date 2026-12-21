@@ -169,6 +169,33 @@ ok(any(a.get("event") == "prompt.ok" and a.get("cache_static_sig") == SIG
        and a.get("rubric_ver") == VER for a in captured["audits"]),
    "H6 审计真的落了版本与指纹字段", captured["audits"])
 
+from io import BytesIO
+from urllib.error import HTTPError
+from unittest.mock import patch
+
+for rejected, retained in [("prompt_cache_retention", "prompt_cache_key"),
+                           ("prompt_cache_key", "prompt_cache_retention")]:
+    requests = []
+    captured["audits"].clear()
+
+    def reject_once(req, started, on_progress=None):
+        requests.append(json.loads(req.data))
+        if len(requests) == 1:
+            raise HTTPError(req.full_url, 400, "bad request", {},
+                            BytesIO(("unsupported_parameter: " + rejected).encode()))
+        return fake_fetch(req, started, on_progress)
+
+    with patch.object(S, "_fetch_completion", reject_once), patch.object(S, "audit", fake_audit), \
+            patch.dict(S.SETTINGS, _api_key="offline-test-key"):
+        S.call_openai(p(recheck=True))
+    ok(len(requests) == 2 and rejected not in requests[1] and retained in requests[1]
+       and requests[1]["messages"] == requests[0]["messages"],
+       "H7 只移除被拒参数 " + rejected)
+    ok(any(a.get("event") == "prompt.ok" and a.get("recheck") is True
+           and a.get("cache_retention") == requests[-1].get("prompt_cache_retention")
+           and a.get("cache_key") == requests[-1].get("prompt_cache_key")
+           for a in captured["audits"]), "H8 记录实际发送的缓存选项与审核轮次")
+
 print("== TC-CPK-I 本地结果缓存隔离 ==")
 payload_new = p()
 payload_old = {k: v for k, v in payload_new.items()

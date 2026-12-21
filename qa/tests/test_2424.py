@@ -20,6 +20,8 @@ import netutil  # noqa: E402
 import review as R  # noqa: E402
 import sr_gate as G  # noqa: E402
 import sr_space as S  # noqa: E402
+sys.path.insert(0, str(SRC / "gateway"))
+import server as gateway  # noqa: E402
 
 PASS, FAIL = 0, 0
 
@@ -178,6 +180,16 @@ with tempfile.TemporaryDirectory(prefix="sr-2424-gt-") as td:
         G.gate_ledger_db, G.space_query_all, G.account_log = orig_gldb, orig_sqa, orig_log
         G.whoami, G.space_call, G._ledger_local, G.ledger_save = orig_who, orig_sc, orig_ll, orig_ls
 
+def full_input(payload):
+    return "\n".join(m["role"] + "\n" + m["content"] for m in gateway.build_messages(payload))
+
+
+def material_ratio(first, second):
+    # 保持原来 user 的统计范围，移入 user 的轮次附录另计入完整请求。
+    texts = [u.rsplit("\n\n【本轮执行规则】", 1)[0] for u in (first, second)]
+    return len(os.path.commonprefix(texts)) / min(map(len, texts))
+
+
 print("\n== 3. P0-3 提示词前缀缓存重排（静态在前、动态在后）==")
 with tempfile.TemporaryDirectory(prefix="sr-2424-pm-", ignore_cleanup_errors=True) as td:
     ws = Path(td) / "ws"
@@ -197,7 +209,7 @@ with tempfile.TemporaryDirectory(prefix="sr-2424-pm-", ignore_cleanup_errors=Tru
              R.flush_issues, R.push_backlog, R.maybe_refresh_rubrics, R.say, R.gate_record)
     try:
         def _fake_gw(cfg, payload):
-            captured.append((payload["user"], payload["system"]))
+            captured.append(dict(payload))
             return {"text": (
                 "# 审核报告\n\n## 一、整体结论\n\n"
                 "- 【维度A】40／50分\n- 【维度B】45／50分\n- 【全本总分】85／100分\n"
@@ -235,16 +247,51 @@ with tempfile.TemporaryDirectory(prefix="sr-2424-pm-", ignore_cleanup_errors=Tru
         args2 = Namespace(**{**vars(args1), "recheck": True, "prev_report": str(prev_md)})
         R.cmd_audit(args2)
 
-        u1, u2 = captured[0][0], captured[-1][0]
+        first, second = captured
+        u1, u2 = first["user"], second["user"]
         lbl_script = f"【{R.flows_mod.FLOWS['full']['script_label']}】"
         ok(u1.find("【一卡正文】") < u1.find(lbl_script) < u1.find("【送审信息｜"),
            "TC-2424-05 user 消息严格遵循 基稿→待审正文→动态【送审信息】顺序",
            (u1.find("【一卡正文】"), u1.find(lbl_script), u1.find("【送审信息｜")))
 
-        lcp = len(os.path.commonprefix([u1, u2]))
-        ratio = lcp / min(len(u1), len(u2))
+        ratio = material_ratio(u1, u2)
         ok(len(captured) == 2 and ratio >= 0.80 and ratio < 0.999,
-           f"TC-2424-06 三卡首审→复查（仅改末集）最长公共前缀占比 {ratio:.1%} ≥ 80%", (len(captured), lcp, len(u1), len(u2)))
+           f"TC-2424-06 三卡首审→复查（仅改末集）材料公共前缀占比 {ratio:.1%} ≥ 80%")
+        msgs = [full_input(p) for p in captured]
+        common = os.path.commonprefix(msgs)
+        pct = len(common) / min(map(len, msgs))
+        ok(first["system"] == second["system"] and common.rstrip().endswith("第60集")
+           and msgs[0][len(common):].startswith("初版结局")
+           and msgs[1][len(common):].startswith("修改后大反转") and pct >= .80,
+           f"TC-2424-06a 完整消息共享到正文改动处，公共字符前缀 {pct:.1%}")
+        ok(gateway.cache_prefix_key(first) == gateway.cache_prefix_key(second)
+           and gateway.cache_key(first) != gateway.cache_key(second),
+           "TC-2424-06b 首审复查共享上游路由，本地结果独立")
+        facts = R.length_facts_text(scr_v1.read_text(encoding="utf-8"), "full")
+        ok(facts and facts in u2 and facts not in u1
+           and u2.index(facts) > u2.index("修改后大反转") and facts not in second["system"],
+           "TC-2424-06c 改稿后篇幅统计重新计算，位于正文之后")
+        ok("仅复查生效" in first["system"]
+           and R.coverage_rule_text(False, "full") in u1
+           and R.coverage_rule_text(False, "full") not in u2
+           and "【上次审核报告（复查基线）" not in u1
+           and "【上次审核报告（复查基线）" in u2,
+           "TC-2424-06d 首审只执行全量审核，复查才带上轮基线")
+        latest = Path(td) / "第二轮.md"
+        latest.write_text(prev_md.read_text(encoding="utf-8").replace(
+            "结局节奏偏平", "第二轮独有证据", 1), encoding="utf-8")
+        scr_v1.write_text(body_head + "\n第60集\n第三版结局。\n", encoding="utf-8")
+        R.cmd_audit(Namespace(**{**vars(args2), "prev_report": str(latest)}))
+        third = captured[2]
+        shared = os.path.commonprefix([full_input(second), full_input(third)])
+        ok(shared.rstrip().endswith("第60集") and R.recheck_doc() in shared
+           and R.coverage_rule_text(True, "full") in shared
+           and all(full_input(p).count(R.recheck_doc()) == 1 for p in captured),
+           "TC-2424-06e 连续复查公共前缀覆盖固定规则和未改正文，规则无重复")
+        ok("第二轮独有证据" in third["user"] and "第二轮独有证据" not in u2
+           and len({gateway.cache_prefix_key(p) for p in captured}) == 1
+           and len({gateway.cache_key(p) for p in captured}) == 3,
+           "TC-2424-06f 连续复查更新基线，共用路由且三轮结果独立")
     finally:
         (R.call_gateway, R.ensure_gateway_or_die, R.ledger_load, R.check_quota,
          R.whoami, R.collect_sample, R.write_report_docx, R.write_report_html,
@@ -398,7 +445,8 @@ with tempfile.TemporaryDirectory(prefix="sr-2424-e2e-", ignore_cleanup_errors=Tr
             and r2_html.is_file() and r2_docx.is_file()
             and u2_cn.find("【审核任务】") < u2_cn.find("【一卡正文】") < u2_cn.find("【上次审核报告（复查基线）｜") < u2_cn.find("【送审信息｜")
             and "今日机会：第 2 次" in u2_cn and "上次 86 分" in u2_cn
-            and "复查对照" in sys2_cn and cn_ratio >= 0.80
+            and "复查对照" in sys2_cn and R.recheck_doc() in sys2_cn
+            and cn_prompts[0][1] == sys2_cn and cn_ratio >= 0.80
             and blk_after and "已通过" in blk_after,
             f"TC-2424-09b 国内一卡真实复查通过→零重查账本→通过即止拦截（前缀重合 {cn_ratio:.1%}）",
             (rc2, q_cnt[0], cn_ratio, blk_after),
@@ -415,7 +463,7 @@ with tempfile.TemporaryDirectory(prefix="sr-2424-e2e-", ignore_cleanup_errors=Tr
         s200_round = [0]
 
         def _s200_gw(cfg, payload):
-            s200_prompts.append(payload["user"])
+            s200_prompts.append(dict(payload))
             s200_round[0] += 1
             if s200_round[0] == 1:
                 txt = (
@@ -467,8 +515,14 @@ with tempfile.TemporaryDirectory(prefix="sr-2424-e2e-", ignore_cleanup_errors=Tr
         rcs2 = R.cmd_audit(args_s2)
         s2_md = sorted((ws / "reports").glob("*-s200_card1.md"))[-1]
         s2_txt = s2_md.read_text(encoding="utf-8")
-        u1_s, u2_s = s200_prompts
-        s_ratio = len(os.path.commonprefix([u1_s, u2_s])) / min(len(u1_s), len(u2_s))
+        u1_s, u2_s = (p["user"] for p in s200_prompts)
+        s_inputs = [full_input(p) for p in s200_prompts]
+        s_prefix = os.path.commonprefix(s_inputs)
+        ok(R.recheck_doc() in s_prefix and R.coverage_rule_text(True, "s200_card1") in s_prefix
+           and R.coverage_rule_text(False, "s200_card1") in u1_s
+           and R.recheck_doc() not in u2_s,
+           "TC-2424-10a 海外200集只在公共前缀中保留一份复查规则")
+        s_ratio = len(s_prefix) / min(map(len, s_inputs))
         blk_30 = G.gate_block_reason("s200_30", "《200集压测剧》", False)
         blk_03_done = G.gate_block_reason("s200_card1", "《200集压测剧》#03", True)
         ok(
@@ -477,7 +531,8 @@ with tempfile.TemporaryDirectory(prefix="sr-2424-e2e-", ignore_cleanup_errors=Tr
             and u1_s.find("【申报表") < u1_s.find("【一卡正文】") < u1_s.find("【送审信息｜")
             and u2_s.find("【申报表") < u2_s.find("【一卡正文】") < u2_s.find("【上次审核报告（复查基线）｜") < u2_s.find("【送审信息｜")
             and f"- 审核日期：{today}" in u2_s and "- 项目标识：《200集压测剧》03一卡" in u2_s
-            and s_ratio >= 0.80
+            and material_ratio(u1_s, u2_s) >= 0.80 and s_ratio >= 0.80
+            and s_prefix.rstrip().endswith("第11集（共用）")
             and "二、整体结论（评分汇总）" in s2_txt and today in s2_txt
             and s2_md.with_suffix(".html").is_file() and s2_md.with_suffix(".docx").is_file()
             and blk_30 is None and blk_03_done and "已通过" in blk_03_done,
