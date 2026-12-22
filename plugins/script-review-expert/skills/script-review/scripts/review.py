@@ -1946,13 +1946,25 @@ def cmd_audit(args):
         math_hard = []
         if not recheck:
             _first_math = check_report_math(report)
-            if (_first_math["dims"] >= 3 and _first_math["total"] is not None
+            if _first_math["error"]:
+                math_hard = [_first_math["error"]]
+            elif (_first_math["dims"] >= 3 and _first_math["total"] is not None
                     and not _first_math["ok"]):
                 math_hard = ["分数不自洽：" + math_mismatch_note(_first_math)]
         struct_bad = bool(fmt_problems or recheck_hard or math_hard) and not args.mock
 
         if struct_bad and _attempt < _max_attempts:
             _why = "；".join(list(fmt_problems) + list(recheck_hard) + math_hard)
+            # 首次失败只供本机排查，单独存放，避免被当成正式报告或复查基线。
+            try:
+                retry_dir = cfg["_workspace"] / "failed" / "audit-retries"
+                retry_dir.mkdir(parents=True, exist_ok=True)
+                with (retry_dir / f"{request_id}-{_attempt}.json").open("x", encoding="utf-8") as f:
+                    json.dump({"request_id": request_id, "flow": key, "attempt": _attempt,
+                               "ts": ts, "reason": _why, "report": resp.get("text")},
+                              f, ensure_ascii=False, indent=2)
+            except OSError as exc:
+                say(f"[重试] 失败稿本机留档未完成：{exc}")
             _dropped = drop_gateway_cache(cfg, resp.get("cache_key"), _why)
             say(f"[重试] 首次输出未通过机器校验：{_why}")
             say("[重试] 这次结果作废"

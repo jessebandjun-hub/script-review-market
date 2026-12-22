@@ -366,7 +366,9 @@ def _remote_prev_report(cfg, key, stem):
                 clean = _strip_machine_block(text)
                 if format_verify(clean, key):
                     continue
-                if _report_total(clean) is None or len(clean) < _MIN_BASELINE_CHARS:
+                math = check_report_math(clean)
+                if (math["total"] is None or math["error"] or (math["dims"] and not math["ok"])
+                        or len(clean) < _MIN_BASELINE_CHARS):
                     continue
                 return {"path": _RemoteReport(n.get("url"), n.get("title")),
                         "text": clean, "raw": text,
@@ -389,7 +391,11 @@ def find_prev_report(cfg, key, stem, explicit=None):
         p = Path(str(explicit)).expanduser()
         if not p.is_file():
             die(f"上次报告不存在：{p}")
-        return _load_prev(p)
+        previous = _load_prev(p)
+        check = check_report_math(previous["text"])
+        if check["error"] or (check["dims"] and not check["ok"]):
+            die("指定的复查基线评分异常：" + (check["error"] or math_mismatch_note(check)))
+        return previous
 
     reports = cfg["_workspace"] / "reports"
     if not reports.is_dir():
@@ -753,19 +759,7 @@ def _header_ts(text):
 
 
 def _report_total(text):
-    """报告里的总分：先认【XX总分】，认不到再走 extract_score 的宽松口径。
-
-    v2.4.18：200集专线报告写「总分86/100」，没有方括号标签。加总校验、
-    复查基线、拒答判定都靠这里取值，只认老标签会让新流程的分数在这些
-    链路里凭空消失（报告明明出了 86 分，基线却当成没出分）。回退路径
-    带往次引述过滤，不会把「上次总分82/100」读成本次成绩。
-    """
-    m = _TOTAL_RE.search(_norm_scores(text))
-    if m:
-        try:
-            return float(m.group("got"))
-        except ValueError:
-            pass
+    """基线、拒答检测和正式成绩共用本轮取分规则。"""
     return extract_score(text)
 
 
@@ -832,15 +826,40 @@ def check_report_math(text):
     （见 _DIM_RE_LOOSE）。只抽一条路会漏认，而「没认出来」会表现成
     「这份报告算错了」——两个方向都是错的。
     """
-    total = _report_total(text)
     sec = _score_section(text)
+    # 仅在有明确校正标记且新旧维度完整对应时采用新版。禁止从旧块补齐缺项。
+    blocks = re.split(r"(?m)^[ \t#>\\]*【?(?:计分|评分|分数)(?:校正|更正|修正)】?\s*[：:]", sec)
+    result = _block_math(blocks[-1])
+    if len(blocks) > 1:
+        prior = _block_math(blocks[0])
+        def schema(block):
+            return {name: limit for name, _, limit in block["detail"]}
+        if (len(blocks) != 2 or not result["ok"] or result["dims"] < 3
+                or schema(prior) != schema(result) or result["full_sum"] != 100
+                or result["sum"] != result["total"]):
+            result.update(ok=False, total=None, error="计分校正不完整或分项与总分冲突")
+    return result
+
+
+def _block_math(sec):
+    scope = _score_scope(sec)
+    totals = {float(m["got"]) for m in _TOTAL_RE.finditer(scope)}
+    for pat in _SCORE_PATS:
+        totals.update(float(m[1]) for m in re.finditer(pat, scope, re.M))
+    total = next(iter(totals)) if len(totals) == 1 else None
+    error = ""
+    if len(totals) > 1:
+        error = "本轮存在多个冲突总分，未识别到唯一完整的校正评分块"
+    elif total is not None and total > 100:
+        error = "本轮总分超过100分"
+        total = None
     seen = set()
     uniq = _dim_parts(sec, _DIM_RE, seen) + _dim_parts(sec, _DIM_RE_LOOSE, seen)
     inline_only = False
     # 第三路只扫「评分汇总／本轮总分」所在行与 tab 评分表行：新词把九项维度
     # 全挤在一行，全文放开扫会把「第1—10集」「审核次数 2 次」当维度。
     if not uniq:
-        lines = [ln for ln in _norm_scores(text).splitlines()
+        lines = [ln for ln in sec.splitlines()
                  if "评分汇总" in ln or "本轮总分" in ln
                  or (ln.count("\t") >= 2 and re.search(r"\d+\s*/\s*\d+", ln))]
         blob = "\n".join(lines)
@@ -850,7 +869,7 @@ def check_report_math(text):
     # 前三路都未命中且读到 ≥3 项、满分列恰好加总为 100 时启用，零误伤非评分表。
     if not uniq:
         tbl_cands = []
-        for ln in _norm_scores(text).splitlines():
+        for ln in sec.splitlines():
             s = ln.strip()
             if not (s.startswith("|") and s.count("|") >= 3):
                 continue
@@ -864,7 +883,7 @@ def check_report_math(text):
             m_g = re.match(r"^(\d{1,3}(?:\.\d)?)\s*分?$", cells[2])
             if m_f and m_g:
                 f_v, g_v = float(m_f.group(1)), float(m_g.group(1))
-                if 0 < f_v <= 100 and 0 <= g_v <= f_v and nm not in seen:
+                if 0 < f_v <= 100 and nm not in seen:
                     tbl_cands.append((nm, g_v, f_v))
         if len(tbl_cands) >= 3 and abs(sum(x[2] for x in tbl_cands) - 100.0) <= 0.5:
             for nm, g_v, f_v in tbl_cands:
@@ -886,10 +905,14 @@ def check_report_math(text):
         cmp_sum = round(got_sum * 100.0 / full_sum, 1)
         tol = 3.0
         scale = f"维度块满分为 {full_sum:g}，已折算为百分制 {cmp_sum:g} 分"
-    ok = bool(uniq) and total is not None and abs(cmp_sum - total) <= tol
+    over = [f"{name} {got:g}／{limit:g}" for name, got, limit in uniq if got > limit]
+    if over:
+        error = "单项得分超过满分：" + "、".join(over)
+        total = None
+    ok = not error and bool(uniq) and total is not None and abs(cmp_sum - total) <= tol
     return {"total": total, "sum": got_sum, "full_sum": full_sum,
             "cmp_sum": cmp_sum, "scale": scale, "dims": len(uniq), "ok": ok,
-            "detail": uniq}
+            "detail": uniq, "error": error}
 
 
 def math_mismatch_note(math):
@@ -1491,7 +1514,10 @@ def recheck_verify(prev_text, new_text, prev_score=None):
         _p = f"报告里有 {len(cnt_lines)} 处核对行且互相矛盾：{_desc}"
         problems.append(_p)
         hard.append(_p)
-    if not math_ok["dims"] and not _is_s200_recheck:
+    if math_ok["error"]:
+        problems.append(math_ok["error"])
+        hard.append(math_ok["error"])
+    elif not math_ok["dims"] and not _is_s200_recheck:
         # 一条维度分都没读到。多半是模型换了写法（表格、全角、加粗都算），
         # 也可能是压根没写维度分。不核对就放过等于没校验，必须说出来。
         problems.append("没读到各维度得分（【XX】x／y 分、【XX】：x/分、【XX】x 分等写法都认），无法核对总分是否等于维度之和")
@@ -2462,11 +2488,24 @@ def _score_scope(report):
         body = ln.strip().lstrip("-—•·>#| \t")
         bracket = "总分】" in ln
         labelled = bool(re.match(r"^(总分|评分)\s*[：:]", body))
-        if bracket or labelled:
-            # 引述往次的行整行弃用；带【XX总分】括号标签的行保留——
-            # 「【选题总分】85／100分（较上次 +7）」是本次成绩，不能因为
-            # 括号里提了一句上次就丢掉。
-            if bracket or not any(h in ln for h in _PREV_HINTS):
+        if bracket:
+            for match in _TOTAL_RE.finditer(ln):
+                name = match["name"]
+                before = re.split(r"[，,。；;→]", ln[:match.start()])[-1]
+                if any(h in name for h in _PREV_INLINE_HINTS):
+                    continue
+                if (not name.startswith(("本次", "本轮"))
+                        and any(h in before for h in _PREV_INLINE_HINTS)
+                        and not any(h in before for h in _COMPARE_HINTS)):
+                    continue
+                keep.append(match[0])
+            # 同一行有时用括号标上次分数，用行内格式写本次分数。
+            for match in _TOTAL_INLINE_RE.finditer(ln):
+                if match[0].startswith(("本次", "本轮")):
+                    keep.append(match[0])
+            continue
+        if labelled:
+            if not any(h in ln for h in _PREV_HINTS):
                 keep.append(ln)
             continue
         # 200集专线的新写法：只把「总分86/100」这类片段单独收进来，不收整行。
@@ -2501,17 +2540,10 @@ def extract_score(report):
     模型不总是给数字（「暂不形成正式总分」「总分待补」），
     这种情况返回 None，记录里显示为未评分，不要伪造 0 分。
     """
-    for scope in (_score_scope(report),):
-        for pat in _SCORE_PATS:
-            m = re.search(pat, scope, re.M)
-            if m:
-                try:
-                    v = float(m.group(1))
-                except ValueError:
-                    continue
-                if 0 <= v <= 100:
-                    return int(v) if v == int(v) else v
-    return None
+    value = check_report_math(report)["total"]
+    if value is None:
+        return None
+    return int(value) if value == int(value) else value
 
 
 def extract_verdict(report):

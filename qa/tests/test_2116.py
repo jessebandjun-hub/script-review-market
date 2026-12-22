@@ -275,7 +275,7 @@ def run_audit(extra_args=()):
         no_report_upload=True, user_prompt="", no_prompt_appendix=True,
         material_upload=False, recheck=False, prev_report=None, offline=True,
         allow_outdated=True, force=True, config=None, workspace=str(tmp),
-        model="test-model")
+        model=None)
     for k, v in extra_args:
         setattr(args, k, v)
     buf = io.StringIO()
@@ -334,6 +334,11 @@ try:
     rep = sorted((tmp / "reports").glob("*.md"))
     ok(rep and "生成过程：首次输出未通过机器校验" in rep[-1].read_text(encoding="utf-8"),
        "TC-RTY-04 报告头写明自动重生成")
+    traces = list((tmp / "failed" / "audit-retries").glob("*.json"))
+    trace = json.loads(traces[0].read_text(encoding="utf-8")) if len(traces) == 1 else {}
+    ok(trace.get("report") == BAD and trace.get("reason") and trace.get("flow") == "card2"
+       and "user" not in trace and "system" not in trace,
+       "TC-RTY-08 仅在本机诊断目录保留失败原文和原因，不保存请求")
 
     REPLIES[:] = [BAD, GOOD]
     rc2, out2 = run_audit([("no_retry", True)])

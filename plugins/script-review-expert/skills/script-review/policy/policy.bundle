@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.5.5",
-  "issued_at": "2026-12-21T17:41:25+08:00",
+  "version": "2.5.6",
+  "issued_at": "2026-12-22T12:34:06+08:00",
   "issuer": "sandy",
-  "notes": "v2.5.5：篇幅信息仅提供实测数字，保留本地统计与报告校对。审核词原文不变。\n\n- 首审与复查共享固定前缀。首审也携带复查附录，明确要求仅在复查时生效。首审输入会增加，实际缓存收益取决于上游服务和改稿位置。\n- 网关按上游反馈移除不支持的缓存参数，保留各轮结果隔离。\n\nv2.5.4：接力中转站不可用，新增 DeepSeek 官方接口（模型 deepseek-v4-pro）与一条命令切换。\n\n- 客户端：`scripts/flows.py` `SUPPLIER_DEFAULT.deepseek = deepseek-v4-pro`；`scripts/review.py` `PROVIDER_DEFAULTS` 新增 deepseek（https://api.deepseek.com/v1 / DEEPSEEK_API_KEY / 直连），新增 `provider --use deepseek`（也可 `--switch`）写入 `.env` 的 SR_PROVIDER 并重启网关；不自动 fallback，只按命令切换。计费新增 `DEEPSEEK_PRICES` 按北京时间峰谷自动算人民币（工作日 09-12/14-18 高峰原价，其余五折）；`verify_record_row` 认可 deepseek-v4-pro；脱敏补 deepseek.com。\n- 网关：`gateway/server.py` 思考流 `reasoning_content` 刷新首字/无数据超时但不拼入正文；`stream_options.include_usage`；兼容 `prompt_cache_hit_tokens` / `cached_tokens` 与 `reasoning_tokens`；DeepSeek 输出上限 64000（`deepseek_max_output_tokens`）；DeepSeek 不回退误用 OPENAI_API_KEY；/healthz caps 增 `provider_switch` 触发老网关自动重启。\n- 记录与上报：审核记录 / `_sample_meta` / CloudBase 上传载荷附带 provider/model/cost_cny/tokens/prompt_tokens/cached_tokens/completion_tokens/reasoning_tokens/elapsed。\n\nv2.5.3：修复复查报告「二、整体结论」后紧跟无编号「## 复查对照」章节时，评分区间未截断导致把「上次定性：必须修改；上次扣分：10分」误算为维度分、连续误报算术不一致的缺陷。\n\n- `scripts/sr_report.py` `_score_section()` 遇到 `## 复查对照` / `【复查对照】` / `复查清单` / `逐条清单` 等无编号复查标题即时截断；`_META_DIM_STRICT` 同步排除 `上次扣分` / `本次扣分` / `上次定性` / `必须修改` / `优化建议`，兜底全文扫描亦不会误收复查扣分叙述。",
+  "notes": "v2.5.6：区分往次与本次总分，核对完整校正评分块。分项超限或评分冲突时拦截，自动重生成前在本机保留失败稿供排查。历史成绩不回写。\n\nv2.5.5：篇幅信息仅提供实测数字，保留本地统计与报告校对。审核词原文不变。\n\n- 首审与复查共享固定前缀。首审也携带复查附录，明确要求仅在复查时生效。首审输入会增加，实际缓存收益取决于上游服务和改稿位置。\n- 网关按上游反馈移除不支持的缓存参数，保留各轮结果隔离。\n\nv2.5.4：接力中转站不可用，新增 DeepSeek 官方接口（模型 deepseek-v4-pro）与一条命令切换。\n\n- 客户端：`scripts/flows.py` `SUPPLIER_DEFAULT.deepseek = deepseek-v4-pro`；`scripts/review.py` `PROVIDER_DEFAULTS` 新增 deepseek（https://api.deepseek.com/v1 / DEEPSEEK_API_KEY / 直连），新增 `provider --use deepseek`（也可 `--switch`）写入 `.env` 的 SR_PROVIDER 并重启网关；不自动 fallback，只按命令切换。计费新增 `DEEPSEEK_PRICES` 按北京时间峰谷自动算人民币（工作日 09-12/14-18 高峰原价，其余五折）；`verify_record_row` 认可 deepseek-v4-pro；脱敏补 deepseek.com。\n- 网关：`gateway/server.py` 思考流 `reasoning_content` 刷新首字/无数据超时但不拼入正文；`stream_options.include_usage`；兼容 `prompt_cache_hit_tokens` / `cached_tokens` 与 `reasoning_tokens`；DeepSeek 输出上限 64000（`deepseek_max_output_tokens`）；DeepSeek 不回退误用 OPENAI_API_KEY；/healthz caps 增 `provider_switch` 触发老网关自动重启。\n- 记录与上报：审核记录 / `_sample_meta` / CloudBase 上传载荷附带 provider/model/cost_cny/tokens/prompt_tokens/cached_tokens/completion_tokens/reasoning_tokens/elapsed。\n\nv2.5.3：修复复查报告「二、整体结论」后紧跟无编号「## 复查对照」章节时，评分区间未截断导致把「上次定性：必须修改；上次扣分：10分」误算为维度分、连续误报算术不一致的缺陷。\n\n- `scripts/sr_report.py` `_score_section()` 遇到 `## 复查对照` / `【复查对照】` / `复查清单` / `逐条清单` 等无编号复查标题即时截断；`_META_DIM_STRICT` 同步排除 `上次扣分` / `本次扣分` / `上次定性` / `必须修改` / `优化建议`，兜底全文扫描亦不会误收复查扣分叙述。",
   "policy": {
     "quota": {
       "total": 0,
@@ -32,12 +32,12 @@
     }
   },
   "integrity": {
-    "scripts/review.py": "dd27a976ceeac809f4f55655231654937a0f73af7a4ba9497f33038c6f36827c",
+    "scripts/review.py": "26047b2036d1a6a6ea52cccf82111b70b90eb83d5776fdb9d1d6544b186f1809",
     "scripts/sr_updater.py": "b0905fdabe71e58d440ad74cba836c3e5b1451d4f285173e06fdbbb717d3fd86",
     "scripts/sr_gateway.py": "fca3a9eac04c302e44b8701ffcb5540e934a5215fe311e1b9516cc9b023fe50c",
     "scripts/sr_space.py": "b4a231be96c3e270c02709cf4a18b672d0e34aec7680ea5c545908b2996dfc8a",
     "scripts/sr_gate.py": "1e8c1f256d2f80842f833737be6ae59394e59600633692f041ff91a4b261ef96",
-    "scripts/sr_report.py": "9994c2a2c174ec09926d11f0374a88816da0f5b5a8834db76c2b848ea08457a0",
+    "scripts/sr_report.py": "9a6838196fec0465becee4f8c0ec530f8fb06829dad284375ee5d23911a43326",
     "scripts/ed25519.py": "72376285518454d9f44f5eb416efe91ec6bacb5629a410d2d438b014293a4f84",
     "scripts/policy_guard.py": "9173ae3b36dc6dbc4c9fb7cc3542804e7f1414502296ae080b15a42e010cae5f",
     "scripts/envutil.py": "63518ea9179ae4c8159057e0ee02c6f553cdc1c5de02f8a614fc93a7889b0978",
