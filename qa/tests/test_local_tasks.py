@@ -115,6 +115,25 @@ class Tasks(unittest.TestCase):
             self.assertTrue(R.ensure_gateway({"gateway": {}})[0])
             stop.assert_called_once()
 
+    def test_failed_restart_does_not_report_ready(self):
+        import json
+        old = (True, json.dumps({"api_key": True, "caps": ["temperature", "cache_drop", "provider_switch"]}))
+        with patch.object(R, "health", return_value=old), \
+                patch.object(R, "stop_gateway", return_value=(0, "stop failed")), \
+                patch.object(R.time, "sleep"):
+            ok, msg = R.ensure_gateway({"gateway": {}})
+            self.assertFalse(ok)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_stop_gateway_fallback(self):
+        with patch.object(R, "gateway_pids", return_value=[12345]), \
+                patch.object(R, "_pid_cmdline", return_value="python C:/test/gateway/server.py"), \
+                patch.object(R, "pid_alive", side_effect=[True, False, False]), \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1)), \
+                patch.object(R.os, "kill") as terminate, patch.object(R, "_drop_pidfile"):
+            self.assertEqual(R.stop_gateway()[0], 1)
+            terminate.assert_called_once()
+
     def local_gateway(self, upstream):
         for obj in (patch.object(G, "CACHE_DB", T.DB.parent / "cache.db"),
                     patch.dict(G.SETTINGS, _token="", cache_ttl_days=7),

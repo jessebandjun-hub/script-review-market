@@ -683,7 +683,13 @@ def _space_release(cfg):
         if title.startswith(prefix) and _release_tag(title[len(prefix):]) and node.get("id"):
             candidates.append((title[len(prefix):], node["id"]))
     for tag, nid in sorted(candidates, key=lambda pair: _ver_tuple(pair[0]), reverse=True)[:3]:
-        body = str(read("get-doc-review", pageId=nid).get("content") or "")
+        try:
+            body = str(read("get-doc-review", pageId=nid).get("content") or "")
+        except SpaceError as exc:
+            if "unknown api" not in str(exc).lower():
+                raise
+            doc = space_call("doc.read-document", {"node_id": nid}, timeout=6, tries=1, cfg=cfg)
+            body = str(doc.get("markdown") or "")
         match = re.search(r"SRVERSION([a-f0-9]{128})", body)
         if match and policy_guard.ed25519.verify(bytes.fromhex(policy_guard.PUBKEY_HEX),
                                                  _release_notice_message(tag),

@@ -575,10 +575,11 @@ def ensure_gateway(cfg, wait=20.0, quiet=False):
         # 网关是常驻进程：代码更新了，跑着的还是老进程。老进程不会回报缓存生成
         # 时间，报告头只能写「时间未知」。这里换一次——只换一次（递归时 quiet=True），
         # 避免万一新进程起不来时反复重启。
-        if ("temperature" not in (info.get("caps") or [])
-                or "cache_drop" not in (info.get("caps") or [])
-                or "provider_switch" not in (info.get("caps") or [])
-                or "local_tasks" not in (info.get("caps") or [])) and not quiet:
+        caps = set(info.get("caps") or [])
+        required = {"temperature", "cache_drop", "provider_switch", "local_tasks"}
+        if not required.issubset(caps):
+            if quiet:
+                return False, "旧版网关仍在运行。请重新启动审核服务后重试。"
             found, msg = stop_gateway()
             _GW_CAPS_CACHE.clear()
             say(f"[网关] 检测到旧版网关进程（{msg}），重启一次以加载新代码")
@@ -633,6 +634,8 @@ def ensure_gateway(cfg, wait=20.0, quiet=False):
                     pass
                 return False, (f"网关已启动，但缺少 {_ke}。\n"
                                f"  请把 Key 写进 {Path.home() / '.script-review' / '.env'}（格式：{_ke}=...）后重试。")
+            if not {"temperature", "cache_drop", "provider_switch", "local_tasks"}.issubset(info.get("caps") or []):
+                continue
             return True, "网关已自动启动"
     return False, f"网关启动超时（{wait:.0f}s），请查看 {log}"
 
@@ -658,12 +661,19 @@ def pid_alive(pid):
     if os.name == "nt":
         try:
             import ctypes
+            from ctypes import wintypes
             SYNCHRONIZE = 0x00100000
-            handle = ctypes.windll.kernel32.OpenProcess(SYNCHRONIZE, False, int(pid))
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            handle = kernel.OpenProcess(SYNCHRONIZE, False, int(pid))
             if not handle:
                 return False
-            ctypes.windll.kernel32.CloseHandle(handle)
-            return True
+            try:
+                # 已退出的进程可能仍有其他句柄，OpenProcess 成功不足以判活。
+                kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+                return kernel.WaitForSingleObject(handle, 0) == 258  # WAIT_TIMEOUT
+            finally:
+                kernel.CloseHandle(ctypes.c_void_p(handle))
         except Exception:  # noqa: BLE001
             return False
     try:
@@ -751,8 +761,15 @@ def stop_gateway():
             continue
         try:
             if sys.platform == "win32":
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)],
-                               capture_output=True, timeout=15)
+                result = subprocess.run(["taskkill", "/F", "/PID", str(pid)],
+                                        capture_output=True, timeout=15)
+                if result.returncode and pid_alive(pid):
+                    # 仅在能确认命令行仍是原来的网关时使用 Windows 进程终止接口。
+                    # taskkill 可能受应用环境限制。
+                    current = _pid_cmdline(pid)
+                    if line and current == line and re.search(r"gateway[\\/]server\.py", current, re.I):
+                        import signal
+                        os.kill(pid, signal.SIGTERM)
             else:
                 os.kill(pid, 15)     # SIGTERM，让 atexit 清掉 PID 文件
         except (OSError, subprocess.SubprocessError):
@@ -763,8 +780,12 @@ def stop_gateway():
     deadline = time.time() + 6
     while time.time() < deadline and any(pid_alive(p) for p in pids):
         time.sleep(0.2)
+    remaining = [pid for pid in pids if pid_alive(pid)]
+    stopped = len(pids) - len(remaining)
+    if remaining:
+        return stopped, f"仍有 {len(remaining)} 个旧网关进程未退出"
     _drop_pidfile()
-    return len(pids), f"已结束 {len(pids)} 个网关进程"
+    return stopped, f"已结束 {stopped} 个网关进程"
 
 
 def _drop_pidfile():

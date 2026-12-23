@@ -110,6 +110,22 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(R.check_latest_code(), ("newer", "v2.5.7"))
         self.assertEqual(self.space.call_count, 3)
 
+    def test_notice_new_document_api(self):
+        seed = bytes(range(32))
+        ed = R.policy_guard.ed25519
+        signature = ed.sign(seed, R._release_notice_message("v2.5.11")).hex()
+        self.space.side_effect = [
+            {"nodes": [{"title": "剧本审核正式版 v2.5.11", "id": "a"}]},
+            R.SpaceError("api_error", "unknown api: space.workspace.get-doc-review"),
+            {"markdown": "SRVERSION" + signature},
+        ]
+        cfg = {"space": {}}
+        with patch.object(R, "record_settings", return_value={"space_id": "s"}), \
+                patch.object(R.policy_guard, "PUBKEY_HEX", ed.public_key(seed).hex()):
+            self.assertEqual(R._space_release(cfg), "v2.5.11")
+        self.assertEqual(self.space.call_args.args[0], "doc.read-document")
+        self.assertEqual(self.space.call_args.args[1], {"node_id": "a"})
+
     def test_read_only_issue_output(self):
         self.lookup.side_effect = TimeoutError("private-url")
         with patch.object(sys, "argv", ["review.py", "audit", "--script", "private-script"]):

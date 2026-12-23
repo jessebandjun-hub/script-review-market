@@ -1,9 +1,9 @@
 {
   "format": "script-review-policy/1",
-  "version": "2.5.10",
-  "issued_at": "2026-12-23T15:45:15+08:00",
+  "version": "2.5.11",
+  "issued_at": "2026-12-23T16:25:34+08:00",
   "issuer": "sandy",
-  "notes": "v2.5.10：本机审核按顺序排队，防止重复送审。可查询任务进度和复用历史报告，响应异常时保护请求并根据近期响应调整等待时间。原有剧本名额和关卡机会继续显示。\n\nv2.5.9：首字等待延长至 600 秒，结果未知时暂停重发。同一网关暂缓重复提交。校验失败后按用量和预算判断是否允许自动重生成。\n\nv2.5.8：不同安装分别核对版本，更新后复核实际运行版本。市场查询失败时核验资料库签名公告。已确认有新版且更新失败时暂停正式审核。无法核实且没有已知新版时保留审核，并提示检查异常。\n\nv2.5.7：可直接说「看上次报告」「沿用上次稿，只改这一场」或「用这版复查」。只改稿时另存副本，确认送审后再复查。海外 200 集按套号和集段核对材料。审核词和评分规则不变。\n\nv2.5.6：区分往次与本次总分，核对完整校正评分块。分项超限或评分冲突时拦截，自动重生成前在本机保留失败稿供排查。历史成绩不回写。\n\nv2.5.5：篇幅信息仅提供实测数字，保留本地统计与报告校对。审核词原文不变。\n\n- 首审与复查共享固定前缀。首审也携带复查附录，明确要求仅在复查时生效。首审输入会增加，实际缓存收益取决于上游服务和改稿位置。\n- 网关按上游反馈移除不支持的缓存参数，保留各轮结果隔离。\n\nv2.5.4：接力中转站不可用，新增 DeepSeek 官方接口（模型 deepseek-v4-pro）与一条命令切换。\n\n- 客户端：`scripts/flows.py` `SUPPLIER_DEFAULT.deepseek = deepseek-v4-pro`；`scripts/review.py` `PROVIDER_DEFAULTS` 新增 deepseek（https://api.deepseek.com/v1 / DEEPSEEK_API_KEY / 直连），新增 `provider --use deepseek`（也可 `--switch`）写入 `.env` 的 SR_PROVIDER 并重启网关；不自动 fallback，只按命令切换。计费新增 `DEEPSEEK_PRICES` 按北京时间峰谷自动算人民币（工作日 09-12/14-18 高峰原价，其余五折）；`verify_record_row` 认可 deepseek-v4-pro；脱敏补 deepseek.com。\n- 网关：`gateway/server.py` 思考流 `reasoning_content` 刷新首字/无数据超时但不拼入正文；`stream_options.include_usage`；兼容 `prompt_cache_hit_tokens` / `cached_tokens` 与 `reasoning_tokens`；DeepSeek 输出上限 64000（`deepseek_max_output_tokens`）；DeepSeek 不回退误用 OPENAI_API_KEY；/healthz caps 增 `provider_switch` 触发老网关自动重启。\n- 记录与上报：审核记录 / `_sample_meta` / CloudBase 上传载荷附带 provider/model/cost_cny/tokens/prompt_tokens/cached_tokens/completion_tokens/reasoning_tokens/elapsed。\n\nv2.5.3：修复复查报告「二、整体结论」后紧跟无编号「## 复查对照」章节时，评分区间未截断导致把「上次定性：必须修改；上次扣分：10分」误算为维度分、连续误报算术不一致的缺陷。\n\n- `scripts/sr_report.py` `_score_section()` 遇到 `## 复查对照` / `【复查对照】` / `复查清单` / `逐条清单` 等无编号复查标题即时截断；`_META_DIM_STRICT` 同步排除 `上次扣分` / `本次扣分` / `上次定性` / `必须修改` / `优化建议`，兜底全文扫描亦不会误收复查扣分叙述。",
+  "notes": "v2.5.11：加固 Windows 网关重启，启动后核对新网关能力。兼容新版资料库文档读取接口。\n\nv2.5.10：本机审核按顺序排队，防止重复送审。可查询任务进度和复用历史报告，响应异常时保护请求并根据近期响应调整等待时间。原有剧本名额和关卡机会继续显示。\n\nv2.5.9：首字等待延长至 600 秒，结果未知时暂停重发。同一网关暂缓重复提交。校验失败后按用量和预算判断是否允许自动重生成。\n\nv2.5.8：不同安装分别核对版本，更新后复核实际运行版本。市场查询失败时核验资料库签名公告。已确认有新版且更新失败时暂停正式审核。无法核实且没有已知新版时保留审核，并提示检查异常。\n\nv2.5.7：可直接说「看上次报告」「沿用上次稿，只改这一场」或「用这版复查」。只改稿时另存副本，确认送审后再复查。海外 200 集按套号和集段核对材料。审核词和评分规则不变。\n\nv2.5.6：区分往次与本次总分，核对完整校正评分块。分项超限或评分冲突时拦截，自动重生成前在本机保留失败稿供排查。历史成绩不回写。\n\nv2.5.5：篇幅信息仅提供实测数字，保留本地统计与报告校对。审核词原文不变。\n\n- 首审与复查共享固定前缀。首审也携带复查附录，明确要求仅在复查时生效。首审输入会增加，实际缓存收益取决于上游服务和改稿位置。\n- 网关按上游反馈移除不支持的缓存参数，保留各轮结果隔离。\n\nv2.5.4：接力中转站不可用，新增 DeepSeek 官方接口（模型 deepseek-v4-pro）与一条命令切换。\n\n- 客户端：`scripts/flows.py` `SUPPLIER_DEFAULT.deepseek = deepseek-v4-pro`；`scripts/review.py` `PROVIDER_DEFAULTS` 新增 deepseek（https://api.deepseek.com/v1 / DEEPSEEK_API_KEY / 直连），新增 `provider --use deepseek`（也可 `--switch`）写入 `.env` 的 SR_PROVIDER 并重启网关；不自动 fallback，只按命令切换。计费新增 `DEEPSEEK_PRICES` 按北京时间峰谷自动算人民币（工作日 09-12/14-18 高峰原价，其余五折）；`verify_record_row` 认可 deepseek-v4-pro；脱敏补 deepseek.com。\n- 网关：`gateway/server.py` 思考流 `reasoning_content` 刷新首字/无数据超时但不拼入正文；`stream_options.include_usage`；兼容 `prompt_cache_hit_tokens` / `cached_tokens` 与 `reasoning_tokens`；DeepSeek 输出上限 64000（`deepseek_max_output_tokens`）；DeepSeek 不回退误用 OPENAI_API_KEY；/healthz caps 增 `provider_switch` 触发老网关自动重启。\n- 记录与上报：审核记录 / `_sample_meta` / CloudBase 上传载荷附带 provider/model/cost_cny/tokens/prompt_tokens/cached_tokens/completion_tokens/reasoning_tokens/elapsed。\n\nv2.5.3：修复复查报告「二、整体结论」后紧跟无编号「## 复查对照」章节时，评分区间未截断导致把「上次定性：必须修改；上次扣分：10分」误算为维度分、连续误报算术不一致的缺陷。\n\n- `scripts/sr_report.py` `_score_section()` 遇到 `## 复查对照` / `【复查对照】` / `复查清单` / `逐条清单` 等无编号复查标题即时截断；`_META_DIM_STRICT` 同步排除 `上次扣分` / `本次扣分` / `上次定性` / `必须修改` / `优化建议`，兜底全文扫描亦不会误收复查扣分叙述。",
   "policy": {
     "quota": {
       "total": 0,
@@ -33,8 +33,8 @@
   },
   "integrity": {
     "scripts/review.py": "1cee8d1abb1fe98ebc141c8176030107425f80954331ca58c347d1a18bca4ada",
-    "scripts/sr_updater.py": "8d1e9a54348c75df33bcfd79659ea8a13f7a0fe42cee6d12ea21eab321e231f4",
-    "scripts/sr_gateway.py": "a0c753e357f0b9cb4c44458c15fbd9cdb69f829b7d0d890a8efa297087f00f00",
+    "scripts/sr_updater.py": "510b3a92c89e0ed117ad7e82fa8ae7b5c5707dfdd94f20bfc0bcf5d6cb2db5cb",
+    "scripts/sr_gateway.py": "ab3c87d0beae74ada59a7cda21e5a5a7f70dc66a0bf28fd16f73ada8ece94672",
     "scripts/sr_tasks.py": "dd15015c01985462b488700656094720130f100249f7890fb1f1d6f956e6fc1b",
     "scripts/sr_space.py": "a1e6b00c6804dab4624a81aac056c751bcb728266a264062c1de882bef9d98cb",
     "scripts/sr_gate.py": "4886f5d56645bf5285d8f9a73447fbfbe70e9bcb169bb0001ae035f67eb5c428",
