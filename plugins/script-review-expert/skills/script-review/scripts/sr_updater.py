@@ -2,6 +2,7 @@
 """自更新、版本闸门与审核词独立更新通道（由 review.py 门面协调）。"""
 
 import argparse
+import contextvars
 import atexit
 import hashlib
 import http.client
@@ -37,19 +38,21 @@ _UPDATE_ASSET_PREFIX_ALT = "script-review-v"
 
 
 def _pick_update_asset(rel, tag):
-    """从 release 里挑可安装的 zip：两套命名都认，优先与 tag 同号的那份。"""
-    assets = [a for a in (rel.get("assets") or [])
-              if str(a.get("name", "")).endswith(".zip")
-              and str(a.get("name", "")).startswith(
-                  (_UPDATE_ASSET_PREFIX, _UPDATE_ASSET_PREFIX_ALT))]
-    if not assets:
-        return None
-    ver = str(tag or "").lstrip("vV").strip()
-    if ver:
-        for a in assets:
-            if ver in str(a.get("name", "")):
-                return a
-    return assets[0]
+    names = {prefix + tag.lstrip("v") + ".zip"
+             for prefix in (_UPDATE_ASSET_PREFIX, _UPDATE_ASSET_PREFIX_ALT)}
+    return next((a for a in rel.get("assets") or []
+                 if a.get("name") in names and a.get("state", "uploaded") == "uploaded"), None)
+
+
+def _release_tag(value):
+    return value if isinstance(value, str) and re.fullmatch(r"v\d+\.\d+\.\d+", value) else ""
+
+
+def _installable_release(releases):
+    valid = (rel for rel in releases or []
+             if not rel.get("draft") and not rel.get("prerelease")
+             and _release_tag(rel.get("tag_name")) and _pick_update_asset(rel, rel["tag_name"]))
+    return max(valid, key=lambda rel: _ver_tuple(rel["tag_name"]), default=None)
 
 
 def _ver_tuple(v):
@@ -321,13 +324,10 @@ def cmd_update(args):
     proxy, why = netutil.choose("https://api.github.com")
     try:
         rels = _gh_fetch_json(api, hdr, proxy, timeout=20, tries=3)
-        cands = [x for x in (rels or [])
-                 if str(x.get("tag_name", "")).startswith("v") and not x.get("draft")]
-        if not cands:
+        rel = _installable_release(rels)
+        if not rel:
             say("[更新] 仓库里没有代码版本 Release（token 失效/过期，或仓库不可见）")
             return 1
-        cands.sort(key=lambda x: _ver_tuple(x["tag_name"]))
-        rel = cands[-1]
     except urllib.error.HTTPError as e:
         if e.code == 404:
             say("[更新] 查不到最新 release：token 失效/过期，或仓库不可见。请找分发者换新链接。")
@@ -339,6 +339,12 @@ def cmd_update(args):
         return 1
 
     tag = str(rel.get("tag_name") or "").strip()
+    known, _ = _update_cache_info()
+    expected = max((known, getattr(args, "expected_tag", "")), key=_ver_tuple)
+    if expected and _ver_tuple(tag) < _ver_tuple(expected):
+        say(f"[更新] 市场返回 {tag}，低于已确认的 {expected}，请稍后重试。")
+        return 1
+    _remember_release(tag)
     force = bool(getattr(args, "force", False))
     tv, lv = _ver_tuple(tag), _ver_tuple(local_ver)
     if tv <= lv and not force:
@@ -572,13 +578,7 @@ def cmd_update(args):
         _update_unlock(lock)
 
     say(f"[更新] 安装完成：v{local_ver} -> v{new_ver}")
-    # 版本探测缓存里还记着「远端更新」，不清掉的话紧接着那次审核会被自己拦下
-    # （报「本机 v新 最新 v新」，看起来像坏了）。version_gate 里另有一道兜底比对，
-    # 两处都做：这里清文件，那边按实版本再核一次。
-    try:
-        UPDATE_CACHE.unlink(missing_ok=True)
-    except OSError:
-        pass
+    # 保留已确认的远端版本，各份安装根据自己的版本重新比较。
     try:
         cfg = load_config(getattr(args, "config", None), getattr(args, "workspace", None))
         ok, msg2 = ensure_gateway(cfg)
@@ -613,6 +613,7 @@ def cmd_update(args):
 # 所以改成硬闸：run / audit 一开跑就校验，远端有更新直接拒绝运行，必须先拉最新。
 # 查不到远端（网络 / token / 异常）放行并在输出里标注——网络抖动不该让所有人停工。
 UPDATE_CACHE = Path.home() / ".script-review" / "update-check.json"
+_UPDATE_ARGS = contextvars.ContextVar("update_args", default=None)
 UPDATE_CHECK_TTL = 180           # 秒：拦得及时，又不至于每次审核都多等一个超时
 
 
@@ -624,66 +625,132 @@ def _remote_latest_code(token):
            "User-Agent": "script-review-updater"}
     proxy, _ = netutil.choose("https://api.github.com")
     rels = _gh_fetch_json(api, hdr, proxy, timeout=15, tries=3)
-    cands = [x for x in (rels or [])
-             if str(x.get("tag_name", "")).startswith("v") and not x.get("draft")]
-    if not cands:
+    rel = _installable_release(rels)
+    return rel["tag_name"] if rel else ""
+
+
+def _update_cache_info():
+    try:
+        d = json.loads(UPDATE_CACHE.read_text(encoding="utf-8"))
+        tag = _release_tag(d.get("tag"))
+        age = time.time() - float(d.get("ts", 0))
+        return tag, bool(tag and 0 <= age < UPDATE_CHECK_TTL)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return "", False
+
+
+def _remember_release(tag):
+    # 同一账号的各安装只共享已确认的远端版本，不能共享新旧判断。
+    try:
+        UPDATE_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=UPDATE_CACHE.parent, delete=False,
+                                         mode="w", encoding="utf-8") as f:
+            json.dump({"ts": time.time(), "tag": tag}, f)
+        os.replace(f.name, UPDATE_CACHE)
+    except OSError:
+        pass
+
+
+def _release_notice_message(tag):
+    return ("script-review-market/release/" + tag).encode("ascii")
+
+
+def _space_release(cfg):
+    """仅信任发布方签发的版本号。不从资料库取得安装地址或可执行内容。"""
+    space = record_settings(cfg).get("space_id")
+    if not space:
         return ""
-    cands.sort(key=lambda x: _ver_tuple(x["tag_name"]))
-    return str(cands[-1].get("tag_name") or "")
+    def read(api, **params):
+        return space_call("space.workspace." + api, dict(spaceId=space, **params),
+                          timeout=6, tries=1, cfg=cfg)
+    nodes = read("list-nodes", limit=200).get("nodes") or []
+    candidates = []
+    for node in nodes:
+        title = str(node.get("title") or "")
+        prefix = "剧本审核正式版 "
+        if title.startswith(prefix) and _release_tag(title[len(prefix):]) and node.get("id"):
+            candidates.append((title[len(prefix):], node["id"]))
+    for tag, nid in sorted(candidates, key=lambda pair: _ver_tuple(pair[0]), reverse=True)[:3]:
+        body = str(read("get-doc-review", pageId=nid).get("content") or "")
+        match = re.search(r"SRVERSION([a-f0-9]{128})", body)
+        if match and policy_guard.ed25519.verify(bytes.fromhex(policy_guard.PUBKEY_HEX),
+                                                 _release_notice_message(tag),
+                                                 bytes.fromhex(match.group(1))):
+            return tag
+    return ""
+
+
+def _version_issue(args, reason):
+    # 只上报固定分类，不发送异常原文、路径、请求头或文稿。
+    if getattr(args, "no_records", False) or getattr(args, "offline", False):
+        return
+    try:
+        cfg = load_config(getattr(args, "config", None), getattr(args, "workspace", None))
+        report_issue(cfg, "自动更新", reason, output=reason, dedup_key="auto:update:" + reason)
+    except Exception:
+        pass
+
+
+def _version_failure(exc):
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code in (401, 403, 404):
+            return f"市场授权或仓库访问失败 HTTP {exc.code}"
+        return f"市场服务异常 HTTP {exc.code}"
+    if isinstance(exc, (OSError, http.client.HTTPException)):
+        return "网络连接失败或超时"
+    return "版本查询异常"
 
 
 def check_latest_code():
-    """返回 (state, tag)。state: newer=有更新 / current=已最新 / unknown=查不到。
-
-    结果落盘缓存 UPDATE_CHECK_TTL 秒（含 unknown）——查不到时也要缓存，
-    否则网络不通的机器每次审核都先等 15 秒超时。
-    """
-    now = time.time()
-    try:
-        if UPDATE_CACHE.is_file():
-            d = json.loads(UPDATE_CACHE.read_text(encoding="utf-8")) or {}
-            if now - float(d.get("ts") or 0) < UPDATE_CHECK_TTL:
-                c_state = str(d.get("state") or "unknown")
-                c_tag = str(d.get("tag") or "")
-                # 缓存说「远端更新」，但本机已经追平了——说明刚 update 完（v2.0.17）。
-                # 不处理的话，使用者点完更新立刻重跑，会被自己刚才那条缓存拦住，
-                # 报出「本机 v2.0.16 最新 v2.0.16」这种自相矛盾的话，看起来像坏了。
-                if (c_state == "newer" and c_tag
-                        and _ver_tuple(c_tag) <= _ver_tuple(agent_version())):
-                    return "current", c_tag
-                return c_state, c_tag
-    except (OSError, ValueError, json.JSONDecodeError):
-        pass
-    state, tag = "unknown", ""
-    try:
-        token = (os.environ.get("MARKET_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
-        if token:
-            tag = _remote_latest_code(token)
-            if tag:
-                state = ("newer" if _ver_tuple(tag) > _ver_tuple(agent_version())
-                         else "current")
-    except Exception:  # noqa: BLE001
-        state, tag = "unknown", ""
-    try:
-        UPDATE_CACHE.parent.mkdir(parents=True, exist_ok=True)
-        UPDATE_CACHE.write_text(json.dumps({"ts": now, "state": state, "tag": tag}),
-                                encoding="utf-8")
-    except OSError:
-        pass
-    return state, tag
+    """优先使用 GitHub，失败时核验资料库公告。旧缓存只能证明已知有新版。"""
+    known, fresh = _update_cache_info()
+    current = _ver_tuple(agent_version())
+    if fresh:
+        return ("newer" if _ver_tuple(known) > current else "current"), known
+    token = (os.environ.get("MARKET_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
+    tag = ""
+    reason = "未配置市场更新凭据"
+    if token:
+        try:
+            tag = _release_tag(_remote_latest_code(token))
+            reason = "市场没有可安装的正式版"
+        except Exception as exc:
+            reason = _version_failure(exc)
+    if not tag:
+        args = _UPDATE_ARGS.get()
+        say(f"[版本] {reason}，尝试核对资料库签名公告。")
+        try:
+            cfg = load_config(getattr(args, "config", None), getattr(args, "workspace", None))
+            tag = _space_release(cfg)
+            if not tag:
+                reason += "，无有效签名公告"
+        except Exception:
+            reason += "，资料库查询失败"
+        if args is not None:
+            _version_issue(args, reason)
+    if _ver_tuple(known) > _ver_tuple(tag) and _ver_tuple(known) > current:
+        return "newer", known
+    if not tag:
+        return "unknown", ""
+    _remember_release(tag)
+    return ("newer" if _ver_tuple(tag) > current else "current"), tag
 
 
 def _auto_update(args):
     """替用户跑一次 update，返回退出码。绝不抛异常打断审核流程。"""
     ns = argparse.Namespace(force=False, check=False,
+                            expected_tag=getattr(args, "expected_tag", ""),
                             config=getattr(args, "config", None),
                             workspace=getattr(args, "workspace", None))
     try:
-        return int(cmd_update(ns) or 0)
+        result = int(cmd_update(ns) or 0)
+        if not result and ns.expected_tag:
+            os.environ["SR_UPDATE_TARGET"] = ns.expected_tag
+        return result
     except SystemExit as e:                # cmd_update 内部若走 die
         return int(getattr(e, "code", 1) or 0)
     except Exception as e:                 # noqa: BLE001
-        say(f"[版本] 自动更新出错（{type(e).__name__}: {e}）")
+        say(f"[版本] 自动更新出错（{type(e).__name__}）")
         return 1
 
 
@@ -707,57 +774,48 @@ def _restart_self():
 
 
 def version_gate(args):
-    """run / audit 开跑前的版本闸（v2.3.5：先报版本 → 自动更新 → 接着跑原命令）。
-
-    返回值：True/"ok" = 直接跑；"restart" = 已更新，要用新代码重跑同一条命令。
-
-    为什么不再「拒绝运行、让人自己 update」：那一步要靠 agent 手动补一刀，
-    重跑时最容易把 --recheck 丢掉——2026-11-16 有位编剧的复查就是这样被当成
-    首审重跑了一遍。现在更新由脚本自己做、原参数自动带过去，这条路就不存在了。
-
-    例外（放行并说明）：
-      --mock / --dry-run   本地试跑，不产生正式报告
-      --offline            明确要求不联网（发布方复现问题用）
-      --allow-outdated     明确要求用当前版本（发布方调试用）
-    查不到远端一律放行：判定不了就不能拦，否则网络一抖全员停工。
-    """
-    if getattr(args, "mock", False) or getattr(args, "dry_run", False):
-        say(f"[版本] 当前 v{agent_version()}（本地试跑，不校验最新版本）")
-        return "ok"
+    """试跑不联网。正式审核确认有新版就更新或停止，不能用过期结论放行。"""
     cur = agent_version()
-    if getattr(args, "allow_outdated", False):
-        say(f"[版本] 当前 v{cur}　已按 --allow-outdated 跳过校验")
-        return "ok"
-    if getattr(args, "offline", False):
-        say(f"[版本] 当前 v{cur}　已按 --offline 跳过校验")
+    if getattr(args, "mock", False) or getattr(args, "dry_run", False):
+        say(f"[版本] 当前 v{cur}（本地试跑，不校验最新版本）")
         return "ok"
     if not _wait_update_idle():
-        die("另一个更新还没结束，本次不开始审核（目录刚被替换到一半时最容易出怪问题）。\n"
-            "  等它打完「[更新] 安装完成」再重跑本命令，参数照原样")
-    state, tag = check_latest_code()
+        die("另一个更新还没结束，本次不开始审核。请等待更新结束后重试。")
+    restarted = os.environ.get("SR_AUTO_UPDATED") == "1"
+    expected = _release_tag(os.environ.get("SR_UPDATE_TARGET")) if restarted else ""
+    if expected and _ver_tuple(expected) > _ver_tuple(cur):
+        _version_issue(args, "安装后版本未达目标")
+        die(f"已自动更新，但本机 v{cur} 仍低于目标 {expected}，本次不审核。")
+    if getattr(args, "offline", False) or getattr(args, "allow_outdated", False):
+        known, _ = _update_cache_info()
+        if _ver_tuple(known) > _ver_tuple(cur):
+            die(f"已确认有新版 {known}，不能用 v{cur} 正式审核，请联网更新。")
+        flag = "--offline" if getattr(args, "offline", False) else "--allow-outdated"
+        say(f"[版本] 当前 v{cur}　按 {flag} 跳过联网检查")
+        return "ok"
+    marker = _UPDATE_ARGS.set(args)
+    try:
+        state, tag = check_latest_code()
+    finally:
+        _UPDATE_ARGS.reset(marker)
     if state == "current":
         if tag and _ver_tuple(tag) < _ver_tuple(cur):
-            # 发布方本机领先于远端（发版前就是这样），别让「当前 vX 最新 vY」看起来像坏了
             say(f"[版本] 当前 v{cur}　远端最新 {tag}（本机版本更新，尚未发布）")
         else:
-            say(f"[版本] 当前 v{cur}　最新 {tag or ('v' + cur)}（已是最新）")
+            say(f"[版本] 当前 v{cur}　最新 {tag}（已是最新）")
         return "ok"
     if state == "unknown":
-        say(f"[版本] 当前 v{cur}　最新：查不到（网络或市场 token 问题）")
-        say("[版本] 判定不了就不拦，本次照常审核；结果异常时先确认是不是版本旧了")
+        say(f"[版本] 当前 v{cur}，无法核实最新版本，未发现已知新版，本次照常审核。")
         return "ok"
-    if os.environ.get("SR_AUTO_UPDATED", "").strip() == "1":
-        die(f"已经自动更新过一次，版本仍对不上，本次不审核。\n"
-            f"  本机 v{cur}　远端 {tag}\n"
-            f"  这多半是分发包里的版本号与 Release tag 不一致，把这两行发给发布方。\n"
-            f"  急着用当前这版：加 --allow-outdated")
-    say(f"[版本] 当前 v{cur}　最新 {tag}　→ 有新版本，先自动更新（约 10—30 秒，失败会自动还原）")
+    if restarted:
+        _version_issue(args, "安装后版本仍不一致")
+        die(f"已经自动更新过一次，本机 v{cur} 与 {tag} 仍不一致，本次不审核。")
+    say(f"[版本] 当前 v{cur}　最新 {tag}　有新版本，先自动更新")
+    args.expected_tag = tag
     rc = _auto_update(args)
     if rc != 0:
-        die(f"自动更新没成功（返回 {rc}），本次不审核。\n"
-            f"  旧版跑出来的报告可能对应已经修掉的问题，宁可先停一下别出废成绩。\n"
-            "  手工重试：python3 review.py update\n"
-            f"  确认要用现在这一版：加 --allow-outdated")
+        _version_issue(args, "自动安装失败")
+        die(f"自动更新没成功（返回 {rc}），本次不审核。请执行 python3 review.py update 重试。")
     say("[版本] 更新完成，用新版本接着跑原来那条命令（参数不变）")
     return "restart"
 

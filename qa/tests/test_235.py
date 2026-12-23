@@ -43,6 +43,8 @@ OUT = []
 _orig_say = R.say
 R.say = lambda m: OUT.append(str(m))          # 收输出，不打印
 R.AUDIT_LOCK = tmp / "audit.lock"             # 别碰真实 home 下的锁
+R.UPDATE_CACHE = tmp / "update-check.json"
+R._version_issue = lambda *a: None
 R._wait_update_idle = lambda limit=90.0: True  # 本机没更新在跑，直接过
 
 

@@ -3358,7 +3358,7 @@ def report_issue(cfg, kind, problem, prompt="", output="", report_url="",
         "user": user,
         "result": result,
         "kind": kind or "其他",
-        "stage": " ".join(sys.argv[1:])[:200],
+        "stage": "更新检查" if dk.startswith("auto:update:") else " ".join(sys.argv[1:])[:200],
         "problem": str(problem or "")[:1500],
         "prompt": str(prompt or "")[:1500],
         "output": ((marker + "\n" if marker else "")
