@@ -86,8 +86,8 @@ ok(isinstance(r, dict) and r.get("partial_adopted") is True,
    "TC-CONT-01 streaming + 足够长 → 回收为报告", type(r).__name__)
 ok((r.get("text") or "") == LONG, "TC-CONT-02 回收的正文逐字未改")
 ok(isinstance(r.get("usage"), dict), "TC-CONT-03 usage 缺失时给空字典，不抛异常")
-ok(any("结构校验" in m for m in OUT),
-   "TC-CONT-04 明确告诉使用者：先过结构校验，缺章节会自动重生成", OUT)
+ok(any("结构校验" in m and "不自动重发" in m for m in OUT),
+   "TC-CONT-04 明确告诉使用者：先过结构校验，残稿不自动重发", OUT)
 ok(any("残稿" in m for m in OUT), "TC-CONT-05 回收时同时留存一份残稿", OUT)
 ok(_saved and _saved[-1][1] == "streaming",
    "TC-CONT-06 残稿按 streaming 原因落盘", _saved)
@@ -124,7 +124,7 @@ ok(_cli_default > 150,
    "TC-CONT-16 客户端 stall_timeout(180) 大于网关 150：网关先判、先带残稿回来")
 
 print("\n== 4. 只改这一处，别的超时没被顺手改动 ==")
-ok("first_token_timeout: 120" in YAML_TEXT, "TC-CONT-17 等首字仍是 120 秒")
+ok("first_token_timeout: 600" in YAML_TEXT, "TC-CONT-17 长稿首字等待 600 秒")
 ok("connect_timeout: 20" in YAML_TEXT, "TC-CONT-18 连接仍是 20 秒")
 ok("total_timeout: 1800" in YAML_TEXT, "TC-CONT-19 总时长仍是 1800 秒")
 ok(SRC_TEXT.count("_PARTIAL_ADOPT_MIN") >= 2,

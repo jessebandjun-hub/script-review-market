@@ -824,8 +824,9 @@ R.time.sleep = lambda *a, **k: None
 try:
     _gw_url = f"http://127.0.0.1:{_srv.server_address[1]}"
     _res_retry = R.call_gateway({"gateway": {"url": _gw_url, "retries": 2}}, {"mode": "prompt", "flow": "card1"})
-    ok(_res_retry.get("text") == "重试拿回的报告" and _sse_hits["n"] == 2,
-       "TC-ISS-05 SSE 提前结束时 retries=2 自动重试拿回报告", (_sse_hits, _res_retry))
+    ok(False, "TC-ISS-05 SSE 提前结束不能自动重发", _sse_hits)
+except R._SseInterruptedError:
+    ok(_sse_hits["n"] == 1, "TC-ISS-05 结果未知时只提交一次", _sse_hits)
 except Exception as _e:
     ok(False, "TC-ISS-05 SSE 提前结束时 retries=2 自动重试拿回报告", repr(_e))
 finally:

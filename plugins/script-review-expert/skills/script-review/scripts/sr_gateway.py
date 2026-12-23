@@ -184,7 +184,7 @@ def _consume_sse(cfg, resp, payload, started):
             saved = save_partial(cfg, payload, partial, reason=phase)
             say(f"[网关] 上游在生成中途停住了（{msg}），已收到 {len(partial.strip())} 字"
                 + (f"；残稿已留存：{saved}" if saved else "")
-                + "。先按这份正文过结构校验：齐全就出结果，缺章节会自动重生成一次")
+                + "。先做结构校验，结果不完整时不自动重发。")
             return {"text": partial, "usage": obj.get("usage") or {},
                     "partial_adopted": True, "partial_reason": msg}
         saved = save_partial(cfg, payload, partial, reason=phase or "error")
@@ -218,6 +218,10 @@ def call_gateway(cfg, payload):
     timeout = float(gw.get("stall_timeout" if use_sse else "timeout",
                            180 if use_sse else 900))
     retries = int(gw.get("retries", 3))
+    if payload.get("mode") == "prompt":
+        # 心跳仍可及时发现本地网关退出。老网关必须等完整响应。
+        timeout = max(timeout, 180 if use_sse else 1860)
+        retries = 1
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -248,7 +252,7 @@ def call_gateway(cfg, payload):
             if e.code in (429, 500, 502, 503, 504) and attempt < retries - 1:
                 time.sleep(2 ** attempt)
                 continue
-            die(f"网关返回 {e.code}：{detail}")
+            die(f"网关返回 {e.code}：{detail}。请先核实本次任务和扣费，避免重复提交。")
         except (urllib.error.URLError, TimeoutError, ConnectionError,
                 http.client.HTTPException, _SseInterruptedError) as e:
             # 连接被中途掐断（RemoteDisconnected / IncompleteRead / RST / SSE 提前结束）跟超时
@@ -267,12 +271,9 @@ def call_gateway(cfg, payload):
             if isinstance(e, _SseInterruptedError):
                 raise
             if isinstance(e, TimeoutError) and use_sse:
-                die(f"网关 {waited:.0f} 秒没有发来任何数据，连心跳都停了（{endpoint}）。\n"
-                    "  说明它自己卡住了，不是模型在慢慢写。先 restart 再跑；\n"
-                    "  反复如此看 "
-                    f"{SKILL_DIR / 'gateway' / 'gateway.log'}")
+                die(f"网关 {waited:.0f} 秒没有心跳，任务结果未知，可能已计费。请核对结果，勿直接重发。")
             die(f"网关连接中断（{endpoint}）：{type(e).__name__}: {e}\n"
-                "  模型服务在生成长回答时把连接关掉了，通常重跑一次就能过。\n"
+                "  任务结果未知，可能已计费。请核对结果，勿直接重发。\n"
                 "  连续失败请查网关日志："
                 f"{SKILL_DIR / 'gateway' / 'gateway.log'}")
     die(f"网关调用失败：{last}")

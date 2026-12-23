@@ -162,6 +162,20 @@ def cost_cny(model, prompt_tokens, cached_tokens, completion_tokens):
     return round(usd * FX_CNY, 2)
 
 
+def _retry_block_reason(cfg, model, prompt, cached, output, partial):
+    if partial or not prompt or not output:
+        return "上次生成未完整返回或用量未知，可能已计费"
+    ceiling = 64000 if str(model).lower().startswith("deepseek") else 16000
+    if output >= ceiling:
+        return "上次已达到输出上限"
+    limit = float((cfg.get("gateway") or {}).get("audit_budget_cny", 5))
+    # 按下次没有缓存、生成满额并附加纠错说明预估。
+    estimate = cost_cny(model, prompt, cached, output) + cost_cny(model, prompt+1024, 0, ceiling)
+    if estimate > limit:
+        return f"含重生成预计累计 ¥{estimate:.2f}，超过自动重生成预算 ¥{limit:.2f}"
+    return ""
+
+
 # —— v2.1.24：堵住「绕过正式流程 + 换模型 + 自己插记录行」———————————————
 # 11-09 群里出现「审核方式：模型独立复审（gpt-6.1-sol），非本地审」，同一天
 # 共享记录表多出一行 agent版本=script-review-local+model:gpt-6.1-sol 的 96 分
@@ -1852,14 +1866,14 @@ def cmd_audit(args):
                     "recheck": bool(recheck),
                 })
             except _SseInterruptedError as e:
-                die(f"网关或上游服务临时中断（已自动重试）：{e}\n"
-                    "  请稍后重跑（或执行 python3 review.py gateway restart 后重跑），本次未占关卡机会。")
+                die(f"网关或上游服务临时中断：{e}\n"
+                    "  本次未占关卡机会，但可能已计费，请先核对结果，勿直接重发。")
             except RuntimeError as e:
                 if "上游鉴权失败" in str(e):
                     die(f"{e}\n  改好 ~/.script-review/.env 后跑 python3 review.py gateway restart 再重审（本次未占关卡机会）。")
                 if (str(e).startswith(("连不上上游", "上游迟迟不吐字", "生成中途断了", "总时长超限"))
                         or re.search(r"返回\s*(?:429|5\d\d)\b|overloaded|temporarily unavailable", str(e), re.I)):
-                    die(f"上游临时异常：{e}\n  请直接重跑一次即可（本次未占关卡机会）。")
+                    die(f"上游临时异常：{e}\n  本次未占关卡机会，但可能已计费，请先核对结果，勿直接重发。")
                 raise
             report = (resp.get("text") or "").strip()
             usage = resp.get("usage") or {}
@@ -1967,6 +1981,11 @@ def cmd_audit(args):
                 say(f"[重试] 失败稿本机留档未完成：{exc}")
             _dropped = drop_gateway_cache(cfg, resp.get("cache_key"), _why)
             say(f"[重试] 首次输出未通过机器校验：{_why}")
+            blocked = _retry_block_reason(cfg, model, prompt_n, cached_n, out_n,
+                                          resp.get("partial_adopted"))
+            if blocked:
+                say(f"[费用警告] {blocked}，已停止自动重生成。请核对报告和用量。")
+                break
             say("[重试] 这次结果作废"
                 + ("，已同时清掉网关缓存" if _dropped else "")
                 + f"，自动重新生成（第 {_attempt + 1} 次，最多 {_max_attempts} 次）")
@@ -2062,7 +2081,7 @@ def cmd_audit(args):
                          "没有占用当天剧本名额。"
                          + (f"已自动重新生成 {_attempt - 1} 次仍不合格，"
                             "重跑会重新生成新一轮（不会再命中这次的结果）。"
-                            if _retry_notes else "请原样重跑这条命令。")
+                            if _retry_notes else "请核实报告及费用，勿自动重跑。")
                          if struct_bad else ""))
     if ver:
         body_text += "\n---\n\n" + _machine_block(ver, prev)

@@ -124,12 +124,12 @@ def load_settings():
             pass
     # v2.2.7：超时从一个数拆成四层，因为一个数判不了三种故障。
     #   连接建不起来（网络/代理/key）——20 秒就该失败
-    #   连接建了但一个 token 都没吐（排队中）——120 秒，terra 冷启动约 38 秒
+    #   长稿可能延迟到生成结束才返回首字，等待 600 秒
     #   正在吐字但突然断了（上游掐连接）——60 秒没有新数据就认了
     #   全程总时长——1800 秒，防上游无限续写挂住进程
     # 留 timeout 是给老配置/旧客户端兜底，具体值由上面四层取代。
     cfg.setdefault("connect_timeout", 20)
-    cfg.setdefault("first_token_timeout", 120)
+    cfg.setdefault("first_token_timeout", 600)
     cfg.setdefault("idle_timeout", 150)
     cfg.setdefault("total_timeout", 1800)
     # 给客户端发 SSE 心跳的间隔（秒）。心跳本身就是「还在干活」的证据，
@@ -341,6 +341,20 @@ _cache_lock = threading.Lock()
 # 同内容并发/重试合并：客户端超时重试时，不要让第二个请求再打一次上游（否则重复计费）
 _INFLIGHT = {}
 _INFLIGHT_LOCK = threading.Lock()
+_UNCERTAIN = {}
+
+
+def _mark_uncertain(key):
+    with _INFLIGHT_LOCK:
+        now = time.monotonic()
+        for old in list(_UNCERTAIN):
+            if _UNCERTAIN[old] <= now:
+                del _UNCERTAIN[old]
+        _UNCERTAIN[key] = now + float(SETTINGS.get("first_token_timeout", 600))
+
+
+def _pending_charge(key):
+    return _UNCERTAIN.get(key, 0) > time.monotonic()
 
 
 def cache_key(payload):
@@ -635,7 +649,7 @@ class Heartbeat:
     def start_pump(self):
         """后台按固定节奏发心跳，专治「上游还没吐字」那段静默期。
 
-        没有它，网关在等上游响应头（最长 120 秒）时一个字节都不发，
+        没有它，网关在等上游响应头（最长 600 秒）时一个字节都不发，
         客户端那 180 秒的判死线就悬了；有了它，这段等待也是可见的。
         """
         def _pump():
@@ -738,7 +752,7 @@ def _read_completion(resp, started, idle_t, total_t, on_progress=None):
                 buf, time.time() - started) from e
         raise UpstreamTimeout(
             "first_token",
-            f"等首字超过 {SETTINGS.get('first_token_timeout', 120)} 秒（上游可能在排队）",
+            f"等首字超过 {SETTINGS.get('first_token_timeout', 600)} 秒（上游可能在排队）",
             buf, time.time() - started) from e
     except (urllib.error.URLError, ConnectionError, http.client.HTTPException) as e:
         # 上游中途掐断：以前非流式下这一下就整次报废，现在至少把已收到的留下
@@ -753,7 +767,7 @@ def _read_completion(resp, started, idle_t, total_t, on_progress=None):
 
 def _fetch_completion(req, started, on_progress=None):
     """发一次请求并读完。连接阶段的失败归到 connect，读阶段归到具体层。"""
-    first_t = float(SETTINGS.get("first_token_timeout", 120))
+    first_t = float(SETTINGS.get("first_token_timeout", 600))
     idle_t = float(SETTINGS.get("idle_timeout", 150))
     total_t = float(SETTINGS.get("total_timeout", 1800))
     try:
@@ -834,7 +848,8 @@ def call_openai(payload, on_progress=None):
     _MAX_DEGRADE = 3
     degraded = 0
 
-    retries = int(SETTINGS.get("retries", 3))
+    # 仅明确拒绝参数的 400 可以调整后再发。超时、断流和 5xx 可能已经计费。
+    retries = _MAX_DEGRADE + 1 if is_prompt else int(SETTINGS.get("retries", 3))
     last = None
     for attempt in range(retries):
         started = time.time()
@@ -881,11 +896,11 @@ def call_openai(payload, on_progress=None):
             # 四层超时各自独立记 phase：以后看日志就能说清是「连不上」
             # 「在排队」「吐到一半断了」还是「整体超时」，不用再猜。
             last = e
-            audit({"event": "openai.timeout", "phase": e.phase, "detail": e.detail,
+            audit({"event": "openai.timeout", "phase": e.phase, "request_id": payload.get("request_id"),
                    "chars": len(e.partial), "elapsed": round(e.elapsed, 1),
                    "attempt": attempt + 1,
                    "provider": SETTINGS.get("provider")})
-            if attempt < retries - 1:
+            if not is_prompt and attempt < retries - 1:
                 time.sleep(2 ** attempt)
                 continue
             raise
@@ -958,7 +973,7 @@ def call_openai(payload, on_progress=None):
                 raise RuntimeError(
                     f"上游鉴权失败（HTTP {e.code}）：请检查 ~/.script-review/.env 里的 API Key 是否正确或已过期（{detail[:160]}）"
                 ) from e
-            if e.code in RETRY_STATUS and attempt < retries - 1:
+            if not is_prompt and e.code in RETRY_STATUS and attempt < retries - 1:
                 time.sleep(2 ** attempt)
                 continue
             raise RuntimeError(f"OpenAI 返回 {e.code}: {detail}") from e
@@ -970,9 +985,10 @@ def call_openai(payload, on_progress=None):
             # 异常一路冒到客户端，一次 300 秒的审核三次重试全废，还打出一整屏
             # traceback 让使用者以为是自己配置错了。它们和超时是一类问题。
             last = e
-            audit({"event": "openai.error", "error": f"{type(e).__name__}: {e}",
+            audit({"event": "openai.error", "error": type(e).__name__,
+                   "request_id": payload.get("request_id"),
                    "attempt": attempt + 1})
-            if attempt < retries - 1:
+            if not is_prompt and attempt < retries - 1:
                 time.sleep(2 ** attempt)
                 continue
             raise RuntimeError(f"OpenAI 调用失败（{type(e).__name__}）：{e}") from e
@@ -1185,59 +1201,72 @@ class Handler(BaseHTTPRequestHandler):
                     "text": cached.get("text"),
                     "issues": cached.get("issues"),
                     "usage": cached.get("usage", {})})
-            # 上游那次失败了，自己接手
-            with _INFLIGHT_LOCK:
-                _INFLIGHT[key] = mine
-            audit({"event": "cache.inflight_takeover", "request_id": rid, "key": key[:12]})
-
-        # 缓存未命中 = 真的要花钱，此时才过熔断闸
-        blocked, why = over_budget()
-        if blocked:
-            audit({"event": "guard.budget_blocked", "reason": why,
-                   "request_id": payload.get("request_id")})
-            return self._emit(hb, 429, {"error": f"网关熔断：{why}。已停止转发到 OpenAI，请联系分发者提额。"})
-
-        def _tick(chars, secs):
-            # 只更新进度，真正发心跳交给泵线程（每 interval 一次）。
-            # 每个 chunk 都写一次会把连接塞满，也没人需要毫秒级的字数。
-            if hb is not None:
-                hb.chars = int(chars)
+            audit({"event": "guard.duplicate_blocked", "request_id": rid, "key": key[:12]})
+            return self._emit(hb, 409, {"error": "同稿请求未返回可复用结果，已停止重复提交，请核对上次任务。"})
 
         try:
-            result, usage = call_openai(payload, on_progress=_tick if hb is not None else None)
-        except UpstreamTimeout as e:
-            audit({"event": "review.timeout", "request_id": rid, "phase": e.phase,
-                   "chars": len(e.partial), "elapsed": round(e.elapsed, 1),
-                   "detail": e.detail})
-            return self._emit(hb, 504, {"error": e.detail, "phase": e.phase,
-                                        "partial": e.partial})
-        except RuntimeError as e:
-            audit({"event": "review.failed", "request_id": rid, "error": str(e)})
-            return self._emit(hb, 502, {"error": str(e)})
+            if is_prompt and _pending_charge(key):
+                audit({"event": "guard.charge_pending", "request_id": rid, "key": key[:12]})
+                return self._emit(hb, 409, {"error": "上次请求可能已计费，同稿暂缓重发，请先核对结果。"})
+            # 初次查缓存与取得执行权之间，先到的请求可能已写完缓存。
+            cached, hit, cache_ts = cache_get(key, expect_ver=pver, expect_rubric_ver=rver)
+            if hit and (not is_prompt or _report_has_score_section(cached.get("text"))):
+                return self._emit(hb, 200, {"request_id": rid, "cached": True,
+                    "cache_origin": cached.get("origin_request_id"), "cache_ts": cache_ts,
+                    "cache_key": key, "text": cached.get("text"), "issues": cached.get("issues"),
+                    "usage": cached.get("usage", {})})
+            # 缓存未命中 = 真的要花钱，此时才过熔断闸
+            blocked, why = over_budget()
+            if blocked:
+                audit({"event": "guard.budget_blocked", "reason": why,
+                       "request_id": payload.get("request_id")})
+                return self._emit(hb, 429, {"error": f"网关熔断：{why}。已停止转发到 OpenAI，请联系分发者提额。"})
+
+            def _tick(chars, secs):
+                # 只更新进度，真正发心跳交给泵线程（每 interval 一次）。
+                # 每个 chunk 都写一次会把连接塞满，也没人需要毫秒级的字数。
+                if hb is not None:
+                    hb.chars = int(chars)
+
+            try:
+                result, usage = call_openai(payload, on_progress=_tick if hb is not None else None)
+            except UpstreamTimeout as e:
+                if is_prompt:
+                    _mark_uncertain(key)
+                audit({"event": "review.timeout", "request_id": rid, "phase": e.phase,
+                       "chars": len(e.partial), "elapsed": round(e.elapsed, 1),
+                       "detail": e.detail})
+                return self._emit(hb, 504, {"error": e.detail, "phase": e.phase,
+                                            "partial": e.partial})
+            except RuntimeError as e:
+                if is_prompt and getattr(e.__cause__, 'code', None) not in (400, 401, 403, 429):
+                    _mark_uncertain(key)
+                audit({"event": "review.failed", "request_id": rid, "error": str(e)})
+                return self._emit(hb, 502, {"error": str(e)})
+
+            usage_add(usage.get("total_tokens") or 0)
+            if is_prompt:
+                # 结构不合格的报告不写缓存：否则同稿重跑会秒命中同一份坏结果，
+                # 清缓存也没用，这一关永远出不了分。
+                if _report_has_score_section(result):
+                    cache_put(key, {"text": result, "usage": usage, "origin_request_id": rid},
+                              ver=pver, rubric_ver=rver)
+                else:
+                    audit({"event": "cache.skip_invalid_report", "request_id": rid,
+                           "key": key[:12]})
+                return self._emit(hb, 200, {"request_id": rid, "cached": False,
+                                            "cache_key": key,
+                                            "text": result, "usage": usage})
+            cache_put(key, {"issues": result, "usage": usage, "origin_request_id": rid},
+                      ver=pver, rubric_ver=rver)
+            return self._emit(hb, 200, {"request_id": rid,
+                                        "cached": False, "cache_key": key,
+                                        "issues": result, "usage": usage})
         finally:
             with _INFLIGHT_LOCK:
                 if _INFLIGHT.get(key) is mine:
                     _INFLIGHT.pop(key, None)
             mine.set()
-
-        usage_add(usage.get("total_tokens") or 0)
-        if is_prompt:
-            # 结构不合格的报告不写缓存：否则同稿重跑会秒命中同一份坏结果，
-            # 清缓存也没用，这一关永远出不了分。
-            if _report_has_score_section(result):
-                cache_put(key, {"text": result, "usage": usage, "origin_request_id": rid},
-                          ver=pver, rubric_ver=rver)
-            else:
-                audit({"event": "cache.skip_invalid_report", "request_id": rid,
-                       "key": key[:12]})
-            return self._emit(hb, 200, {"request_id": rid, "cached": False,
-                                        "cache_key": key,
-                                        "text": result, "usage": usage})
-        cache_put(key, {"issues": result, "usage": usage, "origin_request_id": rid},
-                  ver=pver, rubric_ver=rver)
-        return self._emit(hb, 200, {"request_id": rid,
-                                    "cached": False, "cache_key": key,
-                                    "issues": result, "usage": usage})
 
 
 def main():

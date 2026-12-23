@@ -43,6 +43,7 @@ gateway:
   # v2.2.7 起网关能发心跳，有心跳时按「多久没数据」判（stall_timeout），
   # 没有心跳（老网关）只能按总时长判（timeout）。两者差一个数量级。
   stall_timeout: 180
+  audit_budget_cny: 5  # 仅在考虑自动重生成时检查两轮累计预估费用
   timeout: 900
   retries: 3
   # 温度：默认 1。官方推理型模型（gpt-5 / o 系）只接受默认值，写 0.2 会 400，
