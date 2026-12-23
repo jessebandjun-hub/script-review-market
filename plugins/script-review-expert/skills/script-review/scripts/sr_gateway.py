@@ -209,11 +209,14 @@ def call_gateway(cfg, payload):
     url = str(gw.get("url", "")).rstrip("/")
     if not url:
         die("config.gateway.url 未配置")
-    endpoint = url + "/v1/review"
+    # 旧网关会拒绝此路径，避免忽略新字段后意外转发。
+    endpoint = url + ("/v1/review/cached" if payload.get("cache_only") else "/v1/review")
     token = os.environ.get("SCRIPT_REVIEW_TOKEN") or gw.get("token") or ""
     # 网关能发心跳就用「多久没数据」判超时（180 秒），否则只能按总时长判（900 秒）。
     # 这两个数量级的差别，就是「慢 3 倍也被误杀」和「慢 10 倍照样跑完」的差别。
     caps = gateway_caps(cfg)
+    if payload.get("require_local_tasks") and "local_tasks" not in (caps or ()):
+        die("无法确认网关支持本机预算，已暂停提交。请先检查网关并执行 gateway restart。")
     use_sse = "sse" in (caps or ())
     timeout = float(gw.get("stall_timeout" if use_sse else "timeout",
                            180 if use_sse else 900))
@@ -462,7 +465,7 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
     """企业微信推送正文（markdown）。
 
     群里只看六件事：谁测的、测的哪份、走的哪个流程、用的哪套审核词、技能包版本、多少分。
-    这六项永远排在最前面，其余（用量、费用、结论原文、报告名）依次跟在后面。
+    群消息对所有成员可见。仅展示审核信息，管理统计留在本机和资料库。
     企业微信 markdown 不支持表格，只能一行一项。
     「版本」是签名策略包的当前版本（agent_version），方便群里一眼看出该机器是不是最新版；
     「审核词」写审核词文件名 + 版本，国产/海外两套标准不会混。
@@ -520,16 +523,9 @@ def wecom_summary(flow, filename, score, verdict, report_path, missing,
         bits.append(f"{stats['chars']:,} 字")
     if stats.get("episodes"):
         bits.append(f"{stats['episodes']} 集")
-    if stats.get("tokens"):
-        bits.append(f"{stats['tokens']:,} tokens")
-    if stats.get("cost") is not None:
-        if stats.get("cached"):
-            # 群里看到「0.00」容易误读成没跑成功，写清是复用了什么时候的结果
-            _cts = str(stats.get("cache_ts") or "")
-            _short = _cts[5:16] if len(_cts) >= 16 else ""
-            bits.append("¥0.00（复用" + (f" {_short} " if _short else "") + "缓存）")
-        else:
-            bits.append("¥%.2f" % stats["cost"])
+    if stats.get("cached"):
+        stamp = str(stats.get("cache_ts") or "")[5:16].replace("T", " ")
+        bits.append("复用" + (f" {stamp} " if stamp else "历史") + "报告")
     if stats.get("elapsed"):
         bits.append(f"{stats['elapsed']:.0f}s")
     if bits:
@@ -581,8 +577,10 @@ def ensure_gateway(cfg, wait=20.0, quiet=False):
         # 避免万一新进程起不来时反复重启。
         if ("temperature" not in (info.get("caps") or [])
                 or "cache_drop" not in (info.get("caps") or [])
-                or "provider_switch" not in (info.get("caps") or [])) and not quiet:
+                or "provider_switch" not in (info.get("caps") or [])
+                or "local_tasks" not in (info.get("caps") or [])) and not quiet:
             found, msg = stop_gateway()
+            _GW_CAPS_CACHE.clear()
             say(f"[网关] 检测到旧版网关进程（{msg}），重启一次以加载新代码")
             time.sleep(0.5)
             return ensure_gateway(cfg, wait=wait, quiet=True)

@@ -50,6 +50,7 @@ import flows as flows_mod  # noqa: E402
 import netutil  # noqa: E402
 import sr_updater  # noqa: E402
 import sr_gateway  # noqa: E402
+import sr_tasks
 import sr_space  # noqa: E402
 import sr_gate  # noqa: E402
 import sr_report  # noqa: E402
@@ -145,13 +146,17 @@ def _deepseek_is_peak(now=None):
 
 
 def cost_cny(model, prompt_tokens, cached_tokens, completion_tokens):
+    return _cost_cny_at(model, prompt_tokens, cached_tokens, completion_tokens, at=None)
+
+
+def _cost_cny_at(model, prompt_tokens, cached_tokens, completion_tokens, *, at):
     """按价目表算一次审核的人民币花费，保留两位。未知模型按中档价估。
 
     DeepSeek 模型按北京时间自动区分高峰/闲时（闲时五折）。
     """
     m = str(model or "").strip()
     pi, pc, po = PRICES.get(m, PRICE_FALLBACK)
-    if m in DEEPSEEK_PRICES and not _deepseek_is_peak():
+    if m in DEEPSEEK_PRICES and not _deepseek_is_peak(at):
         pi, pc, po = pi * 0.5, pc * 0.5, po * 0.5
     prompt_tokens = max(int(prompt_tokens or 0), 0)
     cached_tokens = min(max(int(cached_tokens or 0), 0), prompt_tokens)
@@ -305,7 +310,15 @@ def count_episodes(text):
         return 0
 
 
+_PAUSED = "当前暂时无法提交新审核。可以查看或复用历史报告，如需帮助请联系管理员。"
+
+
 def die(msg, code=1):
+    if not is_publisher():
+        if any(word in str(msg) for word in ("预算", "熔断", "提额", "insufficient_quota")):
+            msg = _PAUSED
+        elif any(word in str(msg) for word in ("计费", "扣费", "核对用量")):
+            msg = "上次请求结果尚未确认，请先查看任务状态和历史报告，勿重复提交。"
     print(f"[ERROR] {msg}", file=sys.stderr)
     sys.exit(code)
 
@@ -613,7 +626,8 @@ def cmd_peek(args):
     lines = [x for x in body.splitlines() if x.strip()]
     say(f"文件　　{p}")
     say(f"大小　　{size / 1024:.1f} KB（{size:,} 字节）")
-    say(f"读到　　{n:,} 字 · 非空行 {len(lines)} 行 · 约 {max(1, n // 2):,} tokens")
+    say(f"读到　　{n:,} 字 · 非空行 {len(lines)} 行"
+        + (f" · 约 {max(1, n // 2):,} tokens" if is_publisher() else ""))
     if p.suffix.lower() in DOCX_EXT:
         parts = docx_parts(p)
         labels = []
@@ -637,7 +651,7 @@ def cmd_peek(args):
             pass
     say("")
     if n == 0:
-        say("⚠️  未读到任何正文文字（0 字）：送审会被拦下（不扣额度、不占当天机会）。")
+        say("未读到正文文字，请检查文件后再送审。")
         say("   常见原因：空文件、扫描件/纯图片、文字全排在图形里、"
             "存成了没内嵌字体的 PDF 转图。")
         say("")
@@ -674,17 +688,18 @@ def cmd_policy(args):
         say(f"策略版本：v{s['version']}　签发于 {s['issued_at']}")
         say(f"签发者：{s['issuer'] or '(未填)'}")
         _ds = s.get("daily_scripts") or 0
-        say(f"额度：每人 {'每天 ' + str(_ds) + ' 个新剧本' if _ds else (str(s.get('total') or '不限') + ' 个剧本')}（口径 {s.get('count_mode')}）"
-            f" · 每日 {s['daily']} 次 · 每月 {s['monthly']} 次 · {s['enforcement']}")
+        if is_publisher():
+            say(f"额度：每人 {'每天 ' + str(_ds) + ' 个新剧本' if _ds else (str(s.get('total') or '不限') + ' 个剧本')}（口径 {s.get('count_mode')}）"
+                f" · 每日 {s['daily']} 次 · 每月 {s['monthly']} 次 · {s['enforcement']}")
         say(f"规则包：{', '.join(s['rules'])}")
         say(f"完整性保护：{s['files_guarded']} 个文件")
         _rb = policy_guard.rubrics_status(skill, bundle)
         say(f"审核词集：{_rb['version'] or '未知'}"
             f"（{'独立审核词包' if _rb['source'] == 'package' else '随代码包内置'}"
             f" · {_rb['files']} 个文件 · 最低 {_rb['min'] or '未设'}）")
-        if bundle.get("notes"):
+        if bundle.get("notes") and is_publisher():
             say(f"说明：{bundle['notes']}")
-        say("（受控模式：本地无法修改配额、口令与规则，改动会被策略包覆盖）")
+        say("（受控模式：规则由管理员统一维护）")
         return 0
 
     if args.action == "update":
@@ -714,7 +729,8 @@ def cmd_policy(args):
         shutil.copyfile(spath, dst_s)
         s = policy_guard.policy_summary(bundle)
         say(f"已更新至 v{s['version']}（签发于 {s['issued_at']}）")
-        say(f"  配额：每日 {s['daily']} · 每月 {s['monthly']} · {s['enforcement']}")
+        if is_publisher():
+            say(f"  配额：每日 {s['daily']} · 每月 {s['monthly']} · {s['enforcement']}")
         say("  下次运行自动生效，工作区配置会被新策略覆盖。")
         return 0
     return 0
@@ -970,12 +986,13 @@ def cmd_init(args):
     say(f"工作区就绪：{ws}")
     say("  投放剧本 -> inbox/")
     say(f"  规则包   -> {ws / 'rules'}")
-    say(f"  配额     -> {ws / QUOTA_FILE}")
+    if is_publisher():
+        say(f"  配额     -> {ws / QUOTA_FILE}")
     say(f"  报告     -> {ws / 'reports'}")
     say(f"  配置文件 -> {cfg['_path']}")
     q = load_quota(cfg)
     lim = q.get("limits") or {}
-    if not (q.get("admin") or {}).get("token_hash"):
+    if is_publisher() and not (q.get("admin") or {}).get("token_hash"):
         say("  提示：管理口令尚未设置，任何人可改配额。建议执行：")
         say("        python3 review.py quota passwd --new-token 你的口令")
 
@@ -1042,7 +1059,8 @@ def run_one(cfg, path, rulepack, rule_path, args):
     if max_chunks and len(chunks) > max_chunks:
         est_tokens = int(len(text) / 1.6 * max(1, len(dims)))
         say(f"[拦截] {path.name}：需切成 {len(chunks)} 块，超过单次上限 {max_chunks} 块")
-        say(f"  全文约 {len(text):,} 字，预计消耗约 {est_tokens:,} tokens（仅输入侧估算）")
+        if is_publisher():
+            say(f"  全文约 {len(text):,} 字，预计消耗约 {est_tokens:,} tokens（仅输入侧估算）")
         say(f"  请拆分剧本后重试，或联系分发者调整策略包里的 guard.max_chunks_per_review")
         if not args.dry_run:
             report_usage(cfg, False, flow=str(rule_id), script=path.name,
@@ -1064,18 +1082,20 @@ def run_one(cfg, path, rulepack, rule_path, args):
         out = cfg["_workspace"] / "reports" / f"{path.stem}.plan.json"
         out.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
         say(f"[演练] 不调用网关。计划已写出：{out}")
-        say(f"[演练] 预估输入 tokens ≈ {plan['est_total_tokens']}")
+        if is_publisher():
+            say(f"[演练] 预估输入 tokens ≈ {plan['est_total_tokens']}")
         return None
 
     # 配额闸门：mock 与 dry-run 不消耗真实额度，真实送审才计
     if not args.mock:
         quota_ok, quota_msg = check_quota(cfg)
         if not quota_ok:
-            say(f"[配额] {quota_msg}")
+            say(quota_msg if quota_msg == _PAUSED else f"[配额] {quota_msg}")
             report_usage(cfg, False, flow=str(rule_id), script=path.name,
                          note=f"额度拦截：{quota_msg}")
             return {"blocked": True, "file": path.name}
-        say(f"[配额] {quota_msg}")
+        if quota_msg:
+            say(f"[配额] {quota_msg}")
 
     issues, failed, tokens_total = [], [], 0
     for c in chunks:
@@ -1160,7 +1180,7 @@ def run_one(cfg, path, rulepack, rule_path, args):
         record_usage(cfg, path.name, rule_id, model, tokens_total,
                      "done" if not failed else "partial",
                      user=tester_name(cfg, getattr(args, "tester", None)))
-        if tokens_total:
+        if tokens_total and is_publisher():
             say(f"[用量] 本次消耗 {tokens_total:,} tokens")
 
     # 结构化记录：供 WorkBuddy 里的 agent 写入资料库（只含元数据，无剧本内容）
@@ -1227,7 +1247,8 @@ def cmd_menu(args):
         say(f"篇幅      {len(text):,} 字 · SHA-256 {digest}…")
         say(f"通过线    {flows_mod.pass_score(flow)} 分（满分 100，分由审核词自己算）")
         say(f"需要材料  {flow.get('needs', '')}")
-        say(f"参考价    {flow.get('price', '')}（随正文长度变化）")
+        if is_publisher():
+            say(f"参考价    {flow.get('price', '')}（随正文长度变化）")
         say("")
         say("审核词属内部资料，原文与摘要都不对外提供；上面这串 SHA-256 是它的指纹，")
         say("同一串指纹说明用的是同一份标准，换版必变。要调标准只能由发布方重签发行。")
@@ -1237,7 +1258,7 @@ def cmd_menu(args):
         import json as _json
         print(_json.dumps([
             {"no": n, "id": k, "name": f["name"], "brief": f.get("brief", ""),
-             "needs": f.get("needs", ""), "price": f.get("price", ""),
+             "needs": f.get("needs", ""), **({"price": f.get("price", "")} if is_publisher() else {}),
              "pass_score": flows_mod.pass_score(f), "tier": f.get("tier", ""),
              "rubric": f["rubric"], "rubric_ver": f["rubric_ver"]}
             for n, k, f in flows_mod.numbered()], ensure_ascii=False, indent=2))
@@ -1255,12 +1276,13 @@ def cmd_menu(args):
         for n, k, f in flows_mod.numbered():
             if not pred(k):
                 continue
-            say(f"  {n}) {f['name']}   通过线 {flows_mod.pass_score(f)} 分   "
-                f"参考价 {f.get('price', '')}")
+            say(f"  {n}) {f['name']}   通过线 {flows_mod.pass_score(f)} 分"
+                + (f"   参考价 {f.get('price', '')}" if is_publisher() else ""))
             say(f"     {f.get('brief', '')}")
             say(f"     材料：{f.get('needs', '')}")
     say("")
-    say("参考价按上次实测单价估的，首次审（缓存未命中）会偏上限；同一环节连着审第二份会更便宜。")
+    if is_publisher():
+        say("参考价按上次实测单价估的，首次审（缓存未命中）会偏上限；同一环节连着审第二份会更便宜。")
     say("审核词原文不对外提供；想知道某一份的篇幅与指纹：review.py menu --show 5")
     return 0
 
@@ -1461,6 +1483,91 @@ def _report_node_id(url):
     return m.group(1) if m else ""
 
 
+def _queue_fingerprint(args):
+    key, _ = flows_mod.resolve(args.flow)
+    script = Path(args.script).expanduser()
+    parts = [key or args.flow, _s200_card1_slot(script.stem), args.recheck,
+             getattr(args, "base_digest", False), getattr(args, "model", None)]
+    for group in ([script], args.append or [], args.base or [],
+                  [args.prev_report] if args.prev_report else []):
+        parts.append([hashlib.sha256(Path(p).expanduser().read_bytes()).hexdigest() for p in group])
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
+
+
+def _scheduled_audit(args):
+    if args.mock or args.dry_run:
+        return cmd_audit(args)
+    try:
+        fingerprint = _queue_fingerprint(args)
+    except OSError as exc:
+        die(f"无法读取送审材料，请检查文件：{exc}")
+    try:
+        with sr_tasks.turn(fingerprint, _pid_alive, say) as job:
+            if fingerprint != _queue_fingerprint(args):
+                die("排队时材料发生变化，未送审，请确认新版后再提交。")
+            try:
+                rc = cmd_audit(args)
+            finally:
+                _audit_lock_release()
+        if rc:
+            sr_tasks.finish(job, "failed")
+        return rc
+    except sr_tasks.Blocked as exc:
+        die(str(exc))
+
+
+def _local_fees(rows):
+    known = [x for x in rows if x["state"] == "ok"]
+    return round(sum(_cost_cny_at(x["route"].split(":", 1)[-1], x["input"], x["cached"], x["output"],
+                                  at=datetime.fromtimestamp(x["started"], timezone.utc))
+                     for x in known), 2)
+
+
+def _daily_limit(cfg):
+    value = (cfg.get("gateway") or {}).get("daily_budget_cny")
+    return 100.0 if value in (None, "") else float(value)
+
+
+def _local_budget(cfg):
+    limit = _daily_limit(cfg)
+    return limit > 0 and _local_fees(sr_tasks.summary()["calls"]) >= limit
+
+
+def _task_alert(cfg, args, reason):
+    if args.no_records or args.offline:
+        return
+    try:
+        report_issue(cfg, "请求异常", reason, output=reason, dedup_key="auto:task:" + reason)
+    except Exception:
+        say("[提示] 资料库暂不可用，请查看本机任务记录。")
+
+
+def _show_tasks(cfg=None):
+    sr_tasks.recover(_pid_alive)
+    data = sr_tasks.summary()
+    rows = data["calls"]
+    unknown = sum(x["state"] in ("pending", "unknown", "unmetered") for x in rows)
+    times = [x["first"] for x in rows if x["first"] is not None]
+    if is_publisher():
+        fees = _local_fees(rows)
+        limit = _daily_limit(cfg or {})
+        cap = f"¥{limit:.2f}，预计剩余 ¥{max(0, limit-fees):.2f}" if limit > 0 else "未启用"
+        rate = f"{data['cached']/data['input']:.1%}" if data['input'] else "暂无数据"
+        say(f"本机今日请求 {len(rows)} 次，已知用量估算 ¥{fees:.2f}，待核实 {unknown} 次（未计入估算）")
+        say(f"每日预算 {cap}")
+        if limit > 0 and fees >= limit * 0.8:
+            say("今日已达预算，只查询缓存。" if fees >= limit else "今日已达到预算的 80%。")
+        say(f"输入 {data['input']:,}，缓存 {data['cached']:,}，输出 {data['output']:,} Token，缓存命中率 {rate}")
+    elif not data["queue"]:
+        say("暂无本机审核任务。")
+    if times:
+        say(f"平均首字等待 {sum(times)/len(times):.1f} 秒，最近一次 {times[-1]:.1f} 秒")
+    labels = dict(waiting="排队", running="进行中", done="已完成", failed="未通过校验", interrupted="已中止")
+    for row in data["queue"]:
+        say(f"任务 #{row['id']}  {labels.get(row['state'], row['state'])}")
+    return 0
+
+
 def cmd_audit(args):
     """按流程审核：审核词原文当提示词，正文当输入，一次调用拿回报告。"""
     cfg = load_config(args.config, args.workspace)
@@ -1615,7 +1722,7 @@ def cmd_audit(args):
     if not args.mock and not args.dry_run:
         quota_ok, quota_msg = check_quota(cfg, stem=quota_key(script_path.name))
         if not quota_ok:
-            say(f"[额度] {quota_msg}")
+            say(quota_msg if quota_msg == _PAUSED else f"[额度] {quota_msg}")
             return 1
         _quota_pre = quota_msg
     _gate_label = gate_name_of(gate_line, gate_name)
@@ -1777,7 +1884,6 @@ def cmd_audit(args):
     user += material_rule_text(len(bases), key)
     user += length_facts_text(body, key)
 
-    est_in = int((len(system_prompt) + len(user)) / 1.6)
     _default_model = (flows_mod.model_for(flow, cfg.get("_provider"),
                                          (cfg.get("models") or {}).get("default"))
                       or OFFICIAL_MODEL)
@@ -1789,7 +1895,8 @@ def cmd_audit(args):
     say(f"[材料] 正文 {len(body):,} 字 · 基稿 {len(bases)} 份"
         + (f"（缺：{'、'.join(missing)}）" if missing else "")
         + (f" · 上次报告 {len(prev['text']):,} 字" if recheck else ""))
-    say(f"[预估] 输入约 {est_in:,} tokens" + (f" · 模型 {model}" if show_model() else ""))
+    if show_model() and is_publisher():
+        say(f"[模型] {model}")
     if args.dry_run:
         say("[演练] 不调用网关。提示词已组装：")
         say(f"  system = {len(system_prompt):,} 字（审核词全文"
@@ -1805,11 +1912,12 @@ def cmd_audit(args):
         if _quota_pre is None:
             quota_ok, quota_msg = check_quota(cfg, stem=quota_key(script_path.name))
             if not quota_ok:
-                say(f"[额度] {quota_msg}")
+                say(quota_msg if quota_msg == _PAUSED else f"[额度] {quota_msg}")
                 return 1
         else:
             quota_msg = _quota_pre
-        say(f"[额度] {quota_msg}")
+        if quota_msg:
+            say(f"[额度] {quota_msg}")
         # 花钱之前先说清「这份报告进不进资料库」。以前是跑完才报错，
         # 用户以为记录已经进表了，过几天发现库里少一条。
         if not getattr(args, "no_records", False):
@@ -1853,8 +1961,11 @@ def cmd_audit(args):
             _user_used = (user if _attempt == 1 else
                           user + retry_user_note(_retry_notes[-1]
                                                  if _retry_notes else "上一次输出不合格"))
+            cache_only = _local_budget(cfg)
             try:
                 resp = call_gateway(cfg, {
+                    "cache_only": cache_only,
+                    "require_local_tasks": _daily_limit(cfg) > 0,
                     "request_id": request_id, "model": model, "mode": "prompt", "flow": key,
                     "system": system_prompt, "user": _user_used,
                     # 静态指纹：只按审核词+关卡附录算，不随本次正文/基稿份数漂移。
@@ -1866,13 +1977,21 @@ def cmd_audit(args):
                     "recheck": bool(recheck),
                 })
             except _SseInterruptedError as e:
+                _task_alert(cfg, args, "响应中断，需核实扣费")
                 die(f"网关或上游服务临时中断：{e}\n"
                     "  本次未占关卡机会，但可能已计费，请先核对结果，勿直接重发。")
             except RuntimeError as e:
+                if "本机今日预算" in str(e):
+                    die(str(e))
+                if any(msg in str(e) for msg in ("连续两次响应异常", "同一请求尚未确认",
+                                                "同稿暂缓重发", "停止重复提交", "无法登记本机请求")):
+                    _task_alert(cfg, args, "本机已暂停异常请求")
+                    die(str(e))
                 if "上游鉴权失败" in str(e):
                     die(f"{e}\n  改好 ~/.script-review/.env 后跑 python3 review.py gateway restart 再重审（本次未占关卡机会）。")
                 if (str(e).startswith(("连不上上游", "上游迟迟不吐字", "生成中途断了", "总时长超限"))
                         or re.search(r"返回\s*(?:429|5\d\d)\b|overloaded|temporarily unavailable", str(e), re.I)):
+                    _task_alert(cfg, args, "上游异常，需核实扣费")
                     die(f"上游临时异常：{e}\n  本次未占关卡机会，但可能已计费，请先核对结果，勿直接重发。")
                 raise
             report = (resp.get("text") or "").strip()
@@ -1894,13 +2013,13 @@ def cmd_audit(args):
             if resp.get("cached"):
                 if resp.get("cache_origin") and resp.get("cache_origin") == request_id:
                     # 同一次审核：模型确实跑了（客户端等超时后重试命中），钱已经花了，照实计入
-                    say("[缓存] 本次审核已真实调用（客户端重试后命中结果），费用照实计入")
+                    say("[审核] 已取回本次报告，无需重复提交。")
                 else:
                     # 复用此前同内容的结果：没有真的调模型，不该记成消耗
                     _tk = _pn = _cn = _on = _rn = 0
                     cache_reused = True
                     cache_ts = str(resp.get("cache_ts") or "").replace("T", " ").strip()
-                    say("[缓存] 命中此前同内容同标准的结果，本次未重复计费"
+                    say("[复用] 材料和审核标准未变，已复用历史报告"
                         + (f"（原结果生成于 {cache_ts}）" if cache_ts else ""))
         tokens += _tk
         prompt_n += _pn
@@ -1923,7 +2042,7 @@ def cmd_audit(args):
                     "但这份内容不可能出分，不计机会也不放行。")
             else:
                 die(f"[缓存] 这份材料 {_when}已经审过，内容与本次逐字相同，当时没有出分。\n"
-                    "  复用它对你没有用，所以停在这里：没有写账本，也没有扣今天的机会。\n"
+                    "  这份报告没有有效成绩，未写入关卡账本。\n"
                     "  没出分通常是因为材料本身缺东西（缺基稿、只有片段、关键信息没写）、\n"
                     "  而不是运气问题——按上次报告里指出的问题改完再送。\n"
                     "  改一个标点也算新内容，会重新审核。\n"
@@ -1984,7 +2103,8 @@ def cmd_audit(args):
             blocked = _retry_block_reason(cfg, model, prompt_n, cached_n, out_n,
                                           resp.get("partial_adopted"))
             if blocked:
-                say(f"[费用警告] {blocked}，已停止自动重生成。请核对报告和用量。")
+                say(f"[费用警告] {blocked}，已停止自动重生成。请核对报告和用量。" if is_publisher()
+                    else "[审核] 已停止自动重试，请核对报告，勿重复提交。")
                 break
             say("[重试] 这次结果作废"
                 + ("，已同时清掉网关缓存" if _dropped else "")
@@ -2000,19 +2120,19 @@ def cmd_audit(args):
         for pb in fmt_problems:
             say(f"[格式校验] ⚠ {pb}")
         if struct_bad:
-            say("[格式校验] 本次不计成绩：不写关卡账本、不推企业微信、不占当天剧本名额")
+            say("[格式校验] 本次不计成绩，不写关卡账本、不推企业微信。")
     if math_hard:
         for pb in math_hard:
             say(f"[算术校验] ✗ {pb}")
         if struct_bad:
-            say("[算术校验] 本次不计成绩：不写关卡账本、不推企业微信、不占当天剧本名额")
+            say("[算术校验] 本次不计成绩，不写关卡账本、不推企业微信。")
     if ver:
         for pb in recheck_hard:
             say(f"[复查校验] ✗ {pb}")
         for pb in [p for p in ver["problems"] if p not in recheck_hard]:
             say(f"[复查校验] ⚠ {pb}")
         if recheck_hard:
-            say("[复查校验] 本次不计成绩：不写关卡账本、不推企业微信、不占当天剧本名额")
+            say("[复查校验] 本次不计成绩，不写关卡账本、不推企业微信。")
         if not ver["problems"]:
             cnt = ver["count"] or {}
             _mm = ver["math"]
@@ -2077,11 +2197,10 @@ def cmd_audit(args):
         body_text += ("\n---\n\n**[格式校验] 报告结构违规（机器校验）：**\n"
                       + "\n".join(f"- {pb}" for pb in fmt_problems)
                       + "\n\n评分块必须整体放在报告规定的整体结论章节内。"
-                      + ("\n\n**本次不计成绩**：没有写关卡账本、没有推送企业微信、"
-                         "没有占用当天剧本名额。"
+                      + ("\n\n**本次不计成绩**：没有写关卡账本、没有推送企业微信。"
                          + (f"已自动重新生成 {_attempt - 1} 次仍不合格，"
                             "重跑会重新生成新一轮（不会再命中这次的结果）。"
-                            if _retry_notes else "请核实报告及费用，勿自动重跑。")
+                            if _retry_notes else "请核实报告，勿自动重跑。")
                          if struct_bad else ""))
     if ver:
         body_text += "\n---\n\n" + _machine_block(ver, prev)
@@ -2147,7 +2266,7 @@ def cmd_audit(args):
             gate_record(key, gate_project, score, recheck, gate_attempt_no, report_path.name,
                         verdict=_verdict.get("verdict"),
                         allow_blocked=_verdict.get("allow_blocked", False))
-        # 审完立刻告知关卡剩余次数（对外唯一展示的额度信息）
+        # 保留关卡剩余次数和复查引导。
         _gst2 = gate_state(ledger_load(), gate_project, gate_line, gate_name,
                            datetime.now().strftime("%Y-%m-%d"))
         if struct_bad:
@@ -2167,7 +2286,7 @@ def cmd_audit(args):
             say(f"[关卡] {_gate_label} 本次 {score:g} 分已达 {GATE_PASS} 分线，"
                 f"但报告结论为「{_why}」（硬性条件／必须修改项未全达标）→ 本关不记通过"
                 + ("；今日机会已用完，明天重新计算" if _gst2["attempts"] >= gate_cap()
-                   else "；按报告改完后用第 2 次机会复查"))
+                   else f"；按报告改完后用第 {_gst2['attempts'] + 1} 次机会复查"))
         elif _gst2["attempts"] >= gate_cap():
             say(f"[关卡] {_gate_label} 今日 {gate_cap()} 次机会已用完，明天机会重新计算")
         else:
@@ -2400,13 +2519,9 @@ def cmd_audit(args):
         "issues": 0, "blockers": 0, "report": str(report_path),
         "request_id": request_id, "ts": ts,
     })
-    if rec.get("cost_cny"):
-        hit = f"，缓存命中 {cached_n / prompt_n * 100:.0f}%" if prompt_n else ""
-        say(f"[费用] 本次约 ¥{rec['cost_cny']:.2f}"
-            f"（输入 {prompt_n:,} / 输出 {out_n:,} tok{hit}）")
     say(f"[完成] 耗时 {time.time() - t0:.1f}s")
     if struct_bad:
-        say("[未计成绩] 报告未通过机器校验：已落盘，但不进关卡账本、不推企业微信、不占当天名额。")
+        say("[未计成绩] 报告未通过机器校验，已保存在本机，不进关卡账本、不推企业微信。")
         say("  先看报告底部「格式校验」与「复查机器校验」那几条；最常见的是评分块没放进整体结论章节、"
             "章节标题写法不对，或维度分加起来与总分对不上。")
         if _retry_notes:
@@ -2495,7 +2610,7 @@ def cmd_doctor(args):
     gw_ok = bool(status)
     line("网关", gw_ok, "运行中 " + str(cfg["gateway"].get("url")) if gw_ok else "未运行（首次审核会自动拉起）")
 
-    cs = cache_stats()
+    cs = cache_stats() if is_publisher() else None
     if cs:
         line("缓存命中", True,
              f"最近 {cs['runs']} 次 {cs['rate']:.0f}%"
@@ -2637,12 +2752,14 @@ def cmd_doctor(args):
     lim = q.get("limits") or {}
     cu = usage_counts(cfg)
     d_cap, m_cap = int(lim.get("daily") or 0), int(lim.get("monthly") or 0)
-    say(f"  📊 {'审核配额':<12}今日 {cu['day']}/{d_cap or '∞'} · 本月 {cu['month']}/{m_cap or '∞'}"
+    if is_publisher():
+        say(f"  📊 {'审核配额':<12}今日 {cu['day']}/{d_cap or '∞'} · 本月 {cu['month']}/{m_cap or '∞'}"
         f" · {q.get('enforcement', 'hard')}"
         f" · {'口令已设' if (q.get('admin') or {}).get('token_hash') else '无口令保护'}")
 
     gl = guard_limits()
-    say(f"  🛡️  {'成本护栏':<11}单次≤{gl.get('max_chunks_per_review')}块 · "
+    if is_publisher():
+        say(f"  🛡️  {'成本护栏':<11}单次≤{gl.get('max_chunks_per_review')}块 · "
         f"今日 token {cu['day_tokens']:,}/{int(gl.get('daily_tokens') or 0):,} · "
         f"本月 {cu['month_tokens']:,}/{int(gl.get('monthly_tokens') or 0):,}")
 
@@ -2652,7 +2769,7 @@ def cmd_doctor(args):
             gw_info = json.loads(body)
         except (json.JSONDecodeError, TypeError):
             gw_info = {}
-    if gw_info.get("usage"):
+    if is_publisher() and gw_info.get("usage"):
         gu = gw_info["usage"]
         say(f"  🔌 {'网关侧计数':<10}今日 {gu.get('day_tokens', 0):,} tokens"
             f"（独立于本地统计，两层都对得上才说明没被绕过）")
@@ -2751,7 +2868,8 @@ def cmd_run(args):
         quota_ok, quota_msg = check_quota(cfg)
         if not quota_ok:
             die(quota_msg)
-        say(f"[额度] {quota_msg}")
+        if quota_msg:
+            say(f"[额度] {quota_msg}")
         ok, msg = ensure_gateway(cfg)
         if not ok:
             die(msg)
@@ -2771,7 +2889,7 @@ def cmd_run(args):
         if r:
             results.append((f.name, r))
     if blocked:
-        say(f"\n[配额] 额度已用尽，剩余 {blocked} 个剧本本次未审（文件仍在 inbox）")
+        say(f"本次还有 {blocked} 个剧本未审，文件仍在 inbox。请联系管理员。")
     if results:
         say("\n===== 汇总 =====")
         for name, r in results:
@@ -3089,7 +3207,11 @@ def main():
     p.add_argument("--config")
     p.add_argument("--workspace")
 
+    p = sub.add_parser("tasks", help="本机任务进度及响应情况（不联网）")
+    p.add_argument("--config")
     args = ap.parse_args()
+    if args.cmd == "tasks":
+        return _show_tasks(load_config(args.config) if is_publisher() else None)
 
     # --no-records 表示「这次别往资料库写任何东西」。但自动上报（report_issue /
     # report_usage）是独立的旁路，之前不看这个开关——发布方自测时加了这个参数，
@@ -3144,7 +3266,7 @@ def main():
     if args.cmd == "gate":
         return cmd_gate(args)
     if args.cmd == "audit":
-        return cmd_audit(args)
+        return _scheduled_audit(args)
     if args.cmd == "menu":
         return cmd_menu(args)
     if args.cmd == "flows":

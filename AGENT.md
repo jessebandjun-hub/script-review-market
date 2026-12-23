@@ -4,6 +4,24 @@
 
 ---
 
+## 开发任务入口
+
+- 先明确交付目标。紧急切换供应商先定位配置、网关和协议测试，优先验证可用性。故障先复现再修复，新功能先确认受影响的模块。巡检直接使用下方运维入口。
+- 开始时记录目标和文件基线，恢复时先查看检查点。按函数名定位，只重读变动部分。把已验证的结论、阻塞原因和下一步写入检查点，避免重复翻阅会话。
+- 变更稳定后按需打包审核词、签名，再跑关联测试。失败先核对业务规则和断言。准备分发时执行完整回归与解包校验。发布、安装和供应商切换沿用下文独立命令。
+
+在开发源根目录运行以下命令。每个工作目录保存一个当前任务，已有任务用 `status` 恢复，切换新任务时用 `start --new`。
+
+```powershell
+python build/task_flow.py start "修复网关断流"
+python build/task_flow.py note "已定位 gateway/server.py，下一步补断流用例"
+python build/task_flow.py status
+python build/task_flow.py check
+python build/task_flow.py prepare
+```
+
+`status` 预览自任务开始以来的变动和关联测试。`check` 自动准备签名并选测，未知模块回退全量。`prepare` 直接跑完整源码回归、打包和解包回归，可在准备分发时直接使用。检查点存放在工具目录下的 `.sr-task/`，备注避免写入密钥或剧本正文。
+
 ## 1. 仓库与权威源码边界
 
 | 路径 | 角色 | 规则 |
@@ -19,7 +37,7 @@
 
 ## 2. 六条开发红线
 
-1. **15 个受签文件改动必重签**：`scripts/{review,sr_updater,sr_gateway,sr_space,sr_gate,sr_report,ed25519,policy_guard,envutil,yamlmini,flows,netutil}.py`、`gateway/{server.py,gateway.yaml}`、`SKILL.md` 任一改动后，必须执行 `python build/policy_tool.py sign`（改 `rubrics/*.md` 须先 `policy_tool.py rubrics pack`）。
+1. **16 个受签文件改动必重签**：`scripts/{review,sr_updater,sr_gateway,sr_tasks,sr_space,sr_gate,sr_report,ed25519,policy_guard,envutil,yamlmini,flows,netutil}.py`、`gateway/{server.py,gateway.yaml}`、`SKILL.md` 任一改动后，必须执行 `python build/policy_tool.py sign`（改 `rubrics/*.md` 须先 `policy_tool.py rubrics pack`）。
 2. **换行符严格保真**：`SKILL.md`、`scripts/review.py`、`scripts/flows.py`、`plugin.json`、`marketplace.json` 必须保持 **CRLF**；`policy/policy.yaml`、`gateway/*`、`build/tests/*` 为 LF。同步/复制统一走二进制字节流。
 3. **`DISTRIBUTION_MODE` 边界**：dev 顶层保持 `False`；分发 zip 与同步给市场/专家副本须为 `True`（由 `policy_tool.py pack` 和 `release_pipeline.py sync --dist-mode` 自动切换并各自重签），**绝不把分发包内的 `policy.bundle` / `policy.sig` 反向拷回 dev 顶层**。
 4. **核心业务口径不可擅改**：不动 `rubrics/*.md`（当前 `2026-11-12.9`，18 份）、全流程统一 **90 分** 通过线、每关每日 **2 次**、未出分（`score is None`）不占次数、通过即止，以及老海外/国内 8 流程的既有行为。

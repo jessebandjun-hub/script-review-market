@@ -471,6 +471,11 @@ def check_quota(cfg, quiet=False, user=None, stem=None):
             left.append(f"本月剩 {monthly - c['month']} 次")
         return True, " · ".join(left) if left else "未设限额"
 
+    if not is_publisher():
+        visible = [item for item in hit if not item.startswith(("今日 token ", "本月 token "))]
+        if not visible:
+            return mode == "soft", ("" if mode == "soft" else _PAUSED)
+        hit = visible
     msg = "；".join(hit)
     if mode == "soft":
         return True, f"{msg}（soft 模式放行）"
@@ -538,8 +543,8 @@ def cmd_quota(args):
         _g = f"（含追加 {_cap - GATE_TRIES}）" if _cap > GATE_TRIES else ""
         say(f"  关卡机会 每关每天 {_cap} 次{_g}")
         if daily or monthly:
-            say(f"  今日     {fmt(c['day'], daily)}    token {c['day_tokens']:,}")
-            say(f"  本月     {fmt(c['month'], monthly)}    token {c['month_tokens']:,}")
+            say(f"  今日     {fmt(c['day'], daily)}" + (f"    token {c['day_tokens']:,}" if is_publisher() else ""))
+            say(f"  本月     {fmt(c['month'], monthly)}" + (f"    token {c['month_tokens']:,}" if is_publisher() else ""))
         # 追加明细：过期的不显示，但要让人知道自己拿到过什么
         today = datetime.now().strftime("%Y%m%d")
         live = [g for g in grants_raw()

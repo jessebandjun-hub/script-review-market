@@ -184,12 +184,12 @@ integ = (bun or {}).get("integrity") or {}
 want_signed = {f"scripts/{s}.py" for s in SUBMOD_NAMES} | {
     "scripts/review.py", "scripts/ed25519.py", "scripts/policy_guard.py",
     "scripts/envutil.py", "scripts/yamlmini.py", "scripts/flows.py",
-    "scripts/netutil.py", "gateway/server.py", "gateway/gateway.yaml", "SKILL.md",
+    "scripts/netutil.py", "scripts/sr_tasks.py", "gateway/server.py", "gateway/gateway.yaml", "SKILL.md",
 }
-ok(want_signed.issubset(set(integ.keys())) and len(integ) == 15,
-   f"TC-SIG-02 受签清单覆盖全部 15 个文件（含 5 个 sr_*.py）", sorted(integ.keys()))
+ok(set(integ.keys()) == want_signed and len(integ) == 16,
+   f"TC-SIG-02 受签清单覆盖全部 16 个文件（含 6 个 sr_*.py）", sorted(integ.keys()))
 ok_int, bad_int = policy_guard.verify_integrity(bun, SRC)
-ok(ok_int and not bad_int, "TC-SIG-03 当前 15 个文件 SHA-256 全部匹配", bad_int)
+ok(ok_int and not bad_int, "TC-SIG-03 当前 16 个文件 SHA-256 全部匹配", bad_int)
 
 with tempfile.TemporaryDirectory(prefix="sr-tamper-") as _td:
     troot = Path(_td) / "skill"
@@ -201,7 +201,7 @@ with tempfile.TemporaryDirectory(prefix="sr-tamper-") as _td:
             shutil.copytree(s, d, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.db", "*.jsonl", "gateway-usage.json"))
         elif s.is_file():
             d.write_bytes(s.read_bytes())
-    for sub in SUBMOD_NAMES:
+    for sub in SUBMOD_NAMES + ["sr_tasks"]:
         rel = f"scripts/{sub}.py"
         tp = troot / rel
         orig_bytes = tp.read_bytes()
@@ -261,8 +261,8 @@ with tempfile.TemporaryDirectory(prefix="sr-cli-smoke-") as _cd:
         ok(r_help.returncode == 0 and "audit" in r_help.stdout, "TC-CLI-01 --help 跨目录正常退出", r_help.stderr[:200])
         r_pol = f_pol.result()
         cur_ver = R.agent_version()
-        ok(r_pol.returncode == 0 and cur_ver in r_pol.stdout and "15 个文件" in r_pol.stdout,
-           f"TC-CLI-02 policy info 显示 v{cur_ver} 与 15 个受签文件", r_pol.stdout[:200])
+        ok(r_pol.returncode == 0 and cur_ver in r_pol.stdout and "16 个文件" in r_pol.stdout,
+           f"TC-CLI-02 policy info 显示 v{cur_ver} 与 16 个受签文件", r_pol.stdout[:200])
         r_menu = f_menu.result()
         ok(r_menu.returncode == 0 and "海外200集" in r_menu.stdout and "16" in r_menu.stdout,
            "TC-CLI-03 menu 展示 16 个流程与海外200集分组", r_menu.stderr[:200])

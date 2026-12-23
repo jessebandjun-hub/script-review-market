@@ -2914,13 +2914,16 @@ def cmd_records(args):
         if not recs:
             say("还没有审核记录")
             return 0
-        say(f"{'时间':<21}{'使用者':<11}{'剧本':<26}{'得分':>4}  {'结论':<5}{'token':>9}  状态")
+        show_usage = is_publisher()
+        col = f"{'token':>9}" if show_usage else ""
+        say(f"{'时间':<21}{'使用者':<11}{'剧本':<26}{'得分':>4}  {'结论':<5}{col}  状态")
         for r in recs:
             st = "已上报" if r.get("synced") else ("待上报" if r.get("mode") == "live" else "测试")
             name = r.get("file", "")[:24]
             _sc = r.get("score")
+            col = f"{r.get('tokens',0):>9}" if show_usage else ""
             say(f"{r.get('ts',''):<21}{r.get('user',''):<11}{name:<26}{(str(_sc) if _sc is not None else '—'):>4}  "
-                f"{r.get('conclusion',''):<5}{r.get('tokens',0):>9}  {st}")
+                f"{r.get('conclusion',''):<5}{col}  {st}")
         say("提示：本机记录只是日志，表里有行 ≠ 通过；成绩以 "
             "gate status --script <剧名> 的账本结果为准。")
         return 0
@@ -2930,14 +2933,18 @@ def cmd_records(args):
         if args.json:
             for r in need:
                 r.pop("_file", None)
-            print(json.dumps(need, ensure_ascii=False, indent=2))
+            visible = need if is_publisher() else [
+                {k: v for k, v in row.items() if k != "cost_cny" and not k.endswith("tokens")}
+                for row in need]
+            print(json.dumps(visible, ensure_ascii=False, indent=2))
         else:
             if not need:
                 say("没有待上报的记录（测试模式的记录不会上报）")
                 return 0
             say(f"待上报 {len(need)} 条：")
             for r in need:
-                say(f"  {r.get('id')}  {r.get('file')}  {r.get('score')} 分  {r.get('tokens')} tokens")
+                say(f"  {r.get('id')}  {r.get('file')}  {r.get('score')} 分"
+                    + (f"  {r.get('tokens')} tokens" if is_publisher() else ""))
         return 0
 
     if args.action == "target":
@@ -3096,7 +3103,7 @@ def is_publisher(cfg=None):
     """
     try:
         return (Path.home() / ".script-review" / "signing.key").is_file()
-    except OSError:
+    except (OSError, RuntimeError):
         return False
 
 
@@ -3358,7 +3365,8 @@ def report_issue(cfg, kind, problem, prompt="", output="", report_url="",
         "user": user,
         "result": result,
         "kind": kind or "其他",
-        "stage": "更新检查" if dk.startswith("auto:update:") else " ".join(sys.argv[1:])[:200],
+        "stage": ("更新检查" if dk.startswith("auto:update:") else
+                  "请求保护" if dk.startswith("auto:task:") else " ".join(sys.argv[1:])[:200]),
         "problem": str(problem or "")[:1500],
         "prompt": str(prompt or "")[:1500],
         "output": ((marker + "\n" if marker else "")

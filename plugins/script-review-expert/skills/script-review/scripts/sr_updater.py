@@ -106,12 +106,24 @@ def _pid_alive(pid):
         return False
     if pid <= 0:
         return False
+    if pid == os.getpid():
+        return True
     if sys.platform == "win32":
         try:
             out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
                                  capture_output=True, text=True, timeout=10)
-            return str(pid) in (out.stdout or "")
-        except (OSError, subprocess.SubprocessError):
+            if out.returncode or not (out.stdout or "").strip():
+                # tasklist 可能被系统策略禁止。只有明确不存在的 PID 才清理。
+                import ctypes
+                kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel.OpenProcess.restype = ctypes.c_void_p
+                handle = kernel.OpenProcess(0x1000, False, pid)
+                if not handle:
+                    return ctypes.get_last_error() != 87
+                kernel.CloseHandle(ctypes.c_void_p(handle))
+                return True
+            return str(pid) in out.stdout
+        except (OSError, subprocess.SubprocessError, UnicodeError):
             # 判不出来就当活着：宁可让这次更新等一下，也别在别人审核时替换目录
             return True
     try:

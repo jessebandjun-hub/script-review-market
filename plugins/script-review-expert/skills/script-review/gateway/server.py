@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sqlite3
+from contextlib import closing
 import sys
 import threading
 import time
@@ -42,6 +43,7 @@ sys.path.insert(0, str(HERE.parent / "scripts"))
 from yamlmini import load_yaml_file  # noqa: E402
 from envutil import load_dotenv  # noqa: E402
 import netutil  # noqa: E402
+import sr_tasks  # noqa: E402
 import policy_guard  # noqa: E402
 
 
@@ -447,7 +449,7 @@ def cache_get(key, expect_ver="", expect_rubric_ver="", now=None, ttl_days=None)
     """
     ttl = _default_ttl_days() if ttl_days is None else float(ttl_days)
     _now = now if now is not None else datetime.now()
-    with _cache_lock, sqlite3.connect(CACHE_DB) as conn:
+    with _cache_lock, closing(sqlite3.connect(CACHE_DB)) as conn, conn:
         _ensure_cache_table(conn)
         row = conn.execute(
             "SELECT v, ts, ver, rubric_ver, expires_at FROM cache WHERE k=?", (key,)
@@ -493,7 +495,7 @@ def _report_has_score_section(text):
 
 
 def cache_delete(key):
-    with _cache_lock, sqlite3.connect(CACHE_DB) as conn:
+    with _cache_lock, closing(sqlite3.connect(CACHE_DB)) as conn, conn:
         _ensure_cache_table(conn)
         conn.execute("DELETE FROM cache WHERE k=?", (key,))
 
@@ -503,7 +505,7 @@ def cache_put(key, value, ver="", rubric_ver="", ttl_days=None):
     ts_s = _now.isoformat(timespec="seconds")
     ttl = _default_ttl_days() if ttl_days is None else float(ttl_days)
     exp_s = (_now + timedelta(days=ttl)).isoformat(timespec="seconds") if ttl > 0 else "never"
-    with _cache_lock, sqlite3.connect(CACHE_DB) as conn:
+    with _cache_lock, closing(sqlite3.connect(CACHE_DB)) as conn, conn:
         _ensure_cache_table(conn)
         conn.execute(
             "DELETE FROM cache WHERE expires_at != '' AND expires_at != 'never' AND expires_at < ?",
@@ -767,7 +769,7 @@ def _read_completion(resp, started, idle_t, total_t, on_progress=None):
 
 def _fetch_completion(req, started, on_progress=None):
     """发一次请求并读完。连接阶段的失败归到 connect，读阶段归到具体层。"""
-    first_t = float(SETTINGS.get("first_token_timeout", 600))
+    first_t = getattr(req, "first_wait", float(SETTINGS.get("first_token_timeout", 600)))
     idle_t = float(SETTINGS.get("idle_timeout", 150))
     total_t = float(SETTINGS.get("total_timeout", 1800))
     try:
@@ -841,7 +843,9 @@ def call_openai(payload, on_progress=None):
         }
         if req_body.get("stream"):
             headers["Accept"] = "text/event-stream"
-        return urllib.request.Request(url, data=body, method="POST", headers=headers)
+        request = urllib.request.Request(url, data=body, method="POST", headers=headers)
+        request.first_wait = payload.get("_first_wait", float(SETTINGS.get("first_token_timeout", 600)))
+        return request
 
     req = _new_req()
     # 兼容层：中转/第三方兼容接口可能不认某些官方参数，遇到 400 就摘掉再试，最多两次
@@ -1086,7 +1090,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 网关改完代码不会自动重启，使用者只跑 run 时进程还是老的，
                 # 拿不到 cache_ts 就只能写「时间未知」，所以这里显式报能力。
                 # temperature = 2.1.1 起温度由配置决定（默认 1），旧进程仍写死 0.2
-                "caps": ["cache_ts", "temperature", "cache_drop", "sse", "phase", "cache_ttl", "provider_switch"],
+                "caps": ["cache_ts", "temperature", "cache_drop", "sse", "phase", "cache_ttl", "provider_switch", "local_tasks"],
                 "guard": current_guard_limits(),
                 "usage": usage_snapshot(),
             }
@@ -1103,7 +1107,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == "/cache/drop":
             return self._drop_cache()
-        if self.path != "/v1/review":
+        if self.path not in ("/v1/review", "/v1/review/cached"):
             return self._json(404, {"error": "not found"})
         if not self._authed():
             return self._json(401, {"error": "unauthorized"})
@@ -1166,6 +1170,9 @@ class Handler(BaseHTTPRequestHandler):
                 "text": cached.get("text"), "issues": cached.get("issues"),
                 "usage": cached.get("usage", {})})
 
+        if self.path == "/v1/review/cached" or payload.get("cache_only"):
+            return self._emit(hb, 429, {"error": "已达本机今日预算，未找到有效缓存，本次未转发。"})
+
         # 同一份内容已有请求在上游跑：等它的结果，别再花一次钱
         mine = threading.Event()
         with _INFLIGHT_LOCK:
@@ -1222,15 +1229,40 @@ class Handler(BaseHTTPRequestHandler):
                        "request_id": payload.get("request_id")})
                 return self._emit(hb, 429, {"error": f"网关熔断：{why}。已停止转发到 OpenAI，请联系分发者提额。"})
 
+            call_id = None
+            first = None
+            payload.pop("_first_wait", None)
+            if is_prompt:
+                route = str(SETTINGS.get("provider")) + ":" + str(payload.get("model") or SETTINGS["model"])
+                try:
+                    payload["_first_wait"] = sr_tasks.wait_limit(route, float(SETTINGS.get("first_token_timeout", 600)))
+                    call_id = sr_tasks.reserve(key, rid, route, float(SETTINGS.get("total_timeout", 1800))+60)
+                except sr_tasks.Blocked as exc:
+                    audit({"event": "guard.paused", "request_id": rid})
+                    return self._emit(hb, 409, {"error": str(exc)})
+                except (OSError, sqlite3.Error):
+                    return self._emit(hb, 503, {"error": "无法登记本机请求，已暂停付费转发。"})
+
             def _tick(chars, secs):
+                nonlocal first
+                if chars and first is None:
+                    first = round(secs, 3)
                 # 只更新进度，真正发心跳交给泵线程（每 interval 一次）。
                 # 每个 chunk 都写一次会把连接塞满，也没人需要毫秒级的字数。
                 if hb is not None:
                     hb.chars = int(chars)
 
+            def settle(state, usage=None):
+                if call_id is not None:
+                    try:
+                        sr_tasks.settle(call_id, state, usage or {}, first)
+                    except (OSError, sqlite3.Error):
+                        audit({"event": "guard.ledger_failed", "request_id": rid})
+
             try:
-                result, usage = call_openai(payload, on_progress=_tick if hb is not None else None)
+                result, usage = call_openai(payload, on_progress=_tick)
             except UpstreamTimeout as e:
+                settle("unknown")
                 if is_prompt:
                     _mark_uncertain(key)
                 audit({"event": "review.timeout", "request_id": rid, "phase": e.phase,
@@ -1239,11 +1271,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._emit(hb, 504, {"error": e.detail, "phase": e.phase,
                                             "partial": e.partial})
             except RuntimeError as e:
-                if is_prompt and getattr(e.__cause__, 'code', None) not in (400, 401, 403, 429):
+                refused = getattr(e.__cause__, 'code', None) in (400, 401, 403, 429)
+                settle("rejected" if refused else "unknown")
+                if is_prompt and not refused:
                     _mark_uncertain(key)
                 audit({"event": "review.failed", "request_id": rid, "error": str(e)})
                 return self._emit(hb, 502, {"error": str(e)})
 
+            settle("ok" if usage.get("prompt_tokens") and usage.get("completion_tokens") else "unmetered", usage)
             usage_add(usage.get("total_tokens") or 0)
             if is_prompt:
                 # 结构不合格的报告不写缓存：否则同稿重跑会秒命中同一份坏结果，
