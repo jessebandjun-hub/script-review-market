@@ -35,12 +35,10 @@ def ok(cond, name, extra=""):
 shipped = json.loads((SRC / "sample.json").read_text(encoding="utf-8"))
 ok(
     shipped.get("enabled") is True
-    and shipped.get("mode") == "cloudbase"
-    and str(shipped.get("upload_url") or "").startswith("https://")
-    and str(shipped.get("upload_token") or "").startswith("sr_up_")
     and "sr_adm_" not in json.dumps(shipped)
-    and "admin_token" not in shipped,
-    "TC-2426-01 包内 sample.json 配置了 CloudBase 只写通道且绝无管理口令",
+    and "admin_token" not in shipped
+    and "sr_up_" not in json.dumps(shipped),
+    "TC-2426-01 包内 sample.json 绝无管理口令与 CloudBase 上传令牌（v2.5.13 改走资料库）",
     {k: ("***" if "token" in k else v) for k, v in shipped.items()},
 )
 

@@ -1214,11 +1214,32 @@ _PRIORITY_HEAD_RE = re.compile(
 # 「仅提示，不扣分、不列【必须修改】」是明示不列，不能算成一条必须修改。
 _MUST_NEG_PREFIX_RE = re.compile(
     r"(?:不列为|不列|不算作|不算|不属于|不属|不是|不作为|无需|非)\s*$")
+# 复查基线的定性写法有两种：老报告写「上次定性为【必须修改】」（带方括号），
+# v2.5.x 的报告写「上次定性：必须修改」（不带方括号）。2026-12-28 伍六七海外三卡
+# 10:16 复查实测：基线 16 条几乎全是无方括号写法，`count_prev_issues()` 只认字面
+# `【必须修改】` 于是数出 0 处，`recheck_verify()` 里唯一的必须修改兜底
+# `if prev_n and cnt["m"] < prev_n` 被 prev_n=0 短路，整道检查等于没跑，
+# 报告却照打「上次点名必须修改：0 处」「结论：清单闭环、分数自洽」。
+# 只认「定性」领起的写法，不裸认「必须修改」四个字，避免把
+# 「不得列为必须修改」「本条不属于必须修改」这类叙述误计。
+# 「定性」与「必须修改」之间允许一小段限定语——真实报告写过
+# 「上次定性：重复铺垫为必须修改，不适照看及因果边界为建议修改」，
+# 限定语里带否定词（不列／不算／不属／不是／非／无需）的一律不认。
+_MUST_PLAIN_RE = re.compile(
+    r"(?:上次)?定性(?:为|是)?\s*[：:]?\s*(?P<q>[^。；，,、\n]{0,12}?)必须修改")
+_MUST_NEG_IN_QUAL_RE = re.compile(r"(?:不列|不算|不属|不是|非|无需|不作为)")
 
 
 def _has_must_tag(seg):
-    for m in re.finditer("【必须修改】", seg or ""):
+    seg = seg or ""
+    for m in re.finditer("【必须修改】", seg):
         if _MUST_NEG_PREFIX_RE.search(seg[max(0, m.start() - 8):m.start()]):
+            continue
+        return True
+    for m in _MUST_PLAIN_RE.finditer(seg):
+        if _MUST_NEG_PREFIX_RE.search(seg[max(0, m.start() - 8):m.start()]):
+            continue
+        if _MUST_NEG_IN_QUAL_RE.search(m.group("q") or ""):
             continue
         return True
     return False
@@ -1402,6 +1423,170 @@ def count_item_labels(text):
     return main
 
 
+# 「扣分变化」必须给出上次→本次的具体数字（_recheck.md 四、3：部分修复只按残留
+# 缺陷扣分、分数变动必须有逐条扣分增减对应）。
+# 2026-12-28 伍六七海外三卡 10:16 复查实测：16 条里只有 ⑮ 给了数字（上次扣4分→
+# 本次扣4分），其余 15 条全写「上次相关扣分继续保留→本次继续扣相应分数」。
+# 模型不知道上次每条扣了几分，就没法按残留折算，只能全额沿用——连续多次复查
+# 分数零浮动、唯一一次写明数字的 61 分还被 gate void 作废，根子就在这里。
+# 只在条目确实写了「扣分变化」字段时才检查：报告压根没这个字段时不点名，
+# 机器不替它下结论（v2.1.21 的教训：别把「我没认出来」变成「你不合格」）。
+_DELTA_FIELD_RE = re.compile(r"扣分变化")
+_DELTA_PAIR_RE = re.compile(
+    r"上次[^。；\n]{0,20}?扣\s*\d+(?:\.\d+)?\s*分"
+    r"\s*(?:→|->|⇒|至|到)\s*"
+    r"本次[^。；\n]{0,20}?扣\s*\d+(?:\.\d+)?\s*分")
+
+# 复查证据定位只做软核验。必须在「本次证据」字段找到明确集号 + 足够长的引文，
+# 然后在本轮正文同一集查找；短句、跨场拼接、改写证据只标「不确定」，绝不硬拦。
+_EVIDENCE_HEAD_RE = re.compile(
+    r"(?m)^[ \t>|]*(?:#{1,6}\s*)?(?:[-*•]\s*)?(?:<Mark[^>]*>)?\**\s*"
+    r"复查\s*" + _NUM_TOKEN)
+_EVIDENCE_RESULT_RE = _ITEM_RESULT_RE
+_EVIDENCE_FIELD_RE = re.compile(r"本次证据\s*[：:]\s*", re.M)
+_EVIDENCE_QUOTE_RE = re.compile(r"[“\"]([^”\"]{2,160})[”\"]")
+_EVIDENCE_EP_RE = re.compile(r"第\s*(\d{1,3})\s*集")
+_EVIDENCE_LOC_RE = re.compile(r"(?:场|集)\s*(\d{1,3})\s*[-—–]\s*(\d{1,2})")
+_EVIDENCE_CLEAN_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9]")
+# 归一化后少于 4 个字/字母/数字的引文（如「坐我」「四桌」）歧义太大，
+# 常见台词在多集都会出现，判「命中」或「错位」都不可靠，一律标不确定。
+_EVIDENCE_MIN_LEN = 4
+
+
+def _evidence_normalize(text):
+    return _EVIDENCE_CLEAN_RE.sub("", str(text or "")).casefold()
+
+
+def _script_episode_text(body_text):
+    """按「第N集」切出本轮正文；读不到分集标题时返回空字典，不猜集数。"""
+    out = {}
+    current = None
+    for line in str(body_text or "").splitlines():
+        m = re.match(r"^\s*第\s*(\d{1,3})\s*集\s*$", line.strip())
+        if m:
+            current = int(m.group(1))
+            out.setdefault(current, [])
+            continue
+        if current is not None:
+            out[current].append(line)
+    return {k: "\n".join(v) for k, v in out.items()}
+
+
+def verify_recheck_evidence(body_text, report_text):
+    """对复查报告引文做非阻断式核对，返回 matched/misplaced/stale/uncertain/warnings。
+
+    只核验明确写了「本次证据」且含第N集、归一化后不少于 _EVIDENCE_MIN_LEN 个
+    汉字/字母/数字的引文。四类结论：
+      matched    声明集内精确命中；
+      misplaced  声明集没有、但本轮正文其他集命中 → 疑似集数错位；
+      stale      本轮正文任何一集都找不到 → 疑似沿用旧稿引文（已删除/改写）；
+      uncertain  引文过短、缺集号或正文无分集结构，无法自动判断。
+    这里不判断语义等价、不改变分数，也不增加 hard 校验。
+    """
+    episodes = _script_episode_text(body_text)
+    if not episodes:
+        return {"status": "unavailable", "matched": 0, "misplaced": 0,
+                "stale": 0, "mismatches": 0, "uncertain": 0,
+                "warnings": ["本轮正文未识别到‘第N集’标题，无法自动定位证据"]}
+    flat = _norm_scores(report_text or "")
+    heads = [m.start() for m in _EVIDENCE_HEAD_RE.finditer(flat)]
+    norm_eps = {n: _evidence_normalize(t) for n, t in episodes.items()}
+    matched = misplaced = stale = uncertain = 0
+    warnings = []
+    for i, pos in enumerate(heads):
+        end = heads[i + 1] if i + 1 < len(heads) else min(len(flat), pos + 3500)
+        seg = flat[pos:end]
+        verdict = _ITEM_RESULT_RE.search(seg)
+        if not verdict:
+            continue
+        # 只核验闭环状态会影响旧问题处置的条目。
+        if verdict.group(1) not in ("已修复", "部分修复", "未修改"):
+            continue
+        fm = _EVIDENCE_FIELD_RE.search(seg, verdict.end())
+        if not fm:
+            continue
+        evidence = seg[fm.end():]
+        stop = re.search(r"(?:扣分变化|本次扣分|^#{1,6}\s|^复查清单)", evidence, re.M)
+        if stop:
+            evidence = evidence[:stop.start()]
+        quotes = list(_EVIDENCE_QUOTE_RE.finditer(evidence))
+        if not quotes:
+            continue
+        label = seg.splitlines()[0].strip()
+        for qm in quotes[:6]:
+            quote = qm.group(1)
+            norm_quote = _evidence_normalize(quote)
+            if len(norm_quote) < _EVIDENCE_MIN_LEN:
+                uncertain += 1
+                warnings.append(
+                    f"{label}：引文「{quote}」过短（{len(norm_quote)} 字），"
+                    "无法自动判断是否错位，请人工确认")
+                continue
+            # 取引文之前最近的集号；超出条目证据前缀 100 字则不把旧条目编号误当作证据位置。
+            prefix = evidence[max(0, qm.start() - 100):qm.start()]
+            ep_matches = list(_EVIDENCE_EP_RE.finditer(prefix))
+            if not ep_matches:
+                uncertain += 1
+                warnings.append(f"{label}：引文「{quote}」未标集号，无法自动定位")
+                continue
+            ep = int(ep_matches[-1].group(1))
+            if ep not in norm_eps:
+                misplaced += 1
+                warnings.append(f"{label}：报告引文标为第{ep}集，但本轮正文无该集")
+                continue
+            if norm_quote in norm_eps[ep]:
+                matched += 1
+                continue
+            elsewhere = [n for n, text in norm_eps.items()
+                         if n != ep and norm_quote in text]
+            if elsewhere:
+                misplaced += 1
+                where = "、".join(f"第{n}集" for n in sorted(elsewhere)[:3])
+                warnings.append(
+                    f"{label}：报告引文「{quote}」标为第{ep}集，"
+                    f"本轮正文实际在{where}命中，疑似集数错位")
+            else:
+                stale += 1
+                warnings.append(
+                    f"{label}：报告引文「{quote}」标为第{ep}集，"
+                    "本轮正文任何一集都未命中，疑似沿用旧稿引文（已删除或已改写）")
+    status = "checked" if (matched or misplaced or stale or uncertain) else "no_quotes"
+    return {"status": status, "matched": matched, "misplaced": misplaced,
+            "stale": stale, "mismatches": misplaced + stale,
+            "uncertain": uncertain, "warnings": warnings}
+
+
+def vague_delta_items(text):
+    """部分修复／未修改条目里写了「扣分变化」却给不出上次→本次具体数字的条目。
+
+    返回 [(条目头, 扣分变化片段)]，按出现顺序。已修复条目不在检查范围
+    （它们写「上次扣0分→本次扣0分」本就不是必须）；报告没写「扣分变化」
+    字段时一律不点名。
+    """
+    flat = _norm_scores(text or "")
+    heads = [m.start() for m in _ITEM_HEAD_RE.finditer(flat)]
+    out = []
+    for i, pos in enumerate(heads):
+        end = heads[i + 1] if i + 1 < len(heads) else min(len(flat), pos + 3000)
+        seg = flat[pos:end]
+        cut = _COUNT_LINE_RE.search(seg)
+        if cut:
+            seg = seg[:cut.start()]
+        res = _ITEM_RESULT_RE.search(seg)
+        if not res or res.group(1) not in ("部分修复", "未修改"):
+            continue
+        dm = _DELTA_FIELD_RE.search(seg)
+        if not dm:
+            continue
+        tail = seg[dm.end():dm.end() + 200]
+        if _DELTA_PAIR_RE.search(tail):
+            continue
+        # 头部正则会把上一行的空行换行一起吃进来（\s* 能跨行），取标签前先剥掉
+        label = seg.strip().split("\n", 1)[0].strip()[:16]
+        out.append((label, tail.lstrip("：: \t").strip()[:60]))
+    return out
+
+
 def recheck_rule_line(prev_score):
     """复查报告头的「复查规则」行（v2.1.27）。
 
@@ -1474,9 +1659,26 @@ def shoot_exec_unknown_items(text):
 def recheck_verify(prev_text, new_text, prev_score=None):
     """复查报告的机器校验，返回可直接打印的结论。
 
-    三道检查：分数自洽（维度之和 = 总分）、清单闭环（条数对得上）、
-    防压分校准（上次 85～90 且问题全修好却仍压在 90 以下 → 必须说明依据）。
+    数学、清单和防压分逻辑保留；逐条扣分数字为软提示。
+    签名固定为 3 参数（TC-MOD-05 门面签名基线），且**完全不做**本轮正文引文核验：
+    历史上所有按 3 参数调用它的判据（含 TC-252-01「problems 必须为空」）都假设
+    它只管清单与分数。要核验引文请显式调用 recheck_verify_with_body()。
     """
+    return _recheck_verify_core(prev_text, new_text, prev_score,
+                                body_text="", run_evidence=False)
+
+
+def recheck_verify_with_body(prev_text, new_text, prev_score=None, body_text=""):
+    """recheck_verify 的带正文版本：额外做本轮正文引文定位软核验。
+
+    证据提示只进 warnings 与机器块独立小节，不进 problems、不进 hard、不改分数。
+    """
+    return _recheck_verify_core(prev_text, new_text, prev_score,
+                                body_text=body_text, run_evidence=True)
+
+
+def _recheck_verify_core(prev_text, new_text, prev_score=None, body_text="",
+                         run_evidence=False):
     math_ok = check_report_math(new_text)
     cnt_lines = parse_recheck_lines(new_text)
     cnt = cnt_lines[-1] if cnt_lines else None
@@ -1497,6 +1699,22 @@ def recheck_verify(prev_text, new_text, prev_score=None):
     # hard = 客观算术/计数错误，与结构不合格同级处理（不计成绩）；
     # problems 里其余条目（缺章节、防压分等主观提醒）保持警告。
     hard = []
+    # 证据核验结果单独走 warnings，不进 problems：problems 的语义是「清单／分数
+    # 本身有问题」，而引文定位只是「请人工复核」的软提示。混进 problems 会让
+    # TC-252-01 这类「历史报告 problems 必须为空」的判据被误伤，也会让机器块
+    # 把软提示印成「发现问题」。未提供正文时更不能凭空产出问题。
+    if not run_evidence:
+        # 3 参数入口：压根没要求核验，warnings 必须为空，机器块也不印这一节。
+        evidence_audit = {"status": "skipped", "matched": 0, "misplaced": 0,
+                          "stale": 0, "mismatches": 0, "uncertain": 0,
+                          "warnings": []}
+    elif body_text:
+        evidence_audit = verify_recheck_evidence(body_text, new_text)
+    else:
+        evidence_audit = {"status": "unavailable", "matched": 0, "misplaced": 0,
+                          "stale": 0, "mismatches": 0, "uncertain": 0,
+                          "warnings": ["调用方未提供本轮正文，未执行引文定位核验"]}
+    evidence_warnings = list(evidence_audit.get("warnings") or [])
     items = None
     _LBL = (("fixed", "已修复"), ("partial", "部分修复"),
             ("unfixed", "未修改"), ("unknown", "无法核实"))
@@ -1605,6 +1823,16 @@ def recheck_verify(prev_text, new_text, prev_score=None):
                     # 真正的造假由「核对行自相矛盾」「维度分≠总分」两道硬校验守住。
         if prev_n and cnt["m"] < prev_n:
             problems.append(f"上次报告里有 {prev_n} 处必须修改，本次只认了 {cnt['m']} 条")
+        # 部分修复／未修改条目必须给出上次→本次的具体扣分数字（_recheck.md 四、3）。
+        # 只告警、不判 hard：写不出数字可能是模型换了写法，机器不替它下结论。
+        if not _is_s200_recheck:
+            _vague = vague_delta_items(new_text)
+            if _vague:
+                problems.append(
+                    f"复查清单有 {len(_vague)} 条部分修复／未修改条目的「扣分变化」"
+                    f"没给出具体数字（如 {_vague[0][0]}「{_vague[0][1]}」）："
+                    "按复查规则，部分修复只按残留缺陷扣分、分数变动必须有逐条扣分"
+                    "增减对应，请逐条写明「上次扣X分→本次扣Y分」")
         # 未闭环条目 + 全维度满分：11-10 国内二卡复查给过 100 分「直接通过」，
         # 核对行同时写着「部分修复 1｜未修改 2」。按 _recheck.md 四、13/14，
         # 这两类条目必须按残留缺陷／原标准扣分，不该全满分。只提示、不判 hard：
@@ -1689,7 +1917,11 @@ def recheck_verify(prev_text, new_text, prev_score=None):
                 "必须在一致性声明里写明质量仍未达标的逐条依据，写不出就是惯性压分，评分不成立")
     return {"problems": problems, "hard": hard, "count": cnt, "marks": marks,
             "items": items, "lines": cnt_lines,
-            "prev_items": prev_n, "math": math_ok, "prev_score": prev_score}
+            "prev_items": prev_n, "math": math_ok, "prev_score": prev_score,
+            "evidence_audit": evidence_audit,
+            # 证据定位提示单独暴露给调用方（不判 hard、不改分数），
+            # 与 problems 里的汇总行同源，方便上层按需取用。
+            "warnings": evidence_warnings}
 
 
 def _machine_block(ver, prev):
@@ -1723,8 +1955,19 @@ def _machine_block(ver, prev):
         lines += [f"  · {pb}" for pb in ver["problems"]]
     else:
         lines.append("- 结论：清单闭环、分数自洽")
+    # 本轮正文引文定位：单独成节，只提示不改分。放进「发现问题」会把软提示
+    # 印成结论问题，也会让历史报告的 problems 判据被误伤（TC-252-01）。
+    _audit = ver.get("evidence_audit") or {}
+    if _audit.get("status") == "checked":
+        lines.append(
+            f"- 本轮正文证据定位（软提示，不改变分数或结论）：命中 {_audit.get('matched', 0)}，"
+            f"疑似集数错位 {_audit.get('misplaced', 0)}，"
+            f"疑似旧稿引文 {_audit.get('stale', 0)}，"
+            f"无法自动确认 {_audit.get('uncertain', 0)}")
+        lines += [f"  · {w}" for w in (_audit.get("warnings") or [])[:12]]
+    elif _audit.get("status") == "unavailable":
+        lines.append("- 本轮正文证据定位：未执行（未提供可分集的本轮正文），本次报告引文未经机器核对")
     return "\n".join(lines) + "\n"
-
 
 # ---------------- 报告结构机器校验 ----------------
 # 审核词规定的固定报告结构里，评分块（【XX总分】＋【评分等级】＋各维度分）必须

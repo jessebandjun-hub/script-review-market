@@ -133,8 +133,13 @@ try:
             sid = body.get("spaceId")
             pid = body.get("parentNodeId")
             if sid == ops.SAMPLE_SPACE and not pid:
-                return {"nodes": [{"id": "IDX_DB", "kind": "database", "title": ops.INDEX_DB_TITLE, "createdAt": 1}]}
-            if sid == ops.SAMPLE_SPACE and pid == f"{ops.SAMPLE_SPACE}:2026-12-08":
+                return {"nodes": [
+                    {"id": "IDX_DB", "kind": "database", "title": ops.INDEX_DB_TITLE, "createdAt": 1},
+                    {"id": "ROOT", "kind": "folder", "title": ops.SAMPLE_ROOT_FOLDER},
+                ]}
+            if sid == ops.SAMPLE_SPACE and pid == "ROOT":
+                return {"nodes": [{"id": "DAY_1208", "kind": "folder", "title": "2026-12-08"}]}
+            if sid == ops.SAMPLE_SPACE and pid == "DAY_1208":
                 return {"nodes": [{"id": "DOC_BRIEF_1208", "kind": "doc", "title": f"{ops.DAY_BRIEF_PREFIX}2026-12-08"}]}
             if sid == ops.SOURCE_SPACE and not pid:
                 return {"nodes": [
@@ -145,7 +150,7 @@ try:
                 ]}
         if api_name == "space.database.batch-add-records":
             for rec in body.get("records") or []:
-                f = rec.get("fields") or {}
+                f = rec.get("fields") if isinstance(rec.get("fields"), dict) else rec
                 index_rows_store.append({
                     "_id": f"rec_new_{len(index_rows_store)}",
                     **{k: (v.get("text") if isinstance(v, dict) and "text" in v
@@ -153,6 +158,7 @@ try:
                                  else (v.get("url") if isinstance(v, dict) and "url" in v else v)))
                        for k, v in f.items()},
                 })
+            return {"results": [{"success": True} for _ in (body.get("records") or [])]}
         if api_name == "space.database.batch-update-records":
             for rec in body.get("records") or []:
                 for row in index_rows_store:
@@ -173,11 +179,11 @@ try:
     renames = [b for api, b in calls if api == "space.workspace.rename-node"]
     adds = [b for api, b in calls if api == "space.database.batch-add-records"]
     ok(m_cnt == 2 and m_fail == 0 and days == {"2026-12-08"}
-       and all(mv["targetSpaceId"] == ops.SAMPLE_SPACE and mv["targetParentId"] == f"{ops.SAMPLE_SPACE}:2026-12-08" for mv in moves)
-       and not any(mv["targetSpaceId"] == ops.LEGACY_BACKUP_SPACE for mv in moves)
+       and all(mv["targetSpaceId"] == ops.SAMPLE_SPACE and mv["targetParentId"] == "DAY_1208" for mv in moves)
        and renames == [{"nodeId": "smpNew1", "title": "《星光陨落》一卡-20261208-141022"}]
-       and len(adds) == 1 and len(adds[0]["records"]) == 1,
-       "TC-OPS-04 新原稿直入 bYyRVPV0bUUYF5qtwXZkaF/YYYY-MM-DD/、剥离标签重命名并按原稿ID去重记账",
+       and len(adds) == 1 and len(adds[0]["records"]) == 1
+       and "fields" not in adds[0]["records"][0],
+       "TC-OPS-04 新原稿直入可用备份空间「原稿与报告对照/YYYY-MM-DD/」分区、剥离标签重命名并按原稿ID去重记账",
        (m_cnt, m_fail, moves, renames, adds))
 
     bf_days, patched = ops.backfill_pending_links(cfg={}, index_db="IDX_DB")
@@ -261,9 +267,10 @@ import release_pipeline  # noqa: E402
 shipped_sample = json.loads((SRC / "sample.json").read_text(encoding="utf-8"))
 ok(all("ops_archive" not in s for s in policy_tool.SIGNED_FILES)
    and "build" not in release_pipeline.PACK_ITEMS
-   and ops.SAMPLE_SPACE not in shipped_sample.values()
-   and not any(k in shipped_sample for k in ("hook_cmd", "hook_url", "hook_token")),
-   "TC-OPS-10 ops_archive.py、私有新空间 ID 与门铃配置绝不进分发包与客户端配置")
+   and ops.SAMPLE_SPACE not in (shipped_sample.get("space_id"), shipped_sample.get("folder_id"),
+                                shipped_sample.get("upload_url"), shipped_sample.get("upload_token"))
+   and not any(k in shipped_sample for k in ("hook_cmd", "hook_url", "hook_token", "upload_url", "upload_token")),
+   "TC-OPS-10 ops_archive.py、归档目标空间与门铃/CloudBase 凭据绝不进分发包与客户端配置")
 
 # TC-OPS-11 HookTriggerCoalescer 并发门铃单飞合并（零重叠建重夹）
 active = [0]
@@ -287,6 +294,108 @@ done_ok = coal.wait_idle(timeout=5.0)
 ok(done_ok and max_active[0] == 1 and 1 <= coal.run_count <= 2,
    "TC-OPS-11 HookTriggerCoalescer 高并发门铃单飞串行并自动合并为最多 2 轮",
    (done_ok, max_active[0], coal.run_count))
+
+# TC-OPS-12 --watch --legacy-sample-flush 把中转整理开关传给默认 run_once
+orig_run_once = ops.run_once
+orig_sleep = ops.time.sleep
+watch_kw = []
+try:
+    def _stop_run_once(**kw):
+        watch_kw.append(kw)
+        raise KeyboardInterrupt()
+
+    ops.run_once = _stop_run_once
+    ops.time.sleep = lambda *a, **k: None
+    try:
+        ops.watch_loop(interval=180, daytime_only=True, quiet_idle=True, legacy_sample_flush=True)
+    except KeyboardInterrupt:
+        pass
+    ok(len(watch_kw) == 1 and watch_kw[0].get("legacy_sample_flush") is True
+       and watch_kw[0].get("daytime_only") is True and watch_kw[0].get("quiet_idle") is True,
+       "TC-OPS-12 watch_loop 定时轮询透传 legacy_sample_flush（中转文稿定时 mv + 整理）",
+       watch_kw)
+finally:
+    ops.run_once = orig_run_once
+    ops.time.sleep = orig_sleep
+
+# TC-OPS-13 main('--watch','--legacy-sample-flush') 把开关传给 watch_loop
+orig_watch = ops.watch_loop
+main_kw = []
+try:
+    def _stop_watch(**kw):
+        main_kw.append(kw)
+        raise KeyboardInterrupt()
+
+    ops.watch_loop = _stop_watch
+    try:
+        ops.main(["--watch", "--legacy-sample-flush", "--interval", "180"])
+    except KeyboardInterrupt:
+        pass
+    ok(len(main_kw) == 1 and main_kw[0].get("legacy_sample_flush") is True
+       and main_kw[0].get("interval") == 180,
+       "TC-OPS-13 main 将 --legacy-sample-flush 透传给 --watch",
+       main_kw)
+finally:
+    ops.watch_loop = orig_watch
+
+# TC-OPS-14 备份空间超 100 节点分页时，同名分区按 createdAt 取最早且不重复建空壳
+orig_sc14 = ops.review.space_call
+paged_calls = []
+try:
+    big_nodes = [{"id": f"noise_{i}", "kind": "drive", "title": f"noise_{i}", "createdAt": 1} for i in range(120)]
+    big_nodes.append({"id": "ROOT_EARLY", "kind": "folder", "title": ops.SAMPLE_ROOT_FOLDER, "createdAt": 100})
+    big_nodes.append({"id": "ROOT_LATE", "kind": "folder", "title": ops.SAMPLE_ROOT_FOLDER, "createdAt": 200})
+    ops.review.space_call = lambda api, body, **kw: (
+        paged_calls.append((api, dict(body)))
+        or ({"nodes": big_nodes[body.get("offset", 0):body.get("offset", 0) + 100],
+             "hasMore": body.get("offset", 0) + 100 < len(big_nodes),
+             "offset": body.get("offset", 0), "total": len(big_nodes)}
+            if api == "space.workspace.list-nodes" else {})
+    )
+    rid = ops._sample_root_folder(cfg={}, sample_space=ops.SAMPLE_SPACE)
+    creates = [b for a, b in paged_calls if a == "space.importer.create-doc"]
+    ok(rid == "ROOT_EARLY" and not creates and any(b.get("offset") == 100 for a, b in paged_calls),
+       "TC-OPS-14 分页拉全空间节点并按创建时间复用最早分区，绝不重复建空壳",
+       (rid, creates, len(paged_calls)))
+finally:
+    ops.review.space_call = orig_sc14
+
+# TC-OPS-15 batch-add-records HTTP 200 但 results[].success=False 时必须计入失败
+orig_sc15 = ops.review.space_call
+orig_ss15 = ops.review.sample_settings
+orig_snodes15 = ops.review.sample_staging_nodes
+orig_load15 = ops._load_master_rows
+orig_ass15 = ops._sample_root_folder
+orig_day15 = ops._sample_day_folder
+orig_idx15 = ops.ensure_index_db
+orig_qidx15 = ops._query_index_rows
+try:
+    ops.review.sample_settings = lambda cfg=None: {"enabled": True, "space_id": ops.SOURCE_SPACE, "folder_id": "STG"}
+    ops.review.sample_staging_nodes = lambda cfg, sc=None: [
+        {"id": "smpReject", "kind": "drive", "title": "《拒收》一卡-20261208-141022", "createdAt": 1796707489276}]
+    ops._load_master_rows = lambda cfg=None: []
+    ops._sample_root_folder = lambda cfg, sid, dry_run=False: "ROOT"
+    ops._sample_day_folder = lambda cfg, sid, day, root_id, dry_run=False: "DAY"
+    ops.ensure_index_db = lambda cfg, sid=ops.SAMPLE_SPACE: "IDX_DB"
+    ops._query_index_rows = lambda cfg, db: []
+    ops.review.space_call = lambda api, body, **kw: (
+        {"results": [{"success": False, "error": "invalid fields"}]}
+        if api == "space.database.batch-add-records" else {})
+    buf15 = io.StringIO()
+    with contextlib.redirect_stdout(buf15):
+        moved15, failed15, _ = ops.archive_staging_samples(cfg={})
+    ok(moved15 == 1 and failed15 == 1 and "被拒" in buf15.getvalue(),
+       "TC-OPS-15 台账写入被拒（HTTP 200/success=False）计入失败并告警",
+       (moved15, failed15, buf15.getvalue()[:200]))
+finally:
+    ops.review.space_call = orig_sc15
+    ops.review.sample_settings = orig_ss15
+    ops.review.sample_staging_nodes = orig_snodes15
+    ops._load_master_rows = orig_load15
+    ops._sample_root_folder = orig_ass15
+    ops._sample_day_folder = orig_day15
+    ops.ensure_index_db = orig_idx15
+    ops._query_index_rows = orig_qidx15
 
 print(f"\n结果：{PASS} 通过 / {FAIL} 失败")
 sys.exit(1 if FAIL else 0)

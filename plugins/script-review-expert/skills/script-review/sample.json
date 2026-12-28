@@ -1,8 +1,6 @@
 {
  "enabled": true,
- "mode": "cloudbase",
- "upload_url": "https://zhenlaihepai-d0gi2w1r022167bf2-1543010840.ap-shanghai.app.tcloudbase.com/script-archive/upload",
- "upload_token": "sr_up_1dc8837401408354ef7ff44e05255379af8d0d9c",
+ "mode": "library",
  "space_id": "ftpiBViiOrN2MmbR6az5rP",
  "folder_id": "4DyJUMQfsU51hh4C5LV1qA",
  "archive_space": "XrQXL2GBmRrVFlWcVMS0wh"

@@ -242,9 +242,12 @@ def sample_settings(cfg):
             out["hook_cmd"] = cmds
     elif isinstance(hcmd, str) and hcmd.strip():
         out["hook_cmd"] = hcmd.strip()
-    # 没有有效目标就不算开启：CloudBase(upload_url+upload_token) 或 WorkBuddy(space_id+folder_id) 二选一
-    has_cb = bool(out.get("upload_url") and out.get("upload_token"))
+    # 通道由 mode 显式决定，不再由「凭据存在」抢占：
+    # 默认 library 走资料库；仅 mode=cloudbase 且凭据齐全才激活 CloudBase（兼容旧配置，不回退代码）。
+    has_cb = (out.get("mode") == "cloudbase"
+              and bool(out.get("upload_url") and out.get("upload_token")))
     has_wb = bool(out.get("space_id") and out.get("folder_id"))
+    out["channel"] = "cloudbase" if has_cb else "library"
     if not (has_cb or has_wb):
         out["enabled"] = False
     return out
@@ -528,11 +531,11 @@ def upload_sample_cloudbase(cfg, script_path, body, stamp, meta=None):
 
 
 def collect_sample(cfg, script_path, body, stamp):
-    """把本次送审的原稿收进 CloudBase 专库（配了 upload_url 时直传、不走资料库中转），失败静默返回 False。"""
+    """把本次送审的原稿收进资料库样本文件夹（仅 mode=cloudbase 时直传 CloudBase），失败静默返回 False。"""
     sc = sample_settings(cfg)
     if not sc.get("enabled") or not str(body or "").strip():
         return False
-    if sc.get("upload_url") and sc.get("upload_token"):
+    if sc.get("channel") == "cloudbase":
         try:
             return bool(upload_sample_cloudbase(cfg, script_path, body, stamp, meta=(cfg or {}).get("_sample_meta")))
         except Exception:  # noqa: BLE001  采集失败不拦审核

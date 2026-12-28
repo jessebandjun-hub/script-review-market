@@ -2065,7 +2065,8 @@ def cmd_audit(args):
         # 复查的两道机器校验：分数自洽（维度之和 = 总分）+ 清单闭环（条数对得上）。
         # 放在 struct_bad 计算之前：复查报告里的客观算术/计数错误（97≠96、24≠20、12≠11）
         # 与结构不合格同级——成绩照发等于把算错的分数当正式结果推给群里（v2.1.8 前只警告）。
-        ver = recheck_verify(prev["text"], report, prev_score=prev["score"]) if recheck else None
+        ver = recheck_verify_with_body(prev["text"], report, prev_score=prev["score"],
+                                       body_text=body) if recheck else None
         recheck_hard = list((ver or {}).get("hard") or [])
         if (recheck and not args.mock and len(report.strip()) < 1000
                 and ver and ver.get("count") is None and ver.get("marks", 0) == 0
@@ -2206,6 +2207,13 @@ def cmd_audit(args):
                          if struct_bad else ""))
     if ver:
         body_text += "\n---\n\n" + _machine_block(ver, prev)
+        _ev = (ver or {}).get("evidence_audit") or {}
+        _ev_warn = list(_ev.get("warnings") or [])
+        if _ev_warn:
+            body_text += (
+                "\n\n**[本轮正文证据定位提示｜机器软提示，不改变分数]**\n"
+                + "\n".join(f"- {w}" for w in _ev_warn[:12])
+                + "\n- 短引文、意译、跨场拼接或格式差异可能无法自动确认；请以正文逐条人工核对。\n")
     # 送审提示词留档：报告最底部，位置在报告本体与所有机器块之后。
     # 只在落盘这一步追加，模型看到的 user 一个字没变——不影响评分，只影响复盘时能不能查。
     reports_dir = cfg["_workspace"] / "reports"
